@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build a small static Linux binary: Blood emits LLVM IR, clang and lld link it with a C library.
-# usage: ./build.sh OUT                 with musl. Needs blood 0.0.20, clang, lld and musl-dev (musl-tools on Ubuntu)
+# usage: ./build.sh OUT                 with musl. Needs blood (last built with 0.0.20), clang, lld and musl-dev (musl-tools on Ubuntu)
 #        BLIBC=DIR ./build.sh OUT       with blibc, where DIR is its out/lib. Needs glibc's headers (libc6-dev) instead of musl
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); out=$(realpath -m "$1")
