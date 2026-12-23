@@ -183,7 +183,11 @@ priv fn cond_pair(mut sh: Sh, n: u32, op: u32) -> bool needs { Sys } {
         expand_text(mut sh, w)
         if sh.jump != 0 { return false }
         let b = sh.tmp.view_of()
-        if op == TB_LT { r = std.bytes.cmp(b[at..mid], b[mid..]) is .Less } else if op == TB_GT { r = std.bytes.cmp(b[at..mid], b[mid..]) is .Greater } else if op >= TB_NT { r = file_pair(op, b[at..mid], b[mid..]) } else {
+        if op == TB_LT || op == TB_GT {
+            let x = bytes_of(b[at..mid])
+            let y = bytes_of(b[mid..])
+            r = in_order(mut sh, x, y, op == TB_LT)
+        } else if op >= TB_NT { r = file_pair(op, b[at..mid], b[mid..]) } else {
             let x = bytes_of(b[at..mid])
             let y = bytes_of(b[mid..])
             let p = number_in(mut sh, x)
@@ -202,9 +206,23 @@ priv fn cond_pair(mut sh: Sh, n: u32, op: u32) -> bool needs { Sys } {
     r
 }
 
+priv fn in_order(mut sh: Sh, x: std.bytes.Bytes, y: std.bytes.Bytes, less: bool) -> bool needs { Sys } {
+    let all = join_bytes(x, y)
+    let how = collation(mut sh, all)
+    if how == 3 {
+        let _ = refuse(mut sh, "comparing these words in this locale")
+        return false
+    }
+    let o = if how == 2 { compare_words(x, y) } else { std.bytes.cmp(x, y) }
+    if less { o is .Less } else { o is .Greater }
+}
+
 priv fn number_in(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
     if t.len() == 0 { return 0 }
-    arith_text(mut sh, t)
+    sh.where = RW_LCOND
+    let v = arith_text(mut sh, t)
+    sh.where = NONE
+    v
 }
 
 /// `=~`: the pattern is a POSIX extended regular expression, in which quoted characters stand for themselves.

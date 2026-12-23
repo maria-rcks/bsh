@@ -6,6 +6,7 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
     if n == NONE { return 0 }
     let e = sh.c.at(n + 1)
     let atoms = sh.c.at(n + 5)
+    let base = sh.dollars.len()
     if e != NONE && atoms > 0 {
         // A `$x` is only a number if its text is one. Anything else may change how the rest reads.
         for i in 0..atoms {
@@ -13,10 +14,12 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
             let part = sh.c.at(n + 6 + i)
             expand_part(mut sh, part)
             if sh.jump != 0 || sh.aerr { return 0 }
-            let ok = plain_int(sh.tmp.view_of()[mark..]) is .Some(_)
+            let v = plain_int(sh.tmp.view_of()[mark..])
             sh.tmp.truncate(mark)
-            if !ok {
+            // All of them are read before anything is worked out, as if they were text.
+            if v is .Some(x) { sh.dollars.push(x) } else {
                 e = NONE
+                sh.dollars.truncate(base)
                 break
             }
         }
@@ -32,7 +35,11 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
         sh.tmp.truncate(mark)
         return arith_text(mut sh, t)
     }
+    let was = sh.dollar_base
+    sh.dollar_base = base
     let v = eval(mut sh, e, n)
+    sh.dollar_base = was
+    sh.dollars.truncate(base)
     if sh.aerr { 0 } else { v }
 }
 
@@ -238,15 +245,7 @@ priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
             eval(mut sh, sh.c.at(n + 2), top)
         }
         E_ELEM => elem_number(mut sh, sh.c.at(n + 1), sh.c.at(n + 2))
-        E_DOL => {
-            let part = sh.c.at(n + 1)
-            if sh.c.at(part) == P_VAR { return var_number(mut sh, sh.c.at(part + 1)) }
-            let mark = sh.tmp.len()
-            expand_part(mut sh, part)
-            let v = plain_int(sh.tmp.view_of()[mark..]) ?? 0
-            sh.tmp.truncate(mark)
-            v
-        }
+        E_DOL => sh.dollars[sh.dollar_base + sh.c.at(n + 2).to_u64()]
         _ => 0
     }
 }

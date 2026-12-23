@@ -13,10 +13,132 @@ pub fn glob(mut g: Glob, p: [u8]) needs { Sys } {
     walk(mut g, dir, p, from)
 }
 
-pub fn glob_sort(mut g: Glob) {
+pub fn glob_sort(mut g: Glob, words: bool) {
     let at = std.mem.replace(mut g.at, [])
+    if words {
+        at.sort_unstable_by { a, b => compare_words(g.out.view_range(a.at, a.at + a.len), g.out.view_range(b.at, b.at + b.len)) }
+        g.at = move at
+        return
+    }
     at.sort_unstable_by { a, b => std.bytes.cmp(g.out.view_range(a.at, a.at + a.len), g.out.view_range(b.at, b.at + b.len)) }
     g.at = move at
+}
+
+// How en_US and its relatives order ASCII: letters and digits first, upper and lower case alike; then lower case first;
+// and only then everything, punctuation too, by these places.
+const PLACES: [u8; 128] = make_places()
+priv fn make_places() -> [u8; 128] {
+    let t: [u8; 128] = [0; 128]
+    let n: u8 = 1
+    for i in 1..32 { t[i] = i.to_u8() }
+    n = 40
+    for ch in b" !\"#%&'()*+,-./:;<=>?@[\\]^_`{|}~" {
+        t[ch.to_u64()] = n
+        n += 1
+    }
+    // From here on characters count in the first round.
+    n = 80
+    for ch in b"$0123456789" {
+        t[ch.to_u64()] = n
+        n += 1
+    }
+    n = 100
+    for i in 0..26 {
+        t[97 + i] = n
+        t[65 + i] = n + 1
+        n += 1
+    }
+    t
+}
+
+pub fn compare_words(a: [u8], b: [u8]) -> std.Ordering {
+    // Letters take the places from 100 on; a capital's is one more than its small letter's, which is made up for here.
+    let i: u64 = 0
+    let k: u64 = 0
+    let cased: u8 = 0
+    while true {
+        while i < a.len() && PLACES[(a[i] & 127).to_u64()] < 80 { i += 1 }
+        while k < b.len() && PLACES[(b[k] & 127).to_u64()] < 80 { k += 1 }
+        if i >= a.len() || k >= b.len() { break }
+        let x = low(a[i])
+        let y = low(b[k])
+        if x != y { return if PLACES[x.to_u64()] < PLACES[y.to_u64()] { .Less } else { .Greater } }
+        if cased == 0 && a[i] != b[k] { cased = if a[i] == x { 1 } else { 2 } }
+        i += 1
+        k += 1
+    }
+    if i < a.len() { return .Greater }
+    if k < b.len() { return .Less }
+    if cased != 0 { return if cased == 1 { .Less } else { .Greater } }
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for m in 0..n { if a[m] != b[m] { return if PLACES[(a[m] & 127).to_u64()] < PLACES[(b[m] & 127).to_u64()] { .Less } else { .Greater } } }
+    if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+}
+priv fn low(ch: u8) -> u8 { if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch } }
+
+/// Two names that differ only in case and punctuation and hold a digit, a capital and punctuation: the C library orders
+/// these in a way that isn't understood yet.
+pub fn unclear(a: [u8], b: [u8]) -> bool {
+    let i: u64 = 0
+    let k: u64 = 0
+    let digit = false
+    let capital = false
+    let mark = false
+    while true {
+        while i < a.len() && PLACES[(a[i] & 127).to_u64()] < 80 {
+            i += 1
+            mark = true
+        }
+        while k < b.len() && PLACES[(b[k] & 127).to_u64()] < 80 {
+            k += 1
+            mark = true
+        }
+        if i >= a.len() || k >= b.len() { return i >= a.len() && k >= b.len() && digit && capital && mark }
+        if low(a[i]) != low(b[k]) { return false }
+        digit = digit || is_digit(a[i])
+        capital = capital || a[i] != low(a[i]) || b[k] != low(b[k])
+        i += 1
+        k += 1
+    }
+    false
+}
+
+/// Which order the locale asks for, given the text that is to be sorted: 1 by bytes, 2 as `compare_words`, 3 unknown.
+pub fn collation(mut sh: Sh, text: [u8]) -> u32 needs { Sys } {
+    if sh.locale == 0 || sh.locale_new {
+        sh.locale_new = false
+        let id = if sh.vars[V_LC_ALL.to_u64()].val.tag > TAG_EMPTY { V_LC_ALL } else if sh.vars[V_COLLATE.to_u64()].val.tag > TAG_EMPTY { V_COLLATE } else { V_LANG }
+        let name = bytes_of(sh.heap.view(sh.vars[id.to_u64()].val))
+        if sh.locale != 0 && name.len() > 0 && id != V_LANG && !std.bytes.eq(name, b"C") && !std.bytes.eq(name, b"POSIX") && !locale_exists(name) { return if sh.locale == 2 && !std.bytes.is_ascii(text) { 3 } else { sh.locale } }
+        sh.locale = if name.len() == 0 || std.bytes.eq(name, b"C") || std.bytes.eq(name, b"POSIX") || name.view_of().starts_with(b"C.") || !locale_exists(name) { 1 } else if name.len() > 3 && name.byte(2) == '_' && known_language(name.view_of()[0..2]) { 2 } else { 3 }
+    }
+    if sh.locale == 2 && !std.bytes.is_ascii(text) { return 3 }
+    sh.locale
+}
+priv fn known_language(l: [u8]) -> bool { std.bytes.eq(l, b"en") || std.bytes.eq(l, b"de") || std.bytes.eq(l, b"fr") || std.bytes.eq(l, b"it") || std.bytes.eq(l, b"pt") || std.bytes.eq(l, b"nl") }
+
+/// Whether the C library has the locale; one that it doesn't have counts as C.
+pub fn locale_exists(name: [u8]) -> bool needs { Sys } {
+    // Installed ones are called en_US.utf8.
+    let want = std.bytes.Bytes.new()
+    let dot = std.bytes.find_byte(name, 0, name.len(), '.')
+    want.push_bytes(name[0..dot])
+    if dot < name.len() {
+        want.push_byte('.')
+        for ch in name[dot + 1..] { if ch != '-' { want.push_byte(if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }) } }
+    }
+    let p = bytes_of(b"/usr/lib/locale/")
+    p.push_bytes(want)
+    p.push_str("/LC_COLLATE")
+    if stat_path(p, true).ok { return true }
+    let f = open_at(b"/usr/lib/locale/locale-archive", 0)
+    if f < 0 { return false }
+    let b = std.bytes.Bytes.new()
+    // The names stand near the front of the archive.
+    while b.len() < 1 << 20 { if read_more(f, mut b, 262144) <= 0 { break } }
+    close_fd(f)
+    want.push_byte(0)
+    std.bytes.find(b, 0, b.len(), want) < b.len()
 }
 
 pub fn glob_ignore(mut g: Glob, list: [u8]) {

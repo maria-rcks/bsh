@@ -1139,7 +1139,21 @@ priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys }
         }
         return sh.o.nullglob
     }
-    glob_sort(mut g)
+    if g.at.len() > 1 && collation(mut sh, g.out) == 3 {
+        let _ = refuse(mut sh, "sorting these names in this locale")
+        return true
+    }
+    glob_sort(mut g, sh.locale == 2)
+    if sh.locale == 2 {
+        for i in 1..g.at.len() {
+            let a = g.at[i - 1]
+            let b = g.at[i]
+            if unclear(g.out.view_range(a.at, a.at + a.len), g.out.view_range(b.at, b.at + b.len)) {
+                let _ = refuse(mut sh, "sorting these names in this locale")
+                return true
+            }
+        }
+    }
     let base = sh.tmp.len()
     sh.tmp.push_bytes(g.out)
     for s in g.at { sh.args.push(Span { at: base + s.at, len: s.len }) }

@@ -28,6 +28,7 @@ pub const M_DOC: u32 = 4 // a here-document: to the end
 pub const M_ARITH: u32 = 5 // arithmetic text: to the end, quotes vanish
 pub const M_SLASH: u32 = 6 // to / or }, outside quotes
 pub const M_ALL: u32 = 7 // to the end, outside quotes
+pub const M_SLASH0: u32 = 9 // the same, but a slash at once ends it: ${x/#/new}
 pub const M_REGEX: u32 = 8 // the right side of =~
 
 // Reserved words: the first names there are, so their number is their meaning.
@@ -203,7 +204,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
         if p.pos >= p.end {
             if mode == M_DQ {
                 let _ = ran_out(mut p, '"', line)
-            } else if mode == M_BRACE || mode == M_BRACEQ || mode == M_SLASH {
+            } else if mode == M_BRACE || mode == M_BRACEQ || mode == M_SLASH || mode == M_SLASH0 {
                 let _ = ran_out(mut p, '}', line)
             }
             break
@@ -370,11 +371,11 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
                 p.pos += 1
                 continue
             }
-            if ch == '}' && (mode == M_BRACE || mode == M_SLASH) { break }
-            if ch == '/' && mode == M_SLASH && p.pos > start { break }
+            if ch == '}' && (mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0) { break }
+            if ch == '/' && (mode == M_SLASH && p.pos > start || mode == M_SLASH0) { break }
             if ch == '*' || ch == '?' || ch == '[' { p.wf |= WF_GLOB } else if ch == '{' && mode == M_WORD { p.wf |= WF_BRACE } else if ch == '~' && mode != M_REGEX {
                 let ok = p.pos == start || (p.assign && s[p.pos - 1] == ':') || (mode == M_WORD && !p.posix && tilde_after(s, start, p.pos))
-                if (ok || (mode == M_BRACE && p.pos > start && s[p.pos - 1] == ':')) && (mode == M_WORD || mode == M_BRACE || mode == M_SLASH) {
+                if (ok || (mode == M_BRACE && p.pos > start && s[p.pos - 1] == ':')) && (mode == M_WORD || mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0) {
                     let from = p.pos + 1
                     let j = from
                     while j < p.end && (is_name_char(s[j]) || s[j] == '-' || s[j] == '.' || s[j] == '+') { j += 1 }
@@ -486,7 +487,9 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let extra = std.mem.replace(mut p.extra, [])
     p.have = false
     p.assign = false
+    let from = p.pos
     let body = list(mut c, mut p, s, true)
+    if p.keep && p.err == 0 { c.raw.push((body | 0x8000_0000, from.to_u32(), p.from.to_u32())) }
     if p.err == 0 {
         if peek(mut c, mut p, s) != K_RP {
             let _ = if p.tok == K_EOF { ran_out(mut p, ')', line) } else { unexpected(mut p) }
@@ -796,7 +799,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         } else if ch == '/' {
             op = if e == '/' { O_REPA } else if e == '#' { O_REPS } else if e == '%' { O_REPE } else { O_REP }
             i += if op == O_REP { 1 } else { 2 }
-            mode = M_SLASH
+            mode = if op == O_REPS || op == O_REPE { M_SLASH0 } else { M_SLASH }
         } else if ch == '^' {
             op = if e == '^' { O_UPA } else { O_UP }
             i += if e == '^' { 2 } else { 1 }
@@ -835,7 +838,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
             parts(mut c, mut p, s, mode, false)
             if p.err != 0 { return }
             w1 = finish(mut c, mark, p.wf)
-            if mode == M_SLASH {
+            if mode == M_SLASH || mode == M_SLASH0 {
                 if s[p.pos] == '/' {
                     p.pos += 1
                     p.wf = 0
@@ -1391,6 +1394,7 @@ pub fn list(mut c: Code, mut p: Parse, s: [u8], empty: bool) -> u32 {
         let t = peek(mut c, mut p, s)
         if p.err != 0 { return NONE }
         c.kids.push(a)
+        if t == K_NL && p.keep { c.raw.push((a + 0x2000_0000, 0, 0)) }
         if t == K_AMP || t == K_SEMI || t == K_NL {
             p.have = false
             continue()
@@ -1586,7 +1590,11 @@ priv fn redirection(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         p.extra.clear()
         return r
     }
-    if peek(mut c, mut p, s) == K_EOF && p.last && p.err == 0 { return fail_at(mut p, PE_TOKEN) }
+    let brace = p.brace
+    if op == R_HERESTR { p.brace = false }
+    let _ = peek(mut c, mut p, s)
+    p.brace = brace
+    if p.tok == K_EOF && p.last && p.err == 0 { return fail_at(mut p, PE_TOKEN) }
     if p.tok != K_WORD || p.err != 0 { return unexpected(mut p) }
     p.have = false
     p.assign = assign
@@ -2105,7 +2113,13 @@ priv fn cond_not(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if op == 0 { return c.put2(T_STR, w) }
     p.have = false
     if op == TB_RE {
-        while p.pos < p.end && is_blank(s[p.pos]) { p.pos += 1 }
+        while p.pos < p.end && (is_blank(s[p.pos]) || (s[p.pos] == '\\' && p.pos + 1 < p.end && s[p.pos + 1] == '\n')) {
+            if s[p.pos] == '\\' {
+                p.pos += 1
+                p.line += 1
+            }
+            p.pos += 1
+        }
         p.from = p.pos
         let mark = c.kids.len()
         p.wf = 0

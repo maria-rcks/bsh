@@ -45,6 +45,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return 2
     }
     if print || i >= end {
+        ignored_before(mut sh)
         let old = sh.traps.len() == 0 && sh.shown.len() > 0
         let n = if old { sh.shown.len() } else { sh.traps.len() }
         for k in 0..n {
@@ -76,6 +77,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
     }
     let st: i32 = 0
+    ignored_before(mut sh)
     if sh.traps.len() == 0 { sh.traps = Vec.filled(68, NONE) }
     sh.shown.clear()
     while i < end {
@@ -86,6 +88,8 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             st = 1
             continue
         }
+        // A signal that was ignored when the shell started stays ignored.
+        if n > 0 && n < 65 && (sh.hard & (1u64 << (n - 1))) != 0 { continue }
         if reset { sh.traps[n] = NONE } else {
             sh.trap_text.push(text.clone())
             sh.traps[n] = (sh.trap_text.len() - 1).to_u32()
@@ -98,6 +102,19 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     for k in sh.traps { if k != NONE { any = true } }
     if !any { sh.traps.clear() }
     st
+}
+
+/// Notes the signals that were ignored when the shell started, the first time somebody asks.
+priv fn ignored_before(mut sh: Sh) needs { Sys } {
+    if sh.asked { return }
+    sh.asked = true
+    for i in 1..32 {
+        if i == 9 || i == 19 || Sys.g_ignored(i.to_i32()) == 0 { continue }
+        if sh.traps.len() == 0 { sh.traps = Vec.filled(68, NONE) }
+        sh.hard |= 1u64 << (i - 1)
+        sh.trap_text.push(std.bytes.Bytes.new())
+        sh.traps[i] = (sh.trap_text.len() - 1).to_u32()
+    }
 }
 
 priv fn list_signals(mut sh: Sh) {
@@ -212,7 +229,11 @@ pub fn leave_shell(mut sh: Sh, code: i32) needs { Sys } {
 pub fn add_job(mut sh: Sh, pid: i64, at: u32, len: u32) {
     let num: u32 = 0
     for j in sh.jobs { if !j.told && j.num > num { num = j.num } }
-    sh.jobs.push(Job { pid, status: 0, done: false, text: at, len, num: num + 1, told: false, group: false })
+    if sh.jobs.len() == 0 { sh.job_texts.clear() }
+    let text = sh.job_texts.len().to_u32()
+    sh.job_texts.push_u32_le(len)
+    sh.job_texts.push_bytes(sh.c.lit(at, len))
+    sh.jobs.push(Job { pid, status: 0, done: false, text, num: num + 1, told: false, group: false })
 }
 
 /// Waits for one child, any if `pid` is -1. Answers its number, or 0 when a trap has to run first, or -1.
@@ -235,6 +256,11 @@ priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
     r
 }
 
+priv fn job_text(sh: Sh, j: Job) -> [u8] {
+    let at = j.text.to_u64()
+    sh.job_texts.view_of()[at + 4..at + 4 + std.bytes.load_u32_le(sh.job_texts, at).to_u64()]
+}
+
 priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
     if t.len() > 0 && t[0] == '%' {
         let w = t[1..]
@@ -246,7 +272,7 @@ priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
             for i in 0..sh.jobs.len() { if !sh.jobs[i].told && last is .Some(l) { if i != l { before = .Some(i) } } }
             return before
         }
-        for i in 0..sh.jobs.len() { if !sh.jobs[i].told && !is_number(w) && sh.c.lit(sh.jobs[i].text, sh.jobs[i].len).starts_with(w) { return .Some(i) } }
+        for i in 0..sh.jobs.len() { if !sh.jobs[i].told && !is_number(w) && job_text(sh, sh.jobs[i]).starts_with(w) { return .Some(i) } }
         if is_number(w) { for i in 0..sh.jobs.len() { if !sh.jobs[i].told && sh.jobs[i].num.to_i64() == number_of(w) { return .Some(i) } } }
         return .None
     }
@@ -265,7 +291,7 @@ priv fn say_job_killed(mut sh: Sh, pid: i64, raw: i32, j: Job) needs { Sys } {
     let s = signal_text(raw & 0x7f)
     m.push_str(s)
     for _ in s.len()..(if s.len() < 24 { 24 } else { s.len() }) { m.push_byte(' ') }
-    let shown = layout(mut sh, bytes_of(sh.c.lit(j.text, j.len)), false)
+    let shown = layout(mut sh, bytes_of(job_text(sh, j)), false)
     m.push_bytes(shown)
     complain(mut sh, m)
 }
@@ -400,7 +426,7 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         for _ in state.len()..24 { state.push_byte(' ') }
         sh.out.push_bytes(state)
-        let shown = layout(mut sh, bytes_of(sh.c.lit(j.text, j.len)), false)
+        let shown = layout(mut sh, bytes_of(job_text(sh, j)), false)
         sh.out.push_bytes(shown)
         if !j.done { sh.out.push_str(" &") }
         sh.out.push_byte('\n')

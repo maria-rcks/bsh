@@ -120,7 +120,7 @@ pub fn drop_var(mut sh: Sh, v: Var) {
 
 /// Ends the variables that lived for one function, or with `temp` for one command. Everything else that was put aside
 /// since stays aside.
-pub fn end_locals(mut sh: Sh, mark: u64, temp: bool) {
+pub fn end_locals(mut sh: Sh, mark: u64, temp: bool) needs { Sys } {
     if sh.virt == 0 && !temp {
         unwind(mut sh, mark)
         return
@@ -140,7 +140,7 @@ pub fn end_locals(mut sh: Sh, mark: u64, temp: bool) {
 }
 
 /// Puts back what was put aside since `mark`.
-pub fn unwind(mut sh: Sh, mark: u64) {
+pub fn unwind(mut sh: Sh, mark: u64) needs { Sys } {
     while sh.saves.len() > mark {
         let s = sh.saves[sh.saves.len() - 1]
         sh.saves.truncate(sh.saves.len() - 1)
@@ -286,10 +286,15 @@ pub fn change_case(mut out: std.bytes.Bytes, b: [u8], up: bool, all: bool) {
 }
 
 /// What the shell itself has to do when a variable changes.
-pub fn hook(mut sh: Sh, id: u32) {
+pub fn hook(mut sh: Sh, id: u32) needs { Sys } {
     if id == V_IFS { set_ifs(mut sh) } else if id == V_PATH {
         for i in 0..sh.paths.len() { sh.paths[i].clear() }
-    } else if id == V_LANG || id == V_LC_ALL || id == V_LC_CTYPE { set_locale(mut sh) } else if id == V_OPTIND { sh.opt_at = 0 } else if id == V_RANDOM {
+    } else if id == V_LANG || id == V_LC_ALL || id == V_LC_CTYPE || id == V_COLLATE {
+        locale_warning(mut sh, id)
+        set_locale(mut sh)
+        // Work the order out now: a later name that isn't installed leaves it in place.
+        if sh.line > 0 { let _ = collation(mut sh, b"") }
+    } else if id == V_OPTIND { sh.opt_at = 0 } else if id == V_RANDOM {
         let v = sh.vars[id.to_u64()].val
         sh.seed = (var_int(sh, v) & 0xffff_ffff).to_u32()
     } else if id == V_SECONDS { sh.seconds = NOW_NEEDED } else if id == V_POSIXLY { sh.o.posix = sh.vars[id.to_u64()].val.tag != TAG_UNSET }
@@ -319,7 +324,25 @@ pub fn set_ifs(mut sh: Sh) {
     for ch in b.view_of() { sh.ifs[ch.to_u64()] |= if ch == ' ' || ch == '\t' || ch == '\n' { 1 } else { 2 } }
 }
 
+/// A locale that isn't installed changes nothing but earns a warning.
+priv fn locale_warning(mut sh: Sh, id: u32) needs { Sys } {
+    let v = sh.vars[id.to_u64()].val
+    if v.tag < TAG_BIG || id == V_LANG { return }
+    let name = bytes_of(sh.heap.view(v))
+    if std.bytes.eq(name, b"C") || std.bytes.eq(name, b"POSIX") || locale_exists(name) { return }
+    let m = std.bytes.Bytes.new()
+    m.push_str("warning: setlocale: ")
+    m.push_bytes(sh.c.name(id))
+    m.push_str(": cannot change locale (")
+    m.push_bytes(name)
+    m.push_str(")")
+    if sh.line > 0 { m.push_str(": No such file or directory") }
+    complain(mut sh, m)
+}
+
 pub fn set_locale(mut sh: Sh) {
+    sh.locale_new = true
+    // One that isn't installed leaves the old order in place.
     let id = if sh.vars[V_LC_ALL.to_u64()].val.tag > TAG_EMPTY { V_LC_ALL } else if sh.vars[V_LC_CTYPE.to_u64()].val.tag > TAG_EMPTY { V_LC_CTYPE } else { V_LANG }
     let b = bytes_of(sh.heap.view(sh.vars[id.to_u64()].val))
     sh.utf8 = std.bytes.find(b, 0, b.len(), b"UTF-8") < b.len() || std.bytes.find(b, 0, b.len(), b"utf8") < b.len() || std.bytes.find(b, 0, b.len(), b"utf-8") < b.len()

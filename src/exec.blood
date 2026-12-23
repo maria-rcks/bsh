@@ -1024,9 +1024,7 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         C_COND => {
             sh.line = sh.c.at(n + 1)
             debug_trap(mut sh)
-            sh.where = RW_LCOND
             let r = cond(mut sh, sh.c.at(n + 2))
-            sh.where = NONE
             if sh.jump != 0 { return }
             if sh.cond_err {
                 sh.cond_err = false

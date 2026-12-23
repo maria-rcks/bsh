@@ -14,7 +14,7 @@ pub const E_AND: u32 = 10
 pub const E_OR: u32 = 11
 pub const E_COND: u32 = 12
 pub const E_COMMA: u32 = 13
-pub const E_DOL: u32 = 14 // part
+pub const E_DOL: u32 = 14 // part, which of the `$` in the text it is
 pub const E_PLUS: u32 = 15
 /// expression, word, text, length, n, the parts that must hold plain numbers
 pub const E_TOP: u32 = 16
@@ -333,7 +333,7 @@ priv fn a_primary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
         if part == NONE || (i < a.end && (is_name_char(s[i]) || s[i] == '$' || s[i] == '#' || s[i] == '[' || s[i] == '`')) || (a.pos > a.base && is_name_char(s[a.pos - 1])) { return a_fail(mut a, AE_DYNAMIC) }
         a.pos = i
         a.dollars.push(part)
-        return c.put2(E_DOL, part)
+        return c.put3(E_DOL, part, (a.dollars.len() - 1).to_u32())
     }
     if ch == '$' || ch == '`' || ch == '"' || ch == '\'' || ch == '\\' { if a.dollar_ok { return a_fail(mut a, AE_DYNAMIC) } }
     a_fail(mut a, AE_OPERAND)

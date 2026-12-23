@@ -54,7 +54,9 @@ f() { trap 'echo r' RETURN; echo f; }; f; trap 'echo err $?' ERR; g() { false; }
 ### signals
 trap 'echo t; exit 3' TERM; kill $$; echo no
 ### wait and jobs
-(sleep 0.1; exit 4) & p=$!; sleep 0.01 & wait $p; echo $?; wait; wait 99999; echo $?; (exit 3) & wait -n; echo $?
+(sleep 0.1; exit 4) & p=$!; sleep 0.01 & wait $p; echo $?; wait; wait 99999; echo $?
+### wait -n
+(exit 3) & wait -n; echo $?; wait -n; echo $?
 ### background output
 { sleep 0.05; echo late; } & echo early; wait; echo end
 ### command, builtin and exec

@@ -190,7 +190,7 @@ pub struct Input { buf: std.bytes.Bytes, p: Parse, fd: i64, ended: bool, bytewis
 pub struct Moved { fd: i64, kept: i64, ofd: i64, obase: u64, efd: i64 }
 
 @derive(Copy)
-pub struct Job { pid: i64, status: i32, done: bool, text: u32, len: u32, num: u32, told: bool, group: bool }
+pub struct Job { pid: i64, status: i32, done: bool, text: u32, num: u32, told: bool, group: bool }
 
 // Why commands stop
 pub const J_NONE: u32 = 0
@@ -341,6 +341,13 @@ pub struct Sh {
     exit_code: i32
     in_exit: bool
     skipdots: bool
+    asked: bool
+    hard: u64
+    job_texts: std.bytes.Bytes // each after its length
+    locale_new: bool
+    dollars: Vec<i64> // the values of `$x` in the expressions at work
+    dollar_base: u64
+    locale: u32 // 0 not asked yet, 1 C order, 2 the order of en_US, 3 one that bsh doesn't know
     under: std.bytes.Bytes
     fork_ok: bool
 }
