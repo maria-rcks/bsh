@@ -467,6 +467,10 @@ priv fn gathering(sh: Sh) -> bool {
 priv fn become_child(mut sh: Sh) needs { Sys } {
     if sh.interactive { plain_signals(sh) }
     sh.real = true
+    sh.jc = false
+    if sh.tty >= 0 { close_fd(sh.tty) }
+    sh.tty = -1
+    sh.mates.clear()
     sh.pin = -1
     sh.pout = -1
     sh.nowait = false
@@ -881,7 +885,11 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
     sync_in(mut sh)
     if sh.jobs.len() > 0 && !sh.nowait { reap(mut sh) }
     let p = Plan { ops: [], opened: [] }
-    if sh.background && sh.pin < 0 {
+    let ahead = sh.nowait || sh.background
+    let group: i64 = if ahead { sh.grp } else if has_jobs(sh) { 0 } else { -1 }
+    let tty: i64 = if group < 0 || (ahead && !sh.front) { -1 } else { sh.tty }
+    let left = sh.background && group < 0
+    if left && sh.pin < 0 {
         let f = open_at(b"/dev/null", 0)
         p.opened.push(f)
         p.ops.push(f.to_i32())
@@ -930,7 +938,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
     let clen = c.len()
     let under = sh.envat.len() - 2
     sh.envat[under] = Sys.g_addr(mut c.slice_mut(0, clen), b"\0", 0) + file.len() + 1
-    let direct = tail && sh.virt == 0 && !sh.nowait && !sh.background && sh.fork_ok && !has_traps(sh)
+    let direct = tail && sh.virt == 0 && !sh.nowait && !sh.background && sh.fork_ok && !sh.jc && !has_traps(sh)
     if direct {
         for i in 0..p.ops.len() / 2 {
             let from = p.ops[2 * i].to_i64()
@@ -943,19 +951,24 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
         sh.jump = J_EXIT
         return
     }
-    let flags: i32 = (if sh.background { 2 } else { 0 }) | (if has_traps(sh) || sh.interactive { 8 } else { 0 }) | (if sh.interactive && (sh.traps.len() == 0 || sh.traps[2] == NONE) { 16 } else { 0 })
-    let pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags)
-    if pid == -8 { pid = run_as_script(mut sh, file, p.ops, flags) }
+    let flags: i32 = (if left { 2 } else { 0 }) | (if has_traps(sh) || sh.interactive { 8 } else { 0 }) | (if sh.interactive && (sh.traps.len() == 0 || sh.traps[2] == NONE) { 16 } else { 0 })
+    let pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32())
+    if pid == -8 { pid = run_as_script(mut sh, file, p.ops, flags, group, tty) }
     if c.byte(clen - 1).black_box() != 0 { return }
     for f in p.opened { close_fd(f) }
     if pid < 0 {
+        if tty >= 0 { take_terminal(sh) }
         start_failed(mut sh, file, pid, am)
         sh.efd = e
         return
     }
     sh.efd = e
     sh.started_pid = pid
-    if sh.nowait || sh.background { return }
+    if ahead { return }
+    if group == 0 {
+        attend_one(mut sh, pid, NONE)
+        return
+    }
     if gather {
         if tail && sh.moved.len() == 0 {
             // Nothing follows, so the pipe's end is the end of the substitution.
@@ -975,7 +988,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
 }
 
 /// A file the kernel can't start is a script for this shell.
-priv fn run_as_script(mut sh: Sh, file: [u8], ops: Vec<i32>, flags: i32) -> i64 needs { Sys } {
+priv fn run_as_script(mut sh: Sh, file: [u8], ops: Vec<i32>, flags: i32, group: i64, tty: i64) -> i64 needs { Sys } {
     let head = std.bytes.Bytes.new()
     let f = open_at(file, 0)
     if f < 0 { return f }
@@ -994,7 +1007,7 @@ priv fn run_as_script(mut sh: Sh, file: [u8], ops: Vec<i32>, flags: i32) -> i64 
     let base = Sys.g_addr(mut b.slice_mut(0, len), b"\0", 0)
     let argv: Vec<u64> = [base + at[0], base + at[1]]
     for i in 1..sh.argptr.len() { argv.push(sh.argptr[i]) }
-    let r = Sys.g_spawn(b"/proc/self/exe\0", argv, sh.envat, ops, flags)
+    let r = Sys.g_spawn(b"/proc/self/exe\0", argv, sh.envat, ops, flags, group.to_i32(), tty.to_i32())
     if b.byte(0).black_box() == 0 && r == 0 { return -2 }
     r
 }
@@ -1070,13 +1083,18 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             run(mut sh, sh.c.at(n + 1), tail)
         }
         C_SUB => {
+            if has_jobs(sh) {
+                subshell_job(mut sh, n)
+                check(mut sh)
+                return
+            }
             let v = enter(mut sh)
             run(mut sh, sh.c.at(n + 1), true)
             leave(mut sh, v)
             check(mut sh)
         }
         C_PIPE => {
-            run_pipeline(mut sh, n)
+            run_pipeline(mut sh, n, false)
             check(mut sh)
         }
         C_COND => {
@@ -1798,6 +1816,12 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         id = name_in_tmp(mut sh, s.at, s.len)
     }
     if sh.o.xtrace { trace_words(mut sh, am) }
+    if sh.jc && !sh.hold {
+        // Substitutions among the words have run commands of their own.
+        sh.cmd_unit = sh.unit
+        sh.cmd_at = sh.c.at(n + 6)
+        sh.cmd_len = sh.c.at(n + 7)
+    }
     run_command(mut sh, id, n, ns, am, redirs, nr, tail)
     if sh.args.len() > am && sh.args[sh.args.len() - 1].len != ASSIGN_LEN {
         let s = sh.args[sh.args.len() - 1]
@@ -1807,8 +1831,8 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     sh.args.truncate(am)
     sh.tmp.truncate(tm)
     close_procs(mut sh, procs)
-    if sh.jump != 0 { return }
     if sh.nowait || sh.background { return }
+    if sh.jump != 0 { return }
     one_status(mut sh)
     if !spare { check(mut sh) }
 }
@@ -1941,11 +1965,12 @@ priv fn fork_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32,
     settle(mut sh)
     sync_in(mut sh)
     if sh.pout < 0 && sh.ofd == -1 { need_pipe(mut sh) }
-    let pid = Sys.g_fork()
+    let group = sh.grp
+    let pid = fork_in(sh, group, sh.front)
     if pid != 0 { return pid }
     let pin = sh.pin
     let pout = sh.pout
-    let bg = sh.background
+    let bg = sh.background && group < 0
     sh.virt = 0
     sh.nowait = false
     sh.background = false
@@ -1992,8 +2017,29 @@ priv fn is_print(sh: Sh, n: u32) -> bool {
     b == B_ECHO || b == B_PRINTF
 }
 
-priv fn run_pipeline(mut sh: Sh, n: u32) needs { Sys } {
+/// `( )` as a job of its own.
+priv fn subshell_job(mut sh: Sh, n: u32) needs { Sys } {
+    settle(mut sh)
+    sync_in(mut sh)
+    let pid = fork_in(sh, 0, true)
+    if pid == 0 {
+        become_child(mut sh)
+        sh.sub += 1
+        run(mut sh, sh.c.at(n + 1), true)
+        leave_process(mut sh)
+    }
+    if pid < 0 { fork_failed(mut sh, pid) }
+    attend_one(mut sh, pid, n)
+}
+
+/// Runs the stages and waits for them. In the background it only starts them: `started_pid` is the last one then, `grp`
+/// their process group, and the others wait in `mates` for the number of their job.
+priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
     let k = sh.c.at(n + 1)
+    let job = has_jobs(sh)
+    let front = job && !bg
+    let group: i64 = if job { 0 } else { -1 }
+    let above = (sh.grp, sh.front, sh.background)
     settle(mut sh)
     sync_in(mut sh)
     let from: i64 = -1
@@ -2028,8 +2074,12 @@ priv fn run_pipeline(mut sh: Sh, n: u32) needs { Sys } {
             sh.pin = from
             sh.pout = out
             sh.nowait = true
+            sh.background = bg
+            sh.grp = group
+            sh.front = front
             sh.started_pid = 0
             run_simple(mut sh, cmd, false)
+            sh.background = above.2
             sh.pin = saved.0
             sh.pout = saved.1
             sh.nowait = saved.2
@@ -2059,7 +2109,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32) needs { Sys } {
             if sh.out.len() - base <= 4096 {
                 let _ = write_all(out, sh.out.view_of()[base..])
             } else {
-                let c = Sys.g_fork()
+                let c = fork_in(sh, group, front)
                 if c == 0 {
                     close_fd(p[0].to_i64())
                     let _ = write_all(out, sh.out.view_of()[base..])
@@ -2072,7 +2122,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32) needs { Sys } {
             sh.obase = obase
             leave(mut sh, v)
             status = sh.status
-        } else if last {
+        } else if last && !job && !bg {
             // The last stage runs here, with the pipe as its input.
             let lasting = sh.o.lastpipe && !sh.o.monitor
             let v = if lasting { Virt { id: 0, before: 0, saves: 0, o: sh.o, pos_at: 0, pos_n: 0, loops: 0, home_fd: -1, status: 0, line: 0, opt_at: 0, moved: 0, err_trap: false, quiet: 0, seed: 0, in_trap: false, debug: false, no_exit_trap: false, last_bg: 0, pin: -1, pout: -1, nowait: false, background: false } } else { enter(mut sh) }
@@ -2088,13 +2138,13 @@ priv fn run_pipeline(mut sh: Sh, n: u32) needs { Sys } {
             status = sh.status
         } else {
             settle(mut sh)
-            pid = Sys.g_fork()
+            pid = fork_in(sh, group, front)
             if pid == 0 {
                 sh.virt = 0
                 become_child(mut sh)
                 sh.sub += 1
                 if p[0] >= 0 { close_fd(p[0].to_i64()) }
-                child_ends(mut sh, from, out, false)
+                child_ends(mut sh, from, out, bg && !job)
                 sh.pin = -1
                 sh.pout = -1
                 sh.nowait = false
@@ -2107,8 +2157,29 @@ priv fn run_pipeline(mut sh: Sh, n: u32) needs { Sys } {
         if from >= 0 { close_fd(from) }
         if out >= 0 { close_fd(out) }
         from = p[0].to_i64()
+        if group == 0 && pid > 0 { group = pid }
         pids.push(pid)
         done.push(status)
+    }
+    sh.grp = above.0
+    sh.front = above.1
+    if bg {
+        if pids.len() == 0 { return }
+        let last = pids.len() - 1
+        if pids[last] == 0 {
+            // It never started; its status is what `wait` will answer.
+            let c = fork_in(sh, group, false)
+            if c == 0 { exit_now(done[last]) }
+            pids[last] = c
+        }
+        for i in 0..last { if pids[i] > 0 { sh.mates.push(Mate { job: 0, pid: pids[i] }) } }
+        sh.started_pid = pids[last]
+        sh.grp = if group > 0 { group } else if group == 0 { pids[last] } else { 0 }
+        return
+    }
+    if group > 0 {
+        attend(mut sh, mut pids, mut done, group, n)
+        if sh.jump != 0 || sh.status > 128 && pids[pids.len() - 1] != 0 { return }
     }
     if pids.len() > 0 && sh.ofd == -1 && pids[pids.len() - 1] > 0 {
         // The last program writes into the substitution: read while it runs.
@@ -2134,10 +2205,22 @@ priv fn background(mut sh: Sh, n: u32) needs { Sys } {
     settle(mut sh)
     sync_in(mut sh)
     let pid: i64 = 0
-    if is_program(sh, cmd) {
+    let job = has_jobs(sh)
+    let group: i64 = if job { 0 } else { -1 }
+    let pgid: i64 = 0
+    if (sh.c.at(cmd) & 0xff) == C_PIPE {
+        let before = sh.grp
+        run_pipeline(mut sh, cmd, true)
+        if sh.jump != 0 { return }
+        pid = sh.started_pid
+        pgid = sh.grp
+        sh.grp = before
+    } else if is_program(sh, cmd) {
         let v = enter(mut sh)
         sh.background = true
         sh.started_pid = 0
+        sh.grp = group
+        sh.front = false
         run_simple(mut sh, cmd, false)
         sh.background = false
         pid = sh.started_pid
@@ -2145,23 +2228,29 @@ priv fn background(mut sh: Sh, n: u32) needs { Sys } {
         if pid == 0 {
             // It never started; its status is what `wait` will answer.
             let st = sh.status
-            pid = Sys.g_fork()
+            pid = fork_in(sh, group, false)
             if pid == 0 { exit_now(st) }
         }
     } else {
-        pid = Sys.g_fork()
+        pid = fork_in(sh, group, false)
         if pid == 0 {
             sh.virt = 0
             become_child(mut sh)
             sh.sub += 1
-            child_ends(mut sh, -1, -1, true)
+            child_ends(mut sh, -1, -1, !job)
             run(mut sh, cmd, true)
             leave_process(mut sh)
         }
         if pid < 0 { fork_failed(mut sh, pid) }
     }
     sh.last_bg = pid
-    add_job(mut sh, pid, sh.c.at(n + 2), sh.c.at(n + 3))
+    let text = bytes_of(sh.c.lit(sh.c.at(n + 2), sh.c.at(n + 3)))
+    add_job(mut sh, pid, text)
+    let at = sh.jobs.len() - 1
+    if job { sh.jobs[at].pgid = if pgid > 0 { pgid } else { pid } }
+    let num = sh.jobs[at].num
+    for i in 0..sh.mates.len() { if sh.mates[i].job == 0 { sh.mates[i].job = num } }
+    if at_prompt(sh) { say_started(mut sh, pid) }
     sh.status = 0
     one_status(mut sh)
 }
@@ -2268,6 +2357,7 @@ priv fn run_coproc(mut sh: Sh, n: u32) needs { Sys } {
     grow_vars(mut sh)
     let _ = set_int(mut sh, pv, pid)
     sh.last_bg = pid
-    add_job(mut sh, pid, 0, 0)
+    let text = std.bytes.Bytes.new()
+    add_job(mut sh, pid, text)
     sh.status = 0
 }

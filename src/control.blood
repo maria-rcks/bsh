@@ -1,0 +1,436 @@
+/// Job control: who owns the terminal, and jobs that stop and go on.
+///
+/// With `set -m`, which a prompt at a terminal turns on, every pipeline is a process group of its own. The one in front
+/// owns the terminal, so Ctrl+C and Ctrl+Z reach it and not the shell. Nothing that could be stopped runs inside the
+/// shell then: subshells and the last stage of a pipeline are processes.
+namespace bsh
+
+const TIOCGPGRP: i64 = 0x540f
+const TIOCSPGRP: i64 = 0x5410
+const TCGETS: i64 = 0x5401
+const TCSETSW: i64 = 0x5403
+const WUNTRACED: i64 = 2
+const SYS_SETPGID: i64 = 109
+const SYS_GETPGID: i64 = 121
+
+/// Whether what runs next is a job of its own. Subshells have none.
+@inline
+pub fn has_jobs(sh: Sh) -> bool { sh.jc && sh.virt == 0 }
+
+/// Turns job control on and takes the terminal, if there is one.
+pub fn control_on(mut sh: Sh) needs { Sys } {
+    if sh.jc { return }
+    if sh.interactive && !is_tty(0) {
+        sh.o.monitor = false
+        return
+    }
+    sh.o.monitor = true
+    sh.jc = true
+    sh.c.track = true
+    if sh.tty >= 0 || sh.real { return }
+    sh.pgrp = Sys.sc1(SYS_GETPGID, 0)
+    sh.home_pgrp = sh.pgrp
+    if !sh.interactive {
+        let t = open_at(b"/dev/tty", O_RDWR)
+        if t < 0 { return }
+        if owner_of(t) == sh.pgrp { sh.tty = far(t) }
+        close_fd(t)
+        if sh.tty >= 0 { let _ = Sys.g_signal(22, 1) }
+        return
+    }
+    sh.tty = far(0)
+    if sh.tty < 0 { return }
+    // Started in the background, a shell waits until it is brought to the front.
+    for _ in 0..50 {
+        let g = owner_of(sh.tty)
+        if g < 0 || g == sh.pgrp { break }
+        let _ = Sys.sc2(SYS_KILL, 0, 21)
+    }
+    for s in [20i32, 21, 22] { let _ = Sys.g_signal(s, 1) }
+    if sh.pgrp != sh.pid {
+        let _ = Sys.sc2(SYS_SETPGID, 0, 0)
+        sh.pgrp = Sys.sc1(SYS_GETPGID, 0)
+    }
+    give_terminal(sh, sh.pgrp)
+    keep_terminal(mut sh)
+}
+
+/// The same file under a number that scripts don't use.
+priv fn far(fd: i64) -> i64 needs { Sys } { Sys.sc3(SYS_FCNTL, fd, 1030, 250) }
+
+priv fn owner_of(tty: i64) -> i64 needs { Sys } {
+    let g: [i32; 1] = [-1]
+    let r = Sys.sc_int_at(SYS_IOCTL, tty, TIOCGPGRP, mut g)
+    if r < 0 { r } else { g[0].to_i64() }
+}
+
+priv fn give_terminal(sh: Sh, group: i64) needs { Sys } {
+    if sh.tty < 0 { return }
+    let g: [i32; 1] = [group.to_i32()]
+    let _ = Sys.sc_int_at(SYS_IOCTL, sh.tty, TIOCSPGRP, mut g)
+}
+
+/// Takes the terminal back after a job, or after one that couldn't start.
+pub fn take_terminal(sh: Sh) needs { Sys } { give_terminal(sh, sh.pgrp) }
+
+/// Remembers how the terminal is set, for after a program that leaves it in disorder.
+priv fn keep_terminal(mut sh: Sh) needs { Sys } { if sh.tty >= 0 && sh.interactive { let _ = Sys.sc_ioctl(SYS_IOCTL, sh.tty, TCGETS, mut sh.term) } }
+priv fn reset_terminal(mut sh: Sh) needs { Sys } { if sh.tty >= 0 && sh.interactive { let _ = Sys.sc_ioctl(SYS_IOCTL, sh.tty, TCSETSW, mut sh.term) } }
+
+/// At the end of the shell: stopped jobs end too, and the terminal goes back to whoever had it.
+pub fn control_off(sh: Sh) needs { Sys } {
+    if sh.real || sh.tty < 0 { return }
+    if sh.interactive {
+        for j in sh.jobs {
+            if !j.stopped || j.done || j.told || j.pgid <= 0 { continue }
+            let _ = Sys.sc2(SYS_KILL, 0 - j.pgid, 15)
+            let _ = Sys.sc2(SYS_KILL, 0 - j.pgid, 18)
+        }
+    }
+    if sh.home_pgrp != sh.pgrp { give_terminal(sh, sh.home_pgrp) }
+}
+
+/// Forks. The child joins `group`, a new one if that is 0, none if -1, and with `front` it gets the terminal.
+pub fn fork_in(sh: Sh, group: i64, front: bool) -> i64 needs { Sys } {
+    let pid = Sys.g_fork()
+    if group < 0 || pid < 0 { return pid }
+    // Both do it, because nobody knows who comes first.
+    if pid > 0 {
+        let g = if group > 0 { group } else { pid }
+        let _ = Sys.sc2(SYS_SETPGID, pid, g)
+        if front { give_terminal(sh, g) }
+        return pid
+    }
+    let _ = Sys.sc2(SYS_SETPGID, 0, group)
+    if front { give_terminal(sh, if group > 0 { group } else { Sys.sc0(SYS_GETPID) }) }
+    for s in [20i32, 21, 22] { let _ = Sys.g_signal(s, 0) }
+    0
+}
+
+/// Waits for the processes of the job in front: 0 when all have ended, or the signal that stopped it.
+/// `done` gets the status of each, and in `pids` those that have ended become 0.
+priv fn wait_front(mut sh: Sh, mut pids: Vec<i64>, mut done: Vec<i32>) -> i32 needs { Sys } {
+    let st: [i32; 1] = [0]
+    let raw: i32 = 0
+    let killed: i64 = 0
+    for i in 0..pids.len() {
+        while pids[i] > 0 {
+            let r = Sys.sc_wait(SYS_WAIT4, pids[i], mut st, WUNTRACED, 0)
+            if r == -4 { continue }
+            if r >= 0 && (st[0] & 0xff) == 0x7f {
+                take_terminal(sh)
+                reset_terminal(mut sh)
+                return (st[0] >> 8) & 0xff
+            }
+            done[i] = if r < 0 { 127 } else { status_of(st[0]) }
+            raw = if r < 0 { 0 } else { st[0] }
+            killed = pids[i]
+            pids[i] = 0
+        }
+    }
+    take_terminal(sh)
+    let sig = raw & 0x7f
+    if sig == 0 {
+        keep_terminal(mut sh)
+        return 0
+    }
+    reset_terminal(mut sh)
+    if sig == 2 {
+        if at_prompt(sh) {
+            // Ctrl+C ended it, so what follows on the line doesn't run either.
+            sh.status = 130
+            sh.jump = J_LINE
+            sh.cut = true
+        } else if sh.tty >= 0 && (sh.traps.len() == 0 || sh.traps[2] == NONE) {
+            // The terminal only told the job. The script ends the same way.
+            settle(mut sh)
+            let _ = Sys.g_signal(2, 0)
+            let _ = Sys.sc2(SYS_KILL, sh.pid, 2)
+        }
+    } else if sig != 13 {
+        if at_prompt(sh) {
+            let m = bytes_of(signal_text(sig))
+            if (raw & 0x80) != 0 { m.push_str(" (core dumped)") }
+            m.push_byte('\n')
+            err_text(mut sh, m)
+        } else { say_killed(mut sh, killed, raw) }
+    }
+    0
+}
+
+/// Waits for a job in front to end or stop. `node` is its command. The status is that of the last process.
+pub fn attend(mut sh: Sh, mut pids: Vec<i64>, mut done: Vec<i32>, group: i64, node: u32) needs { Sys } {
+    let sig = wait_front(mut sh, mut pids, mut done)
+    if sig == 0 {
+        if sh.jump == 0 { sh.status = done[done.len() - 1] }
+        if at_prompt(sh) && sh.jobs.len() > 0 { tell_jobs(mut sh) }
+        return
+    }
+    let text = text_of(mut sh, node)
+    add_job(mut sh, 0, text)
+    let k = sh.jobs.len() - 1
+    put_away(mut sh, k, pids, done, group, sig)
+}
+
+pub fn attend_one(mut sh: Sh, pid: i64, node: u32) needs { Sys } {
+    let pids: Vec<i64> = [pid]
+    let done: Vec<i32> = [0]
+    attend(mut sh, mut pids, mut done, pid, node)
+}
+
+/// The job in front has stopped: it goes to the others.
+priv fn put_away(mut sh: Sh, k: u64, pids: Vec<i64>, done: Vec<i32>, group: i64, sig: i32) needs { Sys } {
+    let last = pids.len() - 1
+    // When the last process has ended already, another stands for the job until it ends.
+    let lead = last
+    while pids[lead] == 0 && lead > 0 { lead -= 1 }
+    sh.jobs[k].pid = pids[lead]
+    sh.jobs[k].led = lead != last
+    sh.jobs[k].status = done[last]
+    sh.jobs[k].stopped = true
+    sh.jobs[k].seen = true
+    sh.jobs[k].told = false
+    sh.jobs[k].pgid = group
+    sh.stops += 1
+    sh.jobs[k].turn = sh.stops
+    let num = sh.jobs[k].num
+    for i in 0..lead { if pids[i] > 0 { sh.mates.push(Mate { job: num, pid: pids[i] }) } }
+    sh.status = 128 + sig
+    if !at_prompt(sh) { return }
+    err_text(mut sh, b"\n")
+    let marks = current_jobs(sh)
+    say_job(mut sh, k, marks)
+    // Loops end; a list goes on with its next command.
+    if sh.loops > 0 {
+        sh.jump = J_BREAK
+        sh.jn = sh.loops
+    }
+}
+
+/// The text of a command that runs as a job.
+priv fn text_of(mut sh: Sh, node: u32) -> std.bytes.Bytes {
+    if node == NONE || (sh.c.at(node) & 0xff) == C_SIMPLE { return command_source(mut sh) }
+    let i = sh.c.tracks.len()
+    while i > 0 {
+        i -= 1
+        let t = sh.c.tracks[i]
+        if t.0 == node { return bytes_of(sh.c.lit(t.1, t.2)) }
+    }
+    std.bytes.Bytes.new()
+}
+
+/// `[1]+  Stopped                 sleep 9`
+pub fn job_line(mut sh: Sh, k: u64, marks: (u64, u64), pid: bool, mut o: std.bytes.Bytes) {
+    let j = sh.jobs[k]
+    o.push_byte('[')
+    o.push_u64(j.num.to_u64())
+    o.push_byte(']')
+    o.push_byte(mark_of(k, marks))
+    o.push_byte(' ')
+    if pid { o.push_i64(j.pid) }
+    o.push_byte(' ')
+    let state = std.bytes.Bytes.new()
+    if j.stopped { state.push_str("Stopped") } else if !j.done { state.push_str("Running") } else if j.status == 0 { state.push_str("Done") } else if j.killed { state.push_str(signal_text(j.status - 128)) } else {
+        state.push_str("Exit ")
+        state.push_i64(j.status.to_i64())
+    }
+    for _ in state.len()..24 { state.push_byte(' ') }
+    o.push_bytes(state)
+    let text = job_shown(mut sh, j)
+    o.push_bytes(text)
+    if !j.done && !j.stopped { o.push_str(" &") }
+    o.push_byte('\n')
+}
+
+priv fn mark_of(k: u64, marks: (u64, u64)) -> u8 { if marks.0 == k + 1 { '+' } else if marks.1 == k + 1 { '-' } else { ' ' } }
+
+pub fn say_job(mut sh: Sh, k: u64, marks: (u64, u64)) needs { Sys } {
+    let line = std.bytes.Bytes.new()
+    job_line(mut sh, k, marks, false, mut line)
+    err_text(mut sh, line)
+}
+
+/// The places, from 1, of what %+ and %- mean, or 0: jobs that stopped last come first, then those started last.
+pub fn current_jobs(sh: Sh) -> (u64, u64) {
+    let best: u64 = 0
+    let next: u64 = 0
+    for i in 0..sh.jobs.len() {
+        if sh.jobs[i].told { continue }
+        if best == 0 || ranks(sh, i, best - 1) {
+            next = best
+            best = i + 1
+        } else if next == 0 || ranks(sh, i, next - 1) { next = i + 1 }
+    }
+    (best, next)
+}
+priv fn ranks(sh: Sh, a: u64, b: u64) -> bool {
+    let x = sh.jobs[a]
+    let y = sh.jobs[b]
+    if !sh.jc && x.done != y.done { return y.done }
+    if x.stopped != y.stopped { return x.stopped }
+    if x.stopped { x.turn > y.turn } else { a > b }
+}
+
+/// At the prompt, between commands: what has happened to the jobs in the background.
+pub fn tell_jobs(mut sh: Sh) needs { Sys } {
+    if !sh.jc { return }
+    reap(mut sh)
+    let marks = current_jobs(sh)
+    for k in 0..sh.jobs.len() {
+        let j = sh.jobs[k]
+        if j.told || (!j.done && (!j.stopped || j.seen)) { continue }
+        if !j.done { err_text(mut sh, b"\n") }
+        say_job(mut sh, k, marks)
+        sh.jobs[k].seen = true
+        if j.done { sh.jobs[k].told = true }
+    }
+}
+
+/// `[1] 4711` for a job that starts in the background.
+pub fn say_started(mut sh: Sh, pid: i64) needs { Sys } {
+    let b = bytes_of(b"[")
+    b.push_u64(sh.jobs[sh.jobs.len() - 1].num.to_u64())
+    b.push_str("] ")
+    b.push_i64(pid)
+    b.push_byte('\n')
+    err_text(mut sh, b)
+}
+
+/// The job that `fg` or `bg` means, and says so if there is none. `fg 1` is `fg %1`.
+priv fn pick(mut sh: Sh, am: u64, cmd: str) -> Option<u64> needs { Sys } {
+    let i = am + 1
+    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    let given = i < sh.args.len()
+    let t = if given { bytes_of(arg(sh, i)) } else { bytes_of(b"%%") }
+    if is_number(t) { t = join_bytes(b"%", t) }
+    if !given && current_jobs(sh).0 == 0 {
+        complain_at(mut sh, cmd, b"current", ": no such job")
+        return .None
+    }
+    let .Some(k) = find_job(mut sh, cmd, t) else { return .None }
+    if sh.jobs[k].done {
+        complain_at(mut sh, cmd, b"job has terminated", "")
+        return .None
+    }
+    .Some(k)
+}
+
+priv fn go_on(mut sh: Sh, k: u64) needs { Sys } {
+    let stopped = sh.jobs[k].stopped
+    sh.jobs[k].stopped = false
+    sh.jobs[k].seen = false
+    if stopped { let _ = signal_job(sh, k, 18) }
+}
+
+/// Sends a signal to all processes of a job; answers what the call did.
+pub fn signal_job(sh: Sh, k: u64, sig: i64) -> i64 needs { Sys } {
+    let j = sh.jobs[k]
+    if j.pgid > 0 { return Sys.sc2(SYS_KILL, 0 - j.pgid, sig) }
+    for m in sh.mates { if m.job == j.num { let _ = Sys.sc2(SYS_KILL, m.pid, sig) } }
+    Sys.sc2(SYS_KILL, j.pid, sig)
+}
+
+pub fn fg(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    if !sh.jc {
+        complain(mut sh, b"fg: no job control")
+        return 1
+    }
+    settle(mut sh)
+    reap(mut sh)
+    let .Some(k) = pick(mut sh, am, "fg") else { return 1 }
+    let j = sh.jobs[k]
+    let text = job_shown(mut sh, j)
+    sh.out.push_bytes(text)
+    sh.out.push_byte('\n')
+    settle(mut sh)
+    let pids: Vec<i64> = []
+    let done: Vec<i32> = []
+    let left: Vec<Mate> = []
+    for m in sh.mates {
+        if m.job == j.num {
+            pids.push(m.pid)
+            done.push(0)
+        } else { left.push(m) }
+    }
+    sh.mates = move left
+    pids.push(j.pid)
+    done.push(0)
+    if j.led {
+        pids.push(0)
+        done.push(j.status)
+    }
+    let group = if j.pgid > 0 { j.pgid } else { j.pid }
+    give_terminal(sh, group)
+    go_on(mut sh, k)
+    sh.jobs[k].told = true
+    let sig = wait_front(mut sh, mut pids, mut done)
+    if sig != 0 {
+        put_away(mut sh, k, pids, done, group, sig)
+        return sh.status
+    }
+    sh.jobs[k].done = true
+    sh.jobs[k].status = done[done.len() - 1]
+    if sh.jump == 0 && at_prompt(sh) { tell_jobs(mut sh) }
+    sh.jobs[k].status
+}
+
+pub fn bg(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    if !sh.jc {
+        complain(mut sh, b"bg: no job control")
+        return 1
+    }
+    settle(mut sh)
+    reap(mut sh)
+    let .Some(k) = pick(mut sh, am, "bg") else { return 1 }
+    let j = sh.jobs[k]
+    if !j.stopped {
+        let m = bytes_of(b"bg: job ")
+        m.push_u64(j.num.to_u64())
+        m.push_str(" already in background")
+        complain(mut sh, m)
+        return 0
+    }
+    let mark = mark_of(k, current_jobs(sh))
+    let text = job_shown(mut sh, j)
+    sh.out.push_byte('[')
+    sh.out.push_u64(j.num.to_u64())
+    sh.out.push_byte(']')
+    sh.out.push_byte(mark)
+    sh.out.push_byte(' ')
+    sh.out.push_bytes(text)
+    sh.out.push_str(" &\n")
+    go_on(mut sh, k)
+    sh.last_bg = j.pid
+    0
+}
+
+/// Stops the shell itself, until whoever started it wakes it.
+pub fn suspend(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let force = sh.args.len() > am + 1 && std.bytes.eq(arg(sh, am + 1), b"-f")
+    if !sh.jc {
+        complain(mut sh, b"suspend: cannot suspend: no job control")
+        return 1
+    }
+    if sh.login && !force {
+        complain(mut sh, b"suspend: cannot suspend a login shell")
+        return 1
+    }
+    settle(mut sh)
+    if sh.interactive { give_terminal(sh, sh.home_pgrp) }
+    let _ = Sys.sc2(SYS_KILL, 0, 19)
+    if sh.interactive { take_terminal(sh) }
+    0
+}
+
+/// Whether the shell should stay because of stopped jobs. It says so once; asked again right away it leaves.
+pub fn stays(mut sh: Sh) -> bool needs { Sys } {
+    if !sh.jc || (sh.warned > 0 && sh.warned + 1 == sh.typed) { return false }
+    reap(mut sh)
+    let any = false
+    for j in sh.jobs { if j.stopped && !j.told && !j.done { any = true } }
+    if any {
+        sh.warned = sh.typed
+        err_text(mut sh, b"There are stopped jobs.\n")
+    }
+    any
+}

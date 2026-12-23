@@ -34,7 +34,7 @@ pub fn needs_process(sh: Sh, b: u32, am: u64) -> bool {
             }
             false
         }
-        54 => n > 1, 56 => n > 1, 58 => false, 52 => true, _ => true
+        54 => n > 1, 56 => n > 1, 58 => false, 63 | 64 => false, 52 => true, _ => true
     }
 }
 
@@ -49,7 +49,7 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         35 => complete(mut sh, am), 36 => refuse(mut sh, "compopt"), 37 => refuse(mut sh, "bind")
         40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
-        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am)
+        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am)
         _ => refuse(mut sh, "this builtin")
     }
 }
@@ -62,7 +62,21 @@ priv fn complete(mut sh: Sh, am: u64) -> i32 needs { Sys } {
 }
 
 /// Options that would change how commands run, and don't yet.
-priv fn option_missing(i: u64) -> bool { i == 11 || i == 12 }
+priv fn option_missing(i: u64) -> bool { i == 11 }
+
+/// Switches an option of `set`. Job control needs a process, so a subshell without one becomes one first.
+priv fn switch(mut sh: Sh, x: u64, on: bool) -> bool needs { Sys } {
+    if x != 12 {
+        set_put(mut sh.o, x, on)
+        return true
+    }
+    if !go_real(mut sh) { return false }
+    if on { control_on(mut sh) } else {
+        sh.o.monitor = false
+        sh.jc = false
+    }
+    true
+}
 
 priv fn say(mut sh: Sh, cmd: str, m: str) needs { Sys } {
     let b = join_text(cmd, ": ")
@@ -346,7 +360,10 @@ priv fn exit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let ok = true
     let n = number_arg(mut sh, am, "exit", mut ok)
     if !ok && n == 1 { return 1 }
-    if at_prompt(sh) && sh.how == 's' { err_text(mut sh, b"exit\n") }
+    if at_prompt(sh) && sh.how == 's' {
+        err_text(mut sh, b"exit\n")
+        if stays(mut sh) { return 1 }
+    }
     sh.jump = J_EXIT
     (n & 255).to_i32()
 }
@@ -501,8 +518,8 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     complain_at(mut sh, "set", name, ": invalid option name")
                     return 2
                 }
-                if on && option_missing(x) { return refuse(mut sh, "set -m and set -k") }
-                set_put(mut sh.o, x, on)
+                if on && option_missing(x) { return refuse(mut sh, "set -k") }
+                if !switch(mut sh, x, on) { return 0 }
                 continue
             }
             let .Some(x) = letter_index(ch) else {
@@ -513,8 +530,8 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 err_text(mut sh, b"set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]\n")
                 return 2
             }
-            if on && option_missing(x) { return refuse(mut sh, "set -m and set -k") }
-            set_put(mut sh.o, x, on)
+            if on && option_missing(x) { return refuse(mut sh, "set -k") }
+            if !switch(mut sh, x, on) { return 0 }
         }
         i += 1
     }

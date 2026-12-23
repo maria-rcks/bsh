@@ -1,4 +1,4 @@
-/// The prompt: reading a line, running it, Ctrl+C. No history, completion or job control yet.
+/// The prompt: reading a line, running it, Ctrl+C. No history or completion yet.
 namespace bsh
 
 /// What one try at reading a line came to.
@@ -173,6 +173,7 @@ pub fn run_prompt(mut sh: Sh) needs { Sys } {
         text.clear()
         let first = true
         let got = Typed.Line
+        if sh.jobs.len() > 0 { tell_jobs(mut sh) }
         while true {
             show_prompt(mut sh, if first { ps1 } else { ps2 })
             got = type_line(mut sh, mut text, bare)
@@ -188,6 +189,8 @@ pub fn run_prompt(mut sh: Sh) needs { Sys } {
         }
         if got == .End && text.len() == 0 {
             err_text(mut sh, b"exit\n")
+            sh.typed += 1
+            if stays(mut sh) { continue }
             return
         }
         sh.typed += 1

@@ -233,39 +233,98 @@ pub fn leave_shell(mut sh: Sh, code: i32) needs { Sys } {
     }
     settle(mut sh)
     sync_in(mut sh)
+    if sh.tty >= 0 { control_off(sh) }
     exit_now(sh.status & 255)
 }
 
 // Jobs
 
-pub fn add_job(mut sh: Sh, pid: i64, at: u32, len: u32) {
+pub fn add_job(mut sh: Sh, pid: i64, text: [u8]) {
+    if sh.jobs.len() > 1000 {
+        // The user has heard of these, and a script has had its time to ask.
+        let gone = true
+        for j in sh.jobs { if !j.told { gone = false } }
+        if gone { sh.jobs.clear() }
+    }
     let num: u32 = 0
     for j in sh.jobs { if !j.told && j.num > num { num = j.num } }
     if sh.jobs.len() == 0 { sh.job_texts.clear() }
-    let text = sh.job_texts.len().to_u32()
-    sh.job_texts.push_u32_le(len)
-    sh.job_texts.push_bytes(sh.c.lit(at, len))
-    sh.jobs.push(Job { pid, status: 0, done: false, text, num: num + 1, told: false, group: false })
+    let at = sh.job_texts.len().to_u32()
+    sh.job_texts.push_u32_le(text.len().to_u32())
+    sh.job_texts.push_bytes(text)
+    sh.jobs.push(Job { pid, pgid: 0, status: 0, text: at, num: num + 1, turn: 0, done: false, killed: false, stopped: false, seen: false, told: false, led: false })
 }
 
 /// Takes note of background programs that have ended, so that their numbers are free and `kill` no longer finds them.
-/// Each is asked for by its number: other children belong to a pipeline that is still at work.
 pub fn reap(mut sh: Sh) needs { Sys } {
+    let info: [i32; 32] = [0; 32]
+    while true {
+        // Is there any news? 0x1000000 leaves it there; 1 doesn't wait, 4 is the end, 2 and 8 are stopping and going on.
+        info[4] = 0
+        if Sys.sc_waitid(247, 0, 0, mut info, 0x100_0005 | (if sh.jc { 10 } else { 0 }), 0) < 0 { break }
+        let pid = info[4].to_i64()
+        if pid == 0 { return }
+        let k = sh.jobs.len()
+        while k > 0 && (sh.jobs[k - 1].pid != pid || sh.jobs[k - 1].done) { k -= 1 }
+        if k == 0 { break }
+        let st: [i32; 1] = [0]
+        if Sys.sc_wait(SYS_WAIT4, pid, mut st, if sh.jc { 11 } else { 1 }, 0) <= 0 { break }
+        ended(mut sh, k - 1, st[0])
+    }
+    reap_each(mut sh)
+}
+
+/// The news is about a process that isn't a job, perhaps of a pipeline that is still at work: ask for each job by itself.
+priv fn reap_each(mut sh: Sh) needs { Sys } {
     for i in 0..sh.jobs.len() {
         if sh.jobs[i].done { continue }
         let st: [i32; 1] = [0]
-        let r = Sys.sc_wait(SYS_WAIT4, sh.jobs[i].pid, mut st, 1, 0)
+        // 1 doesn't wait, 2 and 8 also tell of jobs that stop and go on.
+        let r = Sys.sc_wait(SYS_WAIT4, sh.jobs[i].pid, mut st, if sh.jc { 11 } else { 1 }, 0)
         if r > 0 { ended(mut sh, i, st[0]) } else if r == -10 {
             sh.jobs[i].done = true
             sh.jobs[i].status = 127
         }
     }
+    if sh.mates.len() == 0 { return }
+    let left: Vec<Mate> = []
+    for m in sh.mates {
+        let st: [i32; 1] = [0]
+        if Sys.sc_wait(SYS_WAIT4, m.pid, mut st, 1, 0) == 0 { left.push(m) }
+    }
+    sh.mates = move left
 }
 
 priv fn ended(mut sh: Sh, i: u64, raw: i32) needs { Sys } {
-    sh.jobs[i].done = true
-    sh.jobs[i].status = status_of(raw)
+    if raw == 0xffff {
+        sh.jobs[i].stopped = false
+        sh.jobs[i].seen = false
+        return
+    }
+    if (raw & 0xff) == 0x7f {
+        // Each process of a pipeline stops, the job only once.
+        if sh.jobs[i].stopped { return }
+        sh.stops += 1
+        sh.jobs[i].turn = sh.stops
+        sh.jobs[i].stopped = true
+        sh.jobs[i].seen = false
+        return
+    }
     let sig = raw & 0x7f
+    sh.jobs[i].done = true
+    sh.jobs[i].stopped = false
+    if sh.jobs[i].led { return }
+    sh.jobs[i].status = status_of(raw)
+    sh.jobs[i].killed = sig != 0
+    if sh.interactive && !sh.real { return }
+    if sh.o.monitor && !sh.real {
+        if sig != 0 && sig != 2 && sig != 13 && !sh.jobs[i].told {
+            let marks = current_jobs(sh)
+            say_job(mut sh, i, marks)
+            sh.jobs[i].told = true
+        }
+        return
+    }
     if sig != 0 && sig != 2 && sig != 13 && sig != 15 {
         let j = sh.jobs[i]
         say_job_killed(mut sh, j.pid, raw, j)
@@ -284,21 +343,37 @@ priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
     r
 }
 
+/// The command of a job in bash's layout.
+pub fn job_shown(mut sh: Sh, j: Job) -> std.bytes.Bytes {
+    let t = bytes_of(job_text(sh, j))
+    // bash leaves out a `!` in front.
+    if t.len() > 2 && t.byte(0) == '!' && t.byte(1) == ' ' { t = bytes_of(t.view_of()[2..]) }
+    layout(mut sh, t, false)
+}
+
 priv fn job_text(sh: Sh, j: Job) -> [u8] {
     let at = j.text.to_u64()
     sh.job_texts.view_of()[at + 4..at + 4 + std.bytes.load_u32_le(sh.job_texts, at).to_u64()]
 }
 
+priv fn holds(t: [u8], w: [u8]) -> bool {
+    for i in 0..t.len() + 1 { if t[i..].starts_with(w) { return true } }
+    false
+}
+
 priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
     if t.len() > 0 && t[0] == '%' {
         let w = t[1..]
-        let last: Option<u64> = .None
-        for i in 0..sh.jobs.len() { if !sh.jobs[i].told { last = .Some(i) } }
-        if w.len() == 0 || std.bytes.eq(w, b"%") || std.bytes.eq(w, b"+") { return last }
+        let (last, before) = current_jobs(sh)
+        if w.len() == 0 || std.bytes.eq(w, b"%") || std.bytes.eq(w, b"+") { return if last > 0 { .Some(last - 1) } else { .None } }
         if std.bytes.eq(w, b"-") {
-            let before: Option<u64> = last
-            for i in 0..sh.jobs.len() { if !sh.jobs[i].told && last is .Some(l) { if i != l { before = .Some(i) } } }
-            return before
+            // Without job control bash forgets the place of one that has ended.
+            if before > 0 && !sh.jc && sh.jobs[before - 1].done && !sh.jobs[last - 1].done { before = 0 }
+            return if before > 0 { .Some(before - 1) } else if last > 0 { .Some(last - 1) } else { .None }
+        }
+        if w[0] == '?' {
+            for i in 0..sh.jobs.len() { if !sh.jobs[i].told && holds(job_text(sh, sh.jobs[i]), w[1..]) { return .Some(i) } }
+            return .None
         }
         for i in 0..sh.jobs.len() { if !sh.jobs[i].told && !is_number(w) && job_text(sh, sh.jobs[i]).starts_with(w) { return .Some(i) } }
         if is_number(w) { for i in 0..sh.jobs.len() { if !sh.jobs[i].told && sh.jobs[i].num.to_i64() == number_of(w) { return .Some(i) } } }
@@ -310,6 +385,26 @@ priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
         if sh.jobs[i].pid == number_of(t) { return .Some(i) }
     }
     .None
+}
+
+/// The job a word means. Says what is wrong when it means none, or several.
+pub fn find_job(mut sh: Sh, cmd: str, t: [u8]) -> Option<u64> needs { Sys } {
+    let k = job_of(sh, t)
+    if k is .Some(_) && t.len() > 1 && t[0] == '%' && !is_number(t[1..]) && !(t.len() == 2 && (t[1] == '%' || t[1] == '+' || t[1] == '-')) {
+        let w = t[1..]
+        let n: u64 = 0
+        for j in sh.jobs { if !j.told && (if w[0] == '?' { holds(job_text(sh, j), w[1..]) } else { job_text(sh, j).starts_with(w) }) { n += 1 } }
+        if n > 1 {
+            let b = bytes_of(if w[0] == '?' { w[1..] } else { w })
+            complain_at(mut sh, cmd, b, ": ambiguous job spec")
+            return .None
+        }
+    }
+    if k is .None {
+        let b = bytes_of(t)
+        complain_at(mut sh, cmd, b, ": no such job")
+    }
+    k
 }
 
 /// Forgets jobs: `jobs` and `wait` no longer know them.
@@ -337,10 +432,7 @@ pub fn disown(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     while i < sh.args.len() {
         let t = bytes_of(arg(sh, i))
         i += 1
-        if job_of(sh, t) is .Some(k) { sh.jobs[k].told = true } else {
-            complain_at(mut sh, "disown", t, ": no such job")
-            st = 1
-        }
+        if find_job(mut sh, "disown", t) is .Some(k) { sh.jobs[k].told = true } else { st = 1 }
     }
     st
 }
@@ -371,6 +463,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             i += 1
         } else if ch == '-' { break } else if ch != 'f' { return refuse(mut sh, "this option of wait") }
     }
+    reap(mut sh)
     if next {
         // A job that ended already counts, once.
         while true {
@@ -400,8 +493,15 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 if r == 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
                 if r < 0 { break }
             }
-            sh.jobs[k].told = true
+            if !(sh.jc && at_prompt(sh)) { sh.jobs[k].told = true }
         }
+        let st: [i32; 1] = [0]
+        while sh.mates.len() > 0 {
+            let r = Sys.sc_wait(SYS_WAIT4, sh.mates[0].pid, mut st, 0, 0)
+            if r == -4 && Sys.g_pending() != 0 { return trapped(mut sh) }
+            if r != -4 { let _ = sh.mates.swap_remove(0) ?? Mate { job: 0, pid: 0 } }
+        }
+        if at_prompt(sh) { tell_jobs(mut sh) }
         sh.jobs.clear()
         return 0
     }
@@ -415,7 +515,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             continue
         }
         let .Some(k) = job_of(sh, t) else {
-            if t.byte(0) == '%' { complain_at(mut sh, "wait", t, ": no such job") } else {
+            if t.byte(0) == '%' { let _ = find_job(mut sh, "wait", t) } else {
                 let b = bytes_of(b"pid ")
                 b.push_bytes(t)
                 complain_at(mut sh, "wait", b, " is not a child of this shell")
@@ -431,6 +531,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 sh.jobs[k].status = 127
             }
         }
+        if at_prompt(sh) { tell_jobs(mut sh) }
         sh.jobs[k].told = true
         if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
         st = sh.jobs[k].status
@@ -454,47 +555,60 @@ priv fn trapped(mut sh: Sh) -> i32 needs { Sys } {
 }
 
 pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
-    let pids = sh.args.len() > am + 1 && std.bytes.eq(arg(sh, am + 1), b"-p")
-    if sh.args.len() > am + 1 && !pids { return refuse(mut sh, "jobs with options other than -p") }
+    let i = am + 1
+    let pids = false
+    let long = false
+    let running = false
+    let stopped = false
+    while i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
+        let a = bytes_of(arg(sh, i))
+        i += 1
+        if std.bytes.eq(a, b"--") { break }
+        for ch in a.view_of()[1..] {
+            match ch {
+                'p' => pids = true, 'l' => long = true, 'r' => running = true, 's' => stopped = true
+                'n' | 'x' => return refuse(mut sh, "jobs -n and jobs -x")
+                _ => {
+                    complain_at(mut sh, "jobs", join_bytes(b"-", [ch]), ": invalid option")
+                    err_text(mut sh, b"jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n")
+                    return 2
+                }
+            }
+        }
+    }
     if sh.jobs.len() == 0 && sh.old_jobs.len() > 0 {
         // A subshell still lists the jobs of its parent.
         sh.jobs = std.mem.replace(mut sh.old_jobs, [])
     }
     if !sh.real || sh.jobs.len() > 0 { reap(mut sh) }
-    let last: u64 = 0
-    let before: u64 = 0
-    for k in 0..sh.jobs.len() {
-        if sh.jobs[k].told { continue }
-        before = last
-        last = k + 1
-    }
-    for k in 0..sh.jobs.len() {
+    // Whoever has seen the list needn't be warned when leaving.
+    sh.warned = sh.typed
+    let marks = current_jobs(sh)
+    let which: Vec<u64> = []
+    let st: i32 = 0
+    if i < sh.args.len() {
+        while i < sh.args.len() {
+            let t = bytes_of(arg(sh, i))
+            i += 1
+            if find_job(mut sh, "jobs", t) is .Some(k) { which.push(k) } else { st = 1 }
+        }
+    } else { for k in 0..sh.jobs.len() { which.push(k) } }
+    if long { for k in which { for m in sh.mates { if m.job == sh.jobs[k].num && !sh.jobs[k].told { return refuse(mut sh, "jobs -l with a pipeline") } } } }
+    for k in which {
         let j = sh.jobs[k]
-        if j.told { continue }
+        if j.told || (running && (j.stopped || j.done)) || (stopped && !j.stopped) { continue }
         if pids {
-            sh.out.push_i64(j.pid)
+            sh.out.push_i64(if j.pgid > 0 { j.pgid } else { j.pid })
             sh.out.push_byte('\n')
             continue
         }
-        sh.out.push_byte('[')
-        sh.out.push_u64(j.num.to_u64())
-        sh.out.push_byte(']')
-        sh.out.push_byte(if k + 1 == last { '+' } else if k + 1 == before { '-' } else { ' ' })
-        sh.out.push_str("  ")
-        let state = std.bytes.Bytes.new()
-        if !j.done { state.push_str("Running") } else if j.status == 0 { state.push_str("Done") } else if j.status > 128 { state.push_str(signal_text(j.status - 128)) } else {
-            state.push_str("Exit ")
-            state.push_i64(j.status.to_i64())
-        }
-        for _ in state.len()..24 { state.push_byte(' ') }
-        sh.out.push_bytes(state)
-        let shown = layout(mut sh, bytes_of(job_text(sh, j)), false)
-        sh.out.push_bytes(shown)
-        if !j.done { sh.out.push_str(" &") }
-        sh.out.push_byte('\n')
+        let line = std.bytes.Bytes.new()
+        job_line(mut sh, k, marks, long, mut line)
+        sh.out.push_bytes(line)
         if j.done { sh.jobs[k].told = true }
+        sh.jobs[k].seen = true
     }
-    0
+    st
 }
 
 pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -560,9 +674,17 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         i += 1
         let pid: i64 = 0
         if t.len() > 0 && t.byte(0) == '%' {
-            let .Some(k) = job_of(sh, t) else {
-                complain_at(mut sh, "kill", t, ": no such job")
+            let .Some(k) = find_job(mut sh, "kill", t) else {
                 st = 1
+                continue
+            }
+            let r = signal_job(sh, k, sig.to_i64())
+            if r >= 0 {
+                if sh.jobs[k].stopped && (sig == 15 || sig == 1) {
+                    // Only a job that goes on notices.
+                    let _ = signal_job(sh, k, 18)
+                    sh.jobs[k].seen = false
+                }
                 continue
             }
             pid = sh.jobs[k].pid
@@ -633,10 +755,11 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.envat[last] = 0
     for k in 1..sh.traps.len() { if k < 65 && sh.traps[k] != NONE && sh.trap_text[sh.traps[k].to_u64()].len() > 0 { let _ = Sys.g_signal(k.to_i32(), 0) } }
     if sh.interactive { plain_signals(sh) }
+    if sh.jc { control_off(sh) }
     let c = cpath(p)
     let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
     if r == -8 {
-        let pid = run_as_script(mut sh, p, [], 0)
+        let pid = run_as_script(mut sh, p, [], 0, -1, -1)
         if pid > 0 {
             let st = wait_for(mut sh, pid)
             sh.jump = J_EXIT

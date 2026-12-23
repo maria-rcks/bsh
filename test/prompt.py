@@ -43,12 +43,12 @@ def talk(argv, keys, raw=False):
         tty.setraw(fd)
     out = b''
 
-    def drain(t):
+    def drain(t, all=False):  # reads until a prompt, or for the whole time
         nonlocal out
         end = time.time() + t
         while time.time() < end:
             if not select.select([fd], [], [], 0.03)[0]:
-                if out.endswith((b'$ ', b'> ', b': ')): return
+                if not all and out.endswith((b'$ ', b'> ', b': ')): return
                 continue
             try: b = os.read(fd, 65536)
             except OSError: return
@@ -56,13 +56,13 @@ def talk(argv, keys, raw=False):
             out += b
 
     drain(3)
-    for k in keys:
-        if isinstance(k, float): drain(k); time.sleep(k); continue
+    for at, k in enumerate(keys):
+        if isinstance(k, float): drain(k, True); continue
         for part in ([k] if not raw else [c for c in k.replace('\n', '\r')]):
             try: os.write(fd, part.encode())
             except OSError: break
         time.sleep(0.02)
-        drain(1.2)
+        if not isinstance((keys + [''])[at + 1], float): drain(1.2)
     status = None
     for _ in range(100):
         p, s = os.waitpid(pid, os.WNOHANG)
@@ -76,19 +76,23 @@ def talk(argv, keys, raw=False):
     return re.sub(r'bash: (cannot set terminal process group.*|no job control in this shell)\n', '', text), status
 
 
-bad = 0
-for name, keys in CASES.items():
-    a = talk([BASH, '--norc', '--noediting', '-i'], keys)
-    b = talk([BSH, '--norc', '-i'], keys)
-    if a != b:
-        bad += 1
-        print(f'DIFFERS {name}\n--- bash {a[1]}\n{a[0]}\n--- bsh {b[1]}\n{b[0]}\n')
-st = shutil.which('strace')
-if st:
-    # Raw keys, no echo, and the call that asks for a terminal fails: what a bare console looks like.
-    got = talk([st, '-qq', '-o', '/dev/null', '-e', 'trace=ioctl', '-e', 'inject=ioctl:error=ENOTTY', BSH, '--norc', '-i'],
-               ['echo hix\x7f\x7f there\n', 'echo no' + C, 'echo $?\n', 'read v; echo "<$v>"\n', 'abc\n', 'if true\n', 'then echo é\x7fe; fi\n', D], raw=True)
-    want = '$ echo hix\b \b\b \b there\nh there\n$ echo no^C\n$ echo $?\n130\n'
-    if not got[0].startswith(want) or 'e\n$ exit\n' not in got[0]: bad += 1; print('DIFFERS bare console', got[1], repr(got[0]))
-print(f'{len(CASES) + 1 - bad} of {len(CASES) + 1} the same')
-sys.exit(bad > 0)
+def main():
+    bad = 0
+    for name, keys in CASES.items():
+        a = talk([BASH, '--norc', '--noediting', '-i'], keys)
+        b = talk([BSH, '--norc', '-i'], keys)
+        if a != b:
+            bad += 1
+            print(f'DIFFERS {name}\n--- bash {a[1]}\n{a[0]}\n--- bsh {b[1]}\n{b[0]}\n')
+    st = shutil.which('strace')
+    if st:
+        # Raw keys, no echo, and the call that asks for a terminal fails: what a bare console looks like.
+        got = talk([st, '-qq', '-o', '/dev/null', '-e', 'trace=ioctl', '-e', 'inject=ioctl:error=ENOTTY', BSH, '--norc', '-i'],
+                   ['echo hix\x7f\x7f there\n', 'echo no' + C, 'echo $?\n', 'read v; echo "<$v>"\n', 'abc\n', 'if true\n', 'then echo é\x7fe; fi\n', D], raw=True)
+        want = '$ echo hix\b \b\b \b there\nh there\n$ echo no^C\n$ echo $?\n130\n'
+        if not got[0].startswith(want) or 'e\n$ exit\n' not in got[0]: bad += 1; print('DIFFERS bare console', got[1], repr(got[0]))
+    print(f'{len(CASES) + 1 - bad} of {len(CASES) + 1} the same')
+    sys.exit(bad > 0)
+
+
+if __name__ == '__main__': main()

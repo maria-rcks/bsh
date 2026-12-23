@@ -138,11 +138,13 @@ pub struct Code {
     ntext: std.bytes.Bytes
     slots: Vec<u32>
     kids: Vec<u32>
+    track: bool // job control: keep the text of pipelines and subshells
+    tracks: Vec<(u32, u32, u32)> // node, text, length
     raw: Vec<(u32, u32, u32)> // node, from, to: only while a command is read to be printed
 }
 
 pub fn Code.new() -> Code {
-    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], raw: [] }
+    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], track: false, tracks: [], raw: [] }
 }
 
 @overflow(wrap)

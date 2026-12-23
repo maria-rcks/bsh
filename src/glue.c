@@ -55,17 +55,22 @@ int bsh_signal(int s, int how) {
 int bsh_ignored(int s) { struct sigaction a; return sigaction(s, 0, &a) == 0 && a.sa_handler == SIG_IGN; }
 
 /* Starts a program. ops are pairs (from, to): from >= 0 copies a descriptor, -1 closes `to`. flags: 1 the shell ignores
-   SIGPIPE only for itself, 2 ignore SIGINT and SIGQUIT (a background command), 4 own process group, 16 the shell is a
-   prompt and treats SIGINT, SIGQUIT and SIGTERM in its own way. Answers the pid, or
+   SIGPIPE only for itself, 2 ignore SIGINT and SIGQUIT (a background command), 8 there are traps, 16 the shell is a
+   prompt and treats SIGINT, SIGQUIT and SIGTERM in its own way. The program joins the process group `group`
+   (0 a new one, -1 none), which then gets the terminal `tty` unless that is -1. Answers the pid, or
    -errno when the program didn't start. */
-long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int *ops, unsigned long n, int flags) {
+long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int *ops, unsigned long n, int flags, int group, int tty) {
   volatile int err = 0;
   sigset_t all, old;
   int traps = flags & 8;
   if (traps) { sigfillset(&all); sigprocmask(SIG_BLOCK, &all, &old); }
   pid_t p = vfork();
   if (p == 0) {
-    if (flags & 4) setpgid(0, 0);
+    if (group >= 0) {
+      setpgid(0, group);
+      if (tty >= 0) tcsetpgrp(tty, group ? group : (pid_t)bsh_sys(SYS_getpid, 0, 0, 0, 0, 0, 0));
+      signal(SIGTSTP, SIG_DFL); signal(SIGTTIN, SIG_DFL); signal(SIGTTOU, SIG_DFL);
+    }
     if (flags & 1) signal(SIGPIPE, SIG_DFL);
     if (flags & 16) { signal(SIGINT, SIG_DFL); signal(SIGQUIT, SIG_DFL); signal(SIGTERM, SIG_DFL); }
     if (flags & 2) { signal(SIGINT, SIG_IGN); signal(SIGQUIT, SIG_IGN); }

@@ -190,7 +190,24 @@ pub struct Input { buf: std.bytes.Bytes, p: Parse, fd: i64, ended: bool, bytewis
 pub struct Moved { fd: i64, kept: i64, ofd: i64, obase: u64, efd: i64 }
 
 @derive(Copy)
-pub struct Job { pid: i64, status: i32, done: bool, text: u32, num: u32, told: bool, group: bool }
+pub struct Job {
+    pid: i64 // of the last process
+    pgid: i64 // the process group of its own, or 0
+    status: i32
+    text: u32
+    num: u32
+    turn: u32 // the order in which jobs were stopped
+    done: bool
+    killed: bool // by a signal
+    stopped: bool
+    seen: bool // the user knows that it is stopped
+    told: bool // the user knows that it has ended, so it is off the list
+    led: bool // the last process ended first: `pid` is another one and `status` is settled
+}
+
+/// Another process of a job.
+@derive(Copy)
+pub struct Mate { job: u32, pid: i64 }
 
 // Why commands stop
 pub const J_NONE: u32 = 0
@@ -356,4 +373,15 @@ pub struct Sh {
     locale: u32 // 0 not asked yet, 1 C order, 2 the order of en_US, 3 one that bsh doesn't know
     under: std.bytes.Bytes
     fork_ok: bool
+    // Job control
+    jc: bool
+    tty: i64 // the terminal, or -1
+    term: [i64; 8] // how it was set after the last job that ended well
+    pgrp: i64 // the shell's process group, and the one it was started in
+    home_pgrp: i64
+    grp: i64 // for the program that starts next in a pipeline or in the background: the group to join, 0 a new one, -1 none
+    front: bool // and whether it gets the terminal
+    mates: Vec<Mate>
+    stops: u32
+    warned: u64 // the line at which the user heard of stopped jobs
 }

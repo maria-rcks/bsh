@@ -1504,6 +1504,33 @@ priv fn and_or(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
 }
 
 priv fn pipeline(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
+    if !c.track { return stages(mut c, mut p, s) }
+    let _ = peek_first(mut c, mut p, s)
+    let from = p.from
+    let n = stages(mut c, mut p, s)
+    if p.err != 0 { return NONE }
+    let k = c.at(n) & 0xff
+    let node = if k == C_REDIR { c.at(n + 2) } else { n }
+    if k == C_PIPE || (c.at(node) & 0xff) == C_SUB {
+        let to = if p.have { p.from } else { p.pos }
+        while to > from && is_blank(s[to - 1]) { to -= 1 }
+        while c.tracks.len() > 0 && c.tracks[c.tracks.len() - 1].0 >= node { c.tracks.truncate(c.tracks.len() - 1) }
+        if to > from {
+            let at = c.keep(s[from..to])
+            c.tracks.push((node, at, (to - from).to_u32()))
+        }
+    }
+    n
+}
+
+priv fn peek_first(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
+    p.assign = true
+    let k = peek(mut c, mut p, s)
+    p.assign = false
+    k
+}
+
+priv fn stages(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.assign = true
     let _ = peek(mut c, mut p, s)
     p.assign = false
