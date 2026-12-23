@@ -7,11 +7,13 @@ Run it only where a shell with a mistake can do no harm."""
 import argparse
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 A = argparse.ArgumentParser()
@@ -25,18 +27,29 @@ A = A.parse_args()
 BSH = os.path.abspath(A.bsh)
 BASH = shutil.which('bash')
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C.UTF-8', 'TERM': 'dumb', 'TZ': 'UTC', 'HERE': HERE}
+ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C.UTF-8', 'TERM': 'dumb', 'TZ': 'UTC', 'HERE': HERE, 'SH': 'bash', 'REPO_ROOT': os.environ.get('OILS', '/nonexistent')}
 
 
 def cases():
     for f in A.files:
-        name, text = '', []
+        name, text, expect = '', [], False
         for line in open(f, encoding='utf-8', errors='surrogateescape'):
-            if line.startswith('### '):
+            if line.startswith('## '):  # what Oils' spec files expect of each shell; bash itself is the measure here
+                expect = line.rstrip().endswith(('STDOUT:', 'STDERR:'))
+                continue
+            if expect and not line.startswith('#### '): continue
+            if line.startswith(('### ', '#### ')):
                 if text: yield f'{os.path.basename(f)}: {name}', ''.join(text)
-                name, text = line[4:].strip(), []
+                name, text, expect = line.strip('# \n'), [], False
             else: text.append(line)
         if ''.join(text).strip(): yield f'{os.path.basename(f)}: {name}', ''.join(text)
+
+
+def limits():
+    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (8 << 20, 8 << 20))
 
 
 def once(shell, text):
@@ -45,15 +58,16 @@ def once(shell, text):
     d = top + '/w'
     os.mkdir(d)
     open(top + '/s', 'w', encoding='utf-8', errors='surrogateescape').write(text)
-    p = subprocess.Popen(['sh' if A.sh else 'bash', '../s'], executable=shell, cwd=d, env={**ENV, 'HOME': d}, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        o, e = p.communicate(timeout=10)
-        code = p.returncode
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        o, e = p.communicate()
-        code = 'too slow'
+    with open(top + '/o', 'wb') as o, open(top + '/e', 'wb') as e:
+        p = subprocess.Popen(['sh' if A.sh else 'bash', '../s'], executable=shell, cwd=d, env={**ENV, 'HOME': d}, stdin=subprocess.DEVNULL,
+                             stdout=o, stderr=e, start_new_session=True, preexec_fn=limits)
+        try: code = p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            code = 'too slow'
+    time.sleep(0.03)  # what still runs in the background may say something yet
+    o, e = open(top + '/o', 'rb').read(), open(top + '/e', 'rb').read()
     left = {}
     for r, ds, fs in os.walk(d):
         for f in fs:

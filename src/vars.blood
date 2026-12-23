@@ -118,6 +118,26 @@ pub fn drop_var(mut sh: Sh, v: Var) {
     if v.arr != NONE { arr_free(mut sh, v.arr) }
 }
 
+/// Ends the variables that lived for one function or command. What a subshell has put aside stays aside.
+pub fn end_locals(mut sh: Sh, mark: u64) {
+    if sh.virt == 0 {
+        unwind(mut sh, mark)
+        return
+    }
+    let keep: Vec<Save> = []
+    while sh.saves.len() > mark {
+        let n = sh.saves.len()
+        if sh.saves[n - 1].kind == SV_LOCAL { unwind(mut sh, n - 1) } else {
+            keep.push(sh.saves[n - 1])
+            sh.saves.truncate(n - 1)
+        }
+    }
+    while keep.len() > 0 {
+        sh.saves.push(keep[keep.len() - 1])
+        keep.truncate(keep.len() - 1)
+    }
+}
+
 /// Puts back what was put aside since `mark`.
 pub fn unwind(mut sh: Sh, mark: u64) {
     while sh.saves.len() > mark {
@@ -469,6 +489,7 @@ pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
             sh.tmp.push_i64(v)
         }
         V_DIRSTACK => sh.tmp.push_bytes(sh.cwd)
+        V_UNDER => sh.tmp.push_bytes(sh.under)
         _ => return false
     }
     true

@@ -81,6 +81,7 @@ priv fn arith_error(mut sh: Sh, t: [u8], why: str, tok: [u8]) needs { Sys } {
     let m = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < t.len() && (is_blank(t[i]) || t[i] == '\n') { i += 1 }
+    if sh.in_let { m.push_str("let: ") }
     m.push_bytes(t[i..])
     m.push_str(": ")
     m.push_str(why)

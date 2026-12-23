@@ -1029,7 +1029,9 @@ priv fn let_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let v: i64 = 0
     for i in am + 1..sh.args.len() {
         let t = bytes_of(arg(sh, i))
+        sh.in_let = true
         v = arith_text(mut sh, t)
+        sh.in_let = false
         if sh.aerr {
             sh.aerr = false
             return 1

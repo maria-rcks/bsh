@@ -880,6 +880,12 @@ priv fn finish(mut c: Code, mark: u64, wf: u32) -> u32 {
     let n = c.kids.len() - mark
     if n == 0 { return c.put3(W_LIT | (wf & 0xff) << 8, 0, 0) }
     let plain = (wf & (WF_TILDE | WF_EXP | WF_GLOB)) == 0
+    if n == 1 && wf == WF_GLOB {
+        // `[` and `[[` alone are names.
+        let k = c.kids[mark]
+        let len = c.at(k + 2)
+        if c.at(k) == P_LIT && len < 3 && c.lit(c.at(k + 1), len)[0] == '[' && (len == 1 || c.lit(c.at(k + 1), len)[1] == '[') { plain = true }
+    }
     if plain {
         let first = c.kids[mark]
         let at = c.at(first + 1)

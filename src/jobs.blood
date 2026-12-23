@@ -482,6 +482,8 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     make_argv(mut sh, i)
     make_env(mut sh)
+    let last = sh.envat.len() - 2
+    sh.envat[last] = 0
     for k in 1..sh.traps.len() { if k < 65 && sh.traps[k] != NONE && sh.trap_text[sh.traps[k].to_u64()].len() > 0 { let _ = Sys.g_signal(k.to_i32(), 0) } }
     let c = cpath(p)
     let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)

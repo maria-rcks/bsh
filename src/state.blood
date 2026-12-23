@@ -324,5 +324,7 @@ pub struct Sh {
     peek_r: i64
     peek_w: i64
     read_err: i64
+    in_let: bool
+    under: std.bytes.Bytes
     fork_ok: bool
 }

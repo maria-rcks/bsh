@@ -13,7 +13,7 @@ SHELLS = {'bash': ['bash'], 'dash': ['dash'], 'ash': ['busybox', 'ash'], 'mksh':
 VERSION = {'bash': 'bash --version', 'dash': "dpkg-query -W -f '${Version}' dash", 'ash': 'busybox | head -1', 'mksh': "mksh -c 'echo $KSH_VERSION'", 'ksh93': "ksh93 -c 'echo ${.sh.version}'",
            'zsh': 'zsh --version', 'yash': 'yash --version', 'osh': 'osh --version'}
 if A.bsh: SHELLS = {'bsh': [os.path.abspath(A.bsh)], **SHELLS}
-if A.shells: SHELLS = {k: v for k, v in SHELLS.items() if k in A.shells.split(',') or k == 'bash'}
+if A.shells: SHELLS = {k: v for k, v in SHELLS.items() if k in A.shells.split(',') or k in ('bash', 'bsh')}
 for k, v in list(SHELLS.items()):
     p = shutil.which(v[0])
     if not p: print('missing', k, file=sys.stderr); del SHELLS[k]; continue
@@ -77,7 +77,7 @@ def measure(r):
             for _ in range(reps):
                 outs = []
                 for c in cs:
-                    s, o, x = run(*c); t += s; outs.append((o, x))
+                    s, o, x = run(*c, limit=5 if len(cs) > 1 else 60); t += s; outs.append((o, x))
             mem = r['mode'].startswith('mem')
             if n < 0:
                 if k == 'bash': want = outs
