@@ -567,3 +567,6 @@ echo 'trap cleanup EXIT; f1 c d; echo body'; } >big; /proc/$$/exe ./big; echo $?
 
 ### declare -f in the EXIT trap of a small script
 echo 'f() { echo "$1"; }; g() { declare -f f; f hi; type g; }; trap g EXIT; echo body' >s1; /proc/$$/exe ./s1; echo $?
+
+### functions of a large sourced file
+{ for i in {1..900}; do echo "f$i() {"; echo '  local a="$1" b=${2:-none}'; echo '  if [ -n "$a" ] && [ "$b" != none ]; then echo "$FUNCNAME: $a" "$LINENO" "${BASH_SOURCE[0]}"; for x in one two; do case $x in one) echo 1;; *) : $((v+=1));; esac; done; else return 3; fi'; echo '}'; done; echo 'f1 a b; g() { cat <<X'; echo 'here $1'; echo X; echo '}'; echo 'g x; f3() { echo new; }; f3'; } >big; . ./big; f2 c d; f900 e f; f2 c d; g y; f3; declare -f f4 | head -4; type f5 | head -2; (f6 g h); x=$(f7 i j); echo "$x"; f8 k; echo $?; f9 l m | cat; export -f f10; bash -c 'f10 n o' | head -1; unset -f f11; f11; set -x; f12 1; set +x; . ./big >/dev/null; f2 p q; eval 'f13 r s'; trap 'f14 t u; f15 v' EXIT; caller; f16 w x & wait; set -m; f17 y z & wait; set +m; (exit 3); f900 q r

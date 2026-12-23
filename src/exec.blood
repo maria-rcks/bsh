@@ -1538,13 +1538,16 @@ pub fn define(mut sh: Sh, id: u32, n: u32) needs { Sys } {
 @cold
 priv fn build(mut sh: Sh, k: u64) needs { Sys } {
     let f = sh.funcs[k]
-    let p = Parse.new(f.at.to_u64(), (f.at + f.len).to_u64(), f.line)
+    let own = (f.flags & 8) == 0
+    let text = if own { bytes_of(function_source(sh, f)) } else { std.bytes.Bytes.new() }
+    let p = if own { Parse.new(0, text.len(), f.line) } else { Parse.new(f.at.to_u64(), (f.at + f.len).to_u64(), f.line) }
     p.last = true
     p.stays = true
     p.extglob = (f.flags & 16) != 0
     p.brace = (f.flags & 32) != 0
     p.posix = (f.flags & 64) != 0
-    let n = line_of(mut sh.c, mut p, sh.texts[0].view_of())
+    let n = if own { line_of(mut sh.c, mut p, text.view_of()) } else { line_of(mut sh.c, mut p, sh.texts[0].view_of()) }
+    if own { sh.funcs[k].from = 0 }
     grow_vars(mut sh)
     if p.err != 0 || n == NONE || (sh.c.at(n) & 0xff) != C_FUNC {
         let _ = refuse(mut sh, "reading this function a second time")

@@ -102,11 +102,19 @@ const MANY: u64 = 32768
 
 /// In a script with a lot of functions most are never called. Such a function has been read and its syntax is right; from
 /// here on only its place in the script is known, and the first call reads it again.
-priv fn put_off(mut sh: Sh, n: u32) {
+priv fn put_off(mut sh: Sh, n: u32, ops: u64, lits: u64) {
     let k = sh.c.names[sh.c.at(n + 2).to_u64()].func
     if k == NONE || sh.funcs[k.to_u64()].node != sh.c.at(n + 3) { return }
     let f = sh.funcs[k.to_u64()]
-    if (f.flags & 8) == 0 || sh.texts[0].byte((f.at + f.len).to_u64() - 1) != '}' { return }
+    if function_source(sh, f)[f.len.to_u64() - 1] != '}' { return }
+    if (f.flags & 8) == 0 {
+        // The text of a sourced file goes when it has run, so the function takes its own along.
+        let t = bytes_of(function_source(sh, f))
+        sh.c.back(ops, lits)
+        sh.funcs[k.to_u64()].at = sh.c.keep(t)
+        sh.funcs[k.to_u64()].from = NONE
+        sh.c.low_text = sh.c.text.len()
+    }
     sh.funcs[k.to_u64()].node = NONE
     sh.funcs[k.to_u64()].flags |= (if sh.o.extglob { 16 } else { 0 }) | (if sh.o.braces { 32 } else { 0 }) | (if sh.o.posix { 64 } else { 0 })
     sh.keep_code = false
@@ -219,7 +227,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
                 run(mut sh, n, true)
             } else { run(mut sh, n, false) }
         }
-        if stays && ops > MANY && sh.keep_code && taken.len() == 0 && (sh.c.at(n) & 0xff) == C_FUNC { put_off(mut sh, n) }
+        if what.len() == 0 && ops > MANY && sh.keep_code && taken.len() == 0 && (sh.c.at(n) & 0xff) == C_FUNC { put_off(mut sh, n, ops, lits) }
         if sh.jump == J_LINE {
             // An error in the middle of a word leaves its marks behind, and what there was of the text.
             sh.mk.truncate(marks)
