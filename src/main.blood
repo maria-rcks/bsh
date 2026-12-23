@@ -13,7 +13,7 @@ priv fn new_shell() -> Sh {
         ofd: 1, obase: 0, efd: 2, ifd: 0, lazy: LAZY_ASK, waited: 0, moved: [], rfd: -1, rbuf: b.clone(), rpos: 0, rkind: 0, zero: b.clone(), pos_at: 0, pos_n: 0, pos_own: true, pos: [], status: 0, line: 0, jump: 0, jn: 0, loops: 0, quiet: 0, depth: 0, sourced: 0
         virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], in_trap: false, err_trap: false
         paths: [], hits: [], aliases: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: 0, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
-        away_cwd: b.clone(), pin: -1, pout: -1, felled: 0, redirected: 0, left: false, flat: false, in_return: false, by_e: false, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, cut: false, norc: false, turned: false, spare: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
+        away_cwd: b.clone(), pin: -1, pout: -1, felled: 0, dup_name: b.clone(), lone: false, tame: false, solo: NONE, text_moved: NO_TEXT, text_ends: (0, 0, 0, 0), redirected: 0, left: false, flat: false, in_return: false, by_e: false, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, cut: false, norc: false, turned: false, spare: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
         jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), comps: [], completing: false, comp_opts: 0, hung: false, saved: 0, past_from: 0, mute: 0, raw: 0, words_of: 0, stage: false, words_at: 0, ready: [], globs: new_glob(), unbound: 0, once_n: NONE, once: b.clone(), once_len: 0, once_amp: false, once_op: 0, anchor: false, virt_at: 0, far: false, strict: false, return_at: 0, err_at: 0, debug_at: 0, rmw: false, rmw_at: 0, rmw_key: b.clone(), rmw_sub: NONE, raw_tilde: false
     }
 }
@@ -241,6 +241,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
                 sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
             }
             if !top && p.open_list && sh.sub > 0 && sh.jump == 0 { sh.jump = J_LINE }
+            if !top && sh.o.posix && !sh.interactive && !sh.tame && sh.jump == 0 && sh.status == 2 && what != "trap" && what != "exit trap" { sh.jump = J_EXIT }
             break
         }
         if p.open_docs.len() > 0 { warn_docs(mut sh, mut p) }
@@ -346,6 +347,12 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
                         if one.byte(0) == '\n' { break }
                     }
                 }
+            }
+            if ended {
+                // As in a file, a backslash as the very last character goes.
+                let k = b.len()
+                while k > 0 && b.byte(k - 1) == '\\' { k -= 1 }
+                if (b.len() - k) % 2 == 1 { b.truncate(b.len() - 1) }
             }
             sh.c.back(ops, lits)
             sh.c.kids.clear()
@@ -624,6 +631,9 @@ pub fn main() -> u8 needs { std.os.Libc } {
             for j in k..words.len() { sh.pos.push(sh.heap.make(words[j])) }
             sh.pos_n = sh.pos.len()
             start_file(mut sh)
+            // All of it is such a text as `eval` runs.
+            sh.text_moved = 0
+            sh.text_ends = (sh.ofd, sh.obase, sh.efd, sh.ifd)
             run_text(mut sh, move t, 1, "")
         } else if k < words.len() && !input {
             sh.how = 'f'

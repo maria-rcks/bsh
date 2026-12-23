@@ -4,8 +4,8 @@
 Takes sound pieces, damages them (a quote, `fi`, `done`, a bracket or the end of a here-document goes, comes twice or
 stands in the wrong place) and runs them in bash and bsh: as a file, with -c, from standard input, sourced and by eval.
 Every piece writes to a log, so what ran before the mistake shows. Output, exit code and all files have to be the same;
-other error texts are only counted."""
-import argparse, os, random, re, shutil, signal, subprocess, tempfile, time
+other error texts are only counted. RAN MORE marks the worst kind: bsh ran something that bash didn't."""
+import argparse, collections, os, random, re, shutil, signal, subprocess, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 A = argparse.ArgumentParser()
@@ -121,6 +121,12 @@ def one(seed):
     return s, once(BASH, *s), once(BSH, *s)
 
 
+def ran_more(a, b):
+    """What the log or the output of bsh has and bash's hasn't, and files that only bsh made."""
+    c = lambda x: collections.Counter((x[0] + b'\n' + x[2].get('log', b'')).split(b'\n'))
+    return bool(c(b) - c(a)) or bool(set(b[2]) - set(a[2]))
+
+
 end, n, bad, texts, wrong = time.time() + A.seconds, 0, [], [], 0
 with ThreadPoolExecutor(os.cpu_count()) as pool:
     while time.time() < end:
@@ -131,9 +137,9 @@ with ThreadPoolExecutor(os.cpu_count()) as pool:
             if a[:3] != b[:3]: bad.append((len(s[2]), s, a, b))
             elif a[3] != b[3]: texts.append((len(s[2]), s, a, b))
 for _, (how, _, body), a, b in sorted(texts if A.texts else bad, key=lambda x: x[0])[:A.show]:
-    print('=' * 60, how)
+    print('=' * 60, how, 'RAN MORE' if ran_more(a, b) else '')
     print(body.rstrip('\n'))
     for what, x, y in zip(('output', 'code', 'files', 'errors'), a, b):
         if what == 'files': x, y = ({k: v for k, v in p.items() if q.get(k) != v} for p, q in ((x, y), (y, x)))
         if x != y or what == 'errors': print(f'--- {what}\n  bash {str(x)[:300]}\n  bsh  {str(y)[:300]}')
-print(f'{n} scripts from seed {A.seed}, {wrong} with a message in bash, {len(bad)} with another result, {len(texts)} with only another text')
+print(f'{n} scripts from seed {A.seed}, {wrong} with a message in bash, {len(bad)} with another result ({sum(ran_more(a, b) for _, _, a, b in bad)} ran more), {len(texts)} with only another text')

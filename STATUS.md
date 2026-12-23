@@ -24,7 +24,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 281 of 281 |
+| Our own, `test/*.sh` | 296 of 296 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
@@ -33,7 +33,8 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 | Real scripts in [the table](docs/numbers.md) | all |
 | Functions of git, bash-completion and others through `declare -f` | all of about 1,900 |
 | Scripts with a mistake in them (a quote, `fi`, a bracket or the end of a here-document too few, too many or in the wrong place), as a file, with `-c`, from standard input, sourced and by `eval`, `test/broken.py`: output, exit code and files | about 997 of 1,000 |
-| Every way to leave a script with every kind of EXIT, ERR, RETURN and signal trap, `test/leaving.py`: output, exit code and files | 4,320 of 4,331 |
+| Commands that destroy files, with names from variables that are empty, unset or wrong, `test/danger.py`: output, exit code and what is left of the folder | all of 20,979, 9 of them refused |
+| Every way to leave a script with every kind of EXIT, ERR, RETURN and signal trap, `test/leaving.py`: output, exit code and files | all but 2 of 4,811 |
 | Random scripts, `test/fuzz.py`, error texts included | about 99 of 100 |
 | Random scripts that use every builtin in unusual ways, `--wide`: output, exit code and files | about 995 of 1,000 |
 
@@ -69,16 +70,19 @@ Where bash itself seems to be wrong, and bsh does what the script says:
 
 Where bsh is different:
 
-- A formula that is wrong. bash counts while it reads, so `n++ + )` has already changed `n`, and with `set -u` an unset name in front of the mistake ends the script. bsh reads all of it first and changes nothing.
+- A formula that is wrong. bash counts while it reads, so `n++ + )` has already changed `n`. bsh reads all of it first and changes nothing. An unset name in front of the mistake ends the script with `set -u` in both.
 - `unset "a[${@?x}]"` and `read "a[${*?x}]"`: another exit code.
 - `set -x` shows a list without its subscripts.
 - The ERR trap inside `! eval ..`, which bash runs, and `$?` in the DEBUG trap inside `eval` and sourced files.
 - `readonly -p name` and `local -p name`, the texts of `wait -n` with something that isn't a job.
 - The message about a killed program in a function, a loop or `( )`: bash names other lines, and shows the whole `( )`. bsh names the line of the command.
 - `x=${a[*]:-y}` when `IFS` is empty and all elements are.
-- In a script with a mistake: `declare ->A m=(..)` is a syntax error in bash, `declare -A` without a name also lists `BASH_ALIASES` and `BASH_CMDS`, `m=( a [k]=v )` with a table `m` leaves the table empty, `>( )` counts inside a pattern behind `=~`, and a line `EE)` ends the here-document `E` inside `$( )`. After a list without its `)` on standard input the two go on at different places, and before a backquote without its end in a here-document bash still runs the `$( )` in front of it.
+- In a script with a mistake: `declare ->A m=(..)` is a syntax error in bash, `>( )` counts inside a pattern behind `=~`, and a line `EE)` ends the here-document `E` inside `$( )`. After a list without its `)` on standard input the two go on at different places, and before a backquote without its end in a here-document bash still runs the `$( )` in front of it.
 - A signal to the shell while it is in a `( )` that needed no process of its own, with an EXIT trap: the shell and the rest of that `( )` end together, in bash the `( )` goes on alone. Without an EXIT trap it has always been like that.
-- `exit` in a loop with a redirection, at the top of a sourced file: what the EXIT trap prints goes where the loop's output goes, in bash where the file's does. `caller` in a trap names the script in a few places where bash names the sourced file, and after an error in a function `$FUNCNAME` in the EXIT trap is empty, not `main`.
+- After an error in a stage of a pipeline that is one simple command, bash runs the EXIT trap of the script in there too, and once more at its end. bsh runs it once.
+- `BASH_ALIASES` and `BASH_CMDS` are empty: `declare -A` lists them like bash, but aliases don't show up in them.
+- `$((k ? z : ))` with `set -u` and no `z` ends the script in bash.
+- `caller` in a trap names the script in a few places where bash names the sourced file, and after an error in a function `$FUNCNAME` in the EXIT trap is empty, not `main`.
 - The exit code of a command in a pipeline whose reader has gone already: which of the two is faster decides between its own code and SIGPIPE, in bash too.
 
 `test/silent.sh` holds the cases that were like this once.
@@ -87,6 +91,7 @@ Where bsh is different:
 
 It says `bsh can't do this yet`, runs nothing of that command and exits with 125.
 
+- `>& "$v"` where the value of `v` itself holds a `$`, a backquote or `<(`: bash expands it once more and even runs commands that stand in it
 - `fc`, `bind`, `history` with options other than `-c`, `-a`, `-w` and `-r`, `^old^new`, and `!` with `:` and anything but `$`, `^` or `*`
 - `help` and `enable`
 - `set -k`, `shopt -s extdebug`, `shopt -u sourcepath`. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
@@ -104,7 +109,7 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 
 ## Check
 
-Only where a shell with a mistake can do no harm:
+Only where a shell with a mistake can do no harm. [docs/attack.md](docs/attack.md) says where to look for mistakes that these don't find.
 
 ```sh
 python3 test/compare.py ./bsh test/*.sh
@@ -113,6 +118,7 @@ python3 test/fuzz.py ./bsh --seconds 60 --wide
 python3 test/fail.py ./bsh 1/6
 python3 test/broken.py ./bsh
 python3 test/leaving.py ./bsh
+python3 test/danger.py ./bsh 1/12
 cc -O2 -fno-builtin -o alloc test/alloc.c src/alloc.c && ./alloc
 python3 test/prompt.py ./bsh
 python3 bench/setup.py DIR && python3 bench/run.py DIR --bsh ./bsh --shells dash --rounds 1 --rows 'real scripts'   # configure, git's tests, testssl.sh: bsh gets no time where it doesn't answer like bash

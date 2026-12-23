@@ -227,6 +227,7 @@ pub const J_BREAK: u32 = 1
 pub const J_CONTINUE: u32 = 2
 pub const J_RETURN: u32 = 3
 pub const J_EXIT: u32 = 4
+pub const NO_TEXT: u64 = 0xffff_ffff
 pub const J_AWAY: u32 = 5 // a real process has taken over this subshell
 pub const J_LINE: u32 = 6 // an error that ends the whole line
 
@@ -370,6 +371,12 @@ pub struct Sh {
     debug: bool
     exit_code: i32
     in_exit: bool
+    dup_name: std.bytes.Bytes // the file of `>& name`
+    tame: bool // `command` runs a special builtin, whose mistakes don't end the shell then
+    lone: bool // the subshell right below the shell is a single command: with -c its errors end it like the shell
+    solo: u32 // the command that is all of a pipeline's stage or of a background job: no ERR trap in there for it
+    text_moved: u64 // how much was redirected when the outermost `eval` or sourced file began, or NO_TEXT
+    text_ends: (i64, u64, i64, i64)
     felled: i32 // the signal that the shell ends by, once its EXIT trap has run
     redirected: u32 // how many of the running functions have redirections of their own
     left: bool // this process is one background command: if that is a program, Ctrl+C doesn't reach it

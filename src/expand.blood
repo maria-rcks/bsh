@@ -30,12 +30,14 @@ priv fn note(mut sh: Sh, f: Fx, kind: u8) {
 /// Whether this is the shell somebody types into, and not a process of its own for a subshell.
 pub fn at_prompt(sh: Sh) -> bool { sh.interactive && !sh.real && sh.virt == 0 }
 
+/// The exit code after an expansion that ends a script.
+pub fn dead_status(sh: Sh) -> i32 { if !sh.o.errexit && sh.how == 'c' && (sh.sub == 0 || (sh.sub == 1 && sh.lone)) { 127 } else { 1 } }
+
 pub fn unbound_text(mut sh: Sh, what: [u8]) needs { Sys } {
     let m = bytes_of(what)
     m.push_str(": unbound variable")
     complain(mut sh, m)
-    sh.status = 127
-    if !sh.interactive && sh.how != 'c' { sh.status = 1 }
+    sh.status = if sh.interactive { 127 } else { dead_status(sh) }
     sh.jump = J_EXIT
     if at_prompt(sh) {
         sh.status = 1
@@ -391,7 +393,7 @@ priv fn part(mut sh: Sh, p: u32, f: Fx) needs { Sys } {
         P_ARITH => {
             let v = arith(mut sh, sh.c.at(p + 1))
             if sh.aerr {
-                fail_line(mut sh)
+                fail_formula(mut sh)
                 return
             }
             push_int(mut sh.tmp, v)
@@ -417,6 +419,22 @@ pub fn fail_line(mut sh: Sh) {
         sh.jump = J_LINE
         sh.status = 1
     }
+}
+
+/// Whether a variable is an array that has been given elements, or none on purpose.
+pub fn is_filled(sh: Sh, id: u32) -> bool {
+    let v = sh.vars[id.to_u64()]
+    v.arr != NONE && ((v.flags & F_FILLED) != 0 || sh.arrs[v.arr.to_u64()].count > 0)
+}
+
+/// A wrong formula in $(( )). In POSIX mode it ends the script, otherwise the line.
+pub fn fail_formula(mut sh: Sh) {
+    if sh.jump == 0 && sh.o.posix && !sh.interactive {
+        sh.status = dead_status(sh)
+        sh.unbound = sh.status
+        sh.jump = J_EXIT
+    }
+    fail_line(mut sh)
 }
 
 pub fn tilde(mut sh: Sh, at: u32, len: u32) needs { Sys } {
@@ -516,7 +534,7 @@ priv fn bad_substitution(mut sh: Sh, n: u32) needs { Sys } {
     m.push_str(": bad substitution")
     complain(mut sh, m)
     sh.strict = true
-    fail_line(mut sh)
+    fail_formula(mut sh)
 }
 
 /// The parameter's own value at the end of `sh.tmp`; false when it has none.
@@ -604,6 +622,12 @@ priv fn indirect(mut sh: Sh, n: u32) -> u32 needs { Sys } {
     // Of an argument that isn't there, ${!1} is as unset as $1.
     // The same goes for an array without a first element.
     if !have && (sh.c.at(n + 1) != K_VAR || sh.vars[id.to_u64()].arr != NONE) { return NONE - 2 }
+    if !have && sh.o.nounset && sh.c.at(n + 1) == K_VAR && (sh.vars[id.to_u64()].flags & (F_DECL | F_LOCAL)) != 0 {
+        let m = bytes_of(b"!")
+        m.push_bytes(sh.c.name(id))
+        unbound_text(mut sh, m)
+        return NONE
+    }
     if !have || t.len() == 0 {
         let m = if have { std.bytes.Bytes.new() } else { param_name(sh, n) }
         m.push_str(if have { ": invalid variable name" } else { ": invalid indirect expansion" })
@@ -689,24 +713,49 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
     let which = sh.c.at(n + 2)
     let k = sh.c.at(n + 1)
     let all = (k == K_VAR && (sub == SUB_ALL || sub == SUB_JOIN)) || (k == K_SPEC && (which == '@' || which == '*'))
+    let text_all = false
+    if all && op == O_CUT && k == K_VAR {
+        let id = target(mut sh, which)
+        // A variable that isn't an array is one text, and gets cut like one.
+        if id != NONE && sh.vars[id.to_u64()].arr == NONE && !is_dyn_array(id) && sh.vars[id.to_u64()].val.tag != TAG_UNSET {
+            all = false
+            text_all = sub == SUB_ALL
+        }
+    }
     if op == O_BADAT {
         let have = all && (if k == K_VAR { list_of(mut sh, which, false).n } else { sh.pos_n }) > 0
         if !all {
             have = push_param(mut sh, n)
             sh.tmp.truncate(s)
+            if !have && sh.o.nounset && sh.jump == 0 {
+                let m = asked_name(sh, at, n)
+                unbound_text(mut sh, m)
+                return
+            }
         }
         if sh.jump == 0 && have {
             // Of a variable that is set, bash gives up on the script.
             let quiet = bytes_of(sh.c.lit(sh.c.at(at + 7), sh.c.at(at + 8)))
             quiet.push_str(": bad substitution")
             complain(mut sh, quiet)
-            sh.status = 1
             sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
-            if sh.jump == J_EXIT { sh.unbound = 1 }
+            sh.status = if sh.jump == J_EXIT { dead_status(sh) } else { 1 }
+            if sh.jump == J_EXIT { sh.unbound = sh.status }
         }
         return
     }
     if (head & PF_LEN) != 0 {
+        if sh.o.nounset && k == K_VAR && sub != NONE {
+            let id = target(mut sh, which)
+            if (id == NONE || !is_filled(sh, id)) && (!is_dyn_array(which) || (which == V_FUNCNAME && sh.depth == 0)) {
+                // Only an array has elements to count: anything else isn't set, says bash.
+                let m = bytes_of(sh.c.name(which))
+                m.push_str(": unbound variable")
+                complain(mut sh, m)
+                fail_line(mut sh)
+                return
+            }
+        }
         if all {
             let c = if k == K_VAR { list_of(mut sh, which, false).n } else { sh.pos_n }
             sh.tmp.push_u64(c)
@@ -717,7 +766,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
                 fail_line(mut sh)
                 return
             }
-            if !have && sh.o.nounset {
+            if !have && sh.o.nounset && sub == NONE {
                 let m = asked_name(sh, at, n)
                 unbound_text(mut sh, m)
                 return
@@ -846,7 +895,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             if sh.tmp.len() > s { m.push_bytes(sh.tmp.view_of()[s..]) } else { m.push_str(if (head & PF_COLON) != 0 { "parameter null or not set" } else { "parameter not set" }) }
             sh.tmp.truncate(s)
             complain(mut sh, m)
-            sh.status = if sh.how == 'c' { 127 } else { 1 }
+            sh.status = dead_status(sh)
             sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
             if sh.jump == J_EXIT { sh.unbound = sh.status }
             return
@@ -859,7 +908,11 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             }
             if op == O_CUT {
                 // Of nothing nothing is cut, and the numbers aren't even looked at.
-                if have { cut_text(mut sh, n, s) }
+                if have && !cut_text(mut sh, n, s) && text_all {
+                    push_list(mut sh, List { kind: L_POS, arr: 0, places: [], from: 1, n: 0 }, true, quoted, f, NONE)
+                    sh.c.back(ops, 0xffff_ffff_ffff)
+                    return
+                }
             } else if !have && op >= O_REP && op <= O_REPE { } else if have || op != O_AT {
                 let none = List { kind: L_ONE, arr: if k == K_VAR { which } else { NONE }, places: [], from: 0, n: 1 }
                 apply_op(mut sh, n, s, none, 0)
@@ -892,16 +945,16 @@ pub fn sort_names(sh: Sh, mut ids: Vec<u32>) {
     ids.sort_by { a, b => std.bytes.cmp(sh.c.name(a), sh.c.name(b)) }
 }
 
-/// ${x:from:len} of the text that begins at `s`.
-priv fn cut_text(mut sh: Sh, n: u32, s: u64) needs { Sys } {
+/// ${x:from:len} of the text that begins at `s`. False if it would begin outside of the text.
+priv fn cut_text(mut sh: Sh, n: u32, s: u64) -> bool needs { Sys } {
     let from = arith(mut sh, sh.c.at(n + 5))
-    if sh.aerr { return }
+    if sh.aerr { return true }
     let size = char_count(sh.tmp.view_of()[s..], sh.utf8).to_i64()
     if from < 0 { from += size }
     let to = size
     if sh.c.at(n + 6) != NONE {
         let len = arith(mut sh, sh.c.at(n + 6))
-        if sh.aerr { return }
+        if sh.aerr { return true }
         if len < 0 {
             to = size + len
             if to < from && from >= 0 && from <= size {
@@ -910,18 +963,19 @@ priv fn cut_text(mut sh: Sh, n: u32, s: u64) needs { Sys } {
                 m.push_str(": substring expression < 0")
                 complain(mut sh, m)
                 sh.aerr = true
-                return
+                return true
             }
         } else if from >= 0 && len < size - from { to = from + len }
     }
     if from < 0 || from > size || to <= from {
         sh.tmp.truncate(s)
-        return
+        return from >= 0 && from <= size
     }
     let a = char_place(sh.tmp.view_of()[s..], from.to_u64(), sh.utf8)
     let b = char_place(sh.tmp.view_of()[s..], to.to_u64(), sh.utf8)
     sh.tmp.copy_within(s, s + a, b - a)
     sh.tmp.truncate(s + b - a)
+    true
 }
 
 /// ${@:from:len} and ${a[@]:from:len}: narrows the list.
@@ -1308,7 +1362,7 @@ priv fn split(mut sh: Sh, raw: u64, mb: u64, wf: u32) needs { Sys } {
 }
 
 /// Replaces a field by the names it matches. False when it stays as it is.
-priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys } {
+pub fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys } {
     let p = std.bytes.Bytes.with_capacity(len + 8)
     for i in 0..len {
         let ch = sh.tmp.byte(at + i)

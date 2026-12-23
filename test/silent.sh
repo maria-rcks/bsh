@@ -680,3 +680,56 @@ s=/proc/$$/exe; $s -c '{ test -d /tmp && \builtin shopt -s checkhash; } 2>/dev/n
 ### cdable_vars, varredir_close and cdspell
 mkdir dir; d=$PWD/dir; cd d 2>/dev/null; echo $?; shopt -s cdable_vars cdspell varredir_close; cd d >/dev/null; echo $? "${PWD##*/}"; cd ..; cd nope 2>/dev/null; echo $?; cd ./d 2>/dev/null; echo $?; cd dri 2>/dev/null; echo $?
 echo a {fd}>o1; { echo b >&$fd; } 2>/dev/null; echo $?; { echo c >&$fd; } {fd}>o1; cat o1; exec {fd}>o2; echo d >&$fd; cat o2; exec {fd}>&-; shopt -u varredir_close; : {fd}>o3; echo e >&$fd; cat o3
+
+### the word of >& runs once, and its quotes go twice
+n=0; echo a >& "f$((n++))$(echo x >>c)"; /bin/echo b >& "g$((n++))$(echo x >>c)"; { echo c; } >& "h$((n++))$(echo x >>c)"; f() { echo d; }; f >& "i$((n++))"; cat f0 g1 h2 i3; echo "$n" $(wc -l <c); echo e >& "it's"; echo f >& 'd "q"'; echo g >& 'x\q'; echo h >& "k-"; echo i &> "m'n"; printf '<%s>\n' *
+
+### too many arguments end the whole text
+for c in 'return 1 2' 'exit 1 2' 'break 1 2' 'shift 1 2'; do eval "f() { for i in 1 2; do $c; echo no; done; }
+f
+echo no"; echo "no"; done 2>/dev/null
+echo "on $?"; printf 'shift 1 2\necho no\n' >s; . ./s 2>/dev/null; echo no
+echo "on $?"
+
+### exit in a sourced text first leaves its redirections
+printf 'while :; do exit 6; done >made\n' >l1; printf '{ echo a; false; } >made\n' >l2; printf 'f() { echo a; exit 6; }; f >made\n' >l3; printf 'exit 6 >made\n' >l4
+for l in l1 l2 l3 l4; do for how in '. ./L' '. ./L >over' 'eval "$(cat L)"' 'g() { . ./L; }; g' '{ . ./L; } >over'; do /proc/$$/exe -c "trap 'echo trap' EXIT; set -e; ${how//L/$l}; echo no" 2>/dev/null; echo "$l $how $? $(cat made) $(cat over 2>/dev/null)"; rm -f made over; done; done
+
+### the ERR trap and the one command of a stage
+set -E; trap 'echo err' ERR; f() { false; }; false | cat; echo 1; f | cat; echo 2; true | f; echo 3; true | false; echo 4; eval false | cat; echo 5; command false | cat; echo 6; { false; } | cat; echo 7; false & wait; echo 8; f & wait; echo 9; x=$(false) | cat; echo 10
+
+### brackets that never close, and lists of tables that begin with a word
+for c in 'declare -A m=([k<(]=v)' 'a[k<(]=v' 'echo ${a[k<(]}' 'echo ${a[k$(]}' 'a=([1>(]=v)' 'a=(1 $x$('; do printf '%s\necho no\n)\necho no\n' "$c" >s; /proc/$$/exe s 2>/dev/null; echo $?; done
+declare -A m=( w [k]=v ["a b"]=c); declare -p m; m=(a [k]=v x y); declare -p m; m=(a [k]+=v); declare -p m; m+=(z [1]=2); declare -p m
+
+### exit codes of expansions that end the shell, with -c and in a file
+for e in '${y?}' '$n' '${1@Z}'; do for c in 'echo E' '(echo E); echo $?' 'x=$(echo E; echo no); echo $?' 'echo E | cat; echo ${PIPESTATUS[0]}' '{ echo E; } | cat; echo ${PIPESTATUS[0]}' 'true | echo E; echo $?' 'true | (echo E); echo $?' '/bin/echo E & wait $!; echo $?' '{ echo E; } & wait $!; echo $?' 'f() { echo E; }; f | cat; echo ${PIPESTATUS[0]}; (f); echo $?' 'x=$(echo E | cat; echo ${PIPESTATUS[0]}); echo $x' 'eval "echo E"; echo no'; do /proc/$$/exe -c "set -u; ${c//E/$e}" 2>/dev/null; echo "-c $?"; echo "set -u; ${c//E/$e}" >s; /proc/$$/exe s 2>/dev/null; echo "file $?"; done; done; /proc/$$/exe -c 'echo ${x@}; echo $?'; /proc/$$/exe -c 'x=1; echo ${x@}' 2>/dev/null; echo $?
+
+### in POSIX mode a script takes the word behind > as one name
+set -o posix; v='a b' w='*' e=; echo 1 >$v; /bin/echo 2 >$w; { echo 3; } >$v.$w; echo 4 >$e; echo 5 >"$e"; echo 6 >& $v; set -- c d; echo 7 >$@; echo 8 >$(echo e f); cat <$v; echo $? 2>/dev/null; set +o posix; printf '<%s>\n' *; cat 'c d' 'e f'
+
+### a plain variable as an array, cut
+w=keep e=; declare -n r=w; for c in '"${w[@]:1}"' '${w[@]:1:2}' '"${w[*]:1}"' '"${w[@]: -2}"' '"${w[@]:9}"' '"${w[@]:4}"' '"${w[@]:0:0}"' '"${e[@]:1}"' '"${e[@]:0}"' '"${r[@]:1}"' '"${nope[@]:1}"' '"${w[@]: -9}"'; do eval "set -- $c"; echo "$c $# <$1>"; done
+
+### an unset name in front of a mistake in a formula
+for c in 'v="k o"; echo $((v + 1))' 'v="k o"; ((v))' 'echo $((k +))' 'k=1; echo $((k z))' '[[ "k 1" -eq 1 ]]' 'echo $((k = 3 4))' 'echo $((1 ; k))' 'echo $((k ; 1))' 'echo $((0 && k +))' 'v="1/0"; echo $((v +))' 'a=(1); echo $((a[k] +))' 'echo $((k + 1/0))'; do for h in 'set -u; ' '' 'set -eu; '; do /proc/$$/exe -c "$h$c; echo on" 2>&1 | sed 's/^[^ ]*exe: //'; echo "$h$c ${PIPESTATUS[0]}"; done; done
+
+### a redirection that fails ends the program, not the script
+for r in '$u' '${u?x}' '$((1/0))' '${a[1/0]}' '"$u"/x'; do for c in '/bin/echo a > R' 'nosuch > R' 'command cat > R' 'command echo a > R' 'echo a > R' '(echo a) > R' '{ echo a; } > R' 'x=1 > R' 'x=1 < R' '< R' '/bin/cat < R || echo or' 'if /bin/cat <<< R; then echo y; else echo n; fi' '/bin/echo a >ok >R >ok2'; do for h in 'set -u' 'set -eu'; do /proc/$$/exe -c "$h; ${c//R/$r}; echo on \$?" 2>/dev/null; echo "-c $?"; echo "$h; ${c//R/$r}; echo on \$?" >s; /proc/$$/exe s 2>/dev/null; echo "file $? $(ls)"; rm -f ok ok2; done; done; done
+
+### POSIX mode: what ends a script
+echo fi >bad; for c in 'echo $((1/0))' 'x=$((1 +))' 'echo ${x!}' 'r=2' 'r=2 echo x' 'r=2 /bin/echo x' 'r=2 :' 'r=2 f' 'z=1 r=2 cd /' 'for r in 1; do echo no; done' 'f2() { for r in 1; do :; done; echo in; }; f2' 'r=2 || echo or' 'readonly r=3' 'export r=3' 'command export r=3' 'export -Z' 'command export -Z' 'builtin set -Z' 'set -Z' 'set -o nope' 'unset -Z' 'trap -Z' 'exec -Z' '. -Z' 'eval -Z' 'times -Z' 'return x' 'break x' '. ./nofile' 'command . ./nofile' '. ./bad' 'eval "("' 'command eval "(" ' 'eval "false" || echo or' 'shift 9' 'getopts a r -a' 'echo $((r=2))' '[[ 1/0 -eq 1 ]]' '((1/0))' 'echo ${x:1/0}'; do for h in 'set -o posix; ' ''; do t="f() { echo in; }; readonly r=1; $h$c"; /proc/$$/exe -c "$t; echo on \$?" 2>/dev/null; echo "-c $?"; echo "$t; echo same
+echo on \$?" >s; /proc/$$/exe s 2>/dev/null; echo "$h$c $?"; done; done
+
+### set -u and the length of what isn't an array
+for v in : 'a=()' 'declare -a a' 'declare -A a' 'a=x' 'a=(1)' 'a=(1); unset "a[0]"' 'declare -n a=b' 'declare -A a=([k]=v)'; do for x in '${#a[@]}' '${#a[*]}' '${#a[3]}' '${#a}' '$((a[3]))' '${a[@]}' '${!a}'; do /proc/$$/exe -c "set -u; $v; echo \"<$x>\"
+echo on \$?" 2>/dev/null; echo "$v $x $?"; done; done; /proc/$$/exe -c 'set -u; if [ ${#a[@]} -gt 0 ]; then echo y; else echo n; fi' 2>/dev/null; echo $?
+
+### the name behind >& is looked at twice
+touch f1 g1 g2; for v in 'f*' 'g*' 'n*' '{a,b}' 'x{1..2}' '[f]1' 'a b' '~/x' '"3"' '#x' 'a|b' 'a\'; do HOME=$PWD/h; mkdir -p h; echo out >& "$v"; echo "<$v> $?"; for f in * h/*; do [ -s "$f" ] && echo "$f $(cat "$f")"; done; rm -f -- * h/* 2>/dev/null; touch f1 g1 g2; done 2>/dev/null
+
+### a last backslash on standard input
+printf 'echo a \\' | /proc/$$/exe; printf 'echo b\\\\' >s; /proc/$$/exe <s; printf 'echo c\necho d\\' | /proc/$$/exe; printf '\\' | /proc/$$/exe; echo $?; printf 'echo e \\\n' >s; /proc/$$/exe <s
+
+### shift with nothing left
+set --; shift; echo $?; set -o posix; shift; echo $?; shift 2; echo $?; set +o posix; shopt -s shift_verbose; shift; echo $?; shift 3; echo $?; shift -- 1; echo $?; f() { shift; echo $? $#; }; f; f 1; set -- a; shift 2; echo $? $#

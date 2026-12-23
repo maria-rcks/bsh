@@ -45,7 +45,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let a = bytes_of(arg(sh, i)[0..2])
         complain_at(mut sh, "trap", a, ": invalid option")
         err_text(mut sh, b"trap: usage: trap [-lp] [[arg] signal_spec ...]\n")
-        return 2
+        return special_end(mut sh, 2)
     }
     if print || i >= end {
         ignored_before(mut sh)
@@ -248,10 +248,24 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
 /// where the output goes there.
 pub fn ends_here(sh: Sh) -> bool { sh.virt == 0 && !sh.exiting && !sh.interactive && sh.traps.len() > 0 && sh.traps[0] != NONE }
 
+/// `exit` in such a text, outside of functions, first undoes the redirections in it.
+pub fn leave_text(mut sh: Sh) needs { Sys } {
+    if sh.depth > 0 || sh.text_moved == NO_TEXT { return }
+    let e = sh.text_ends
+    if sh.moved.len() == sh.text_moved && sh.ofd == e.0 && sh.efd == e.2 && sh.ifd == e.3 { return }
+    settle(mut sh)
+    sh.ofd = e.0
+    sh.obase = e.1
+    sh.efd = e.2
+    sh.ifd = e.3
+    restore(mut sh, sh.text_moved)
+}
+
 /// The end by `set -e`. Of a function only its arguments are left then, and in ( ) its variables too.
 pub fn end_by_e(mut sh: Sh) needs { Sys } {
     if ends_here(sh) && sh.redirected == 0 {
         if !sh.real || sh.flat { end_locals(mut sh, 0, false) }
+        leave_text(mut sh)
         leave_shell(mut sh, sh.status)
     }
     sh.jump = J_EXIT
@@ -530,7 +544,13 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             let s = sh.args[i]
             into = name_in_tmp(mut sh, s.at, s.len)
             i += 1
-        } else if ch == '-' { break } else if ch != 'f' { return refuse(mut sh, "this option of wait") }
+        } else if ch == '-' { break } else if ch != 'f' {
+            let o = bytes_of(b"-")
+            o.push_byte(ch)
+            complain_at(mut sh, "wait", o, if ch == 'p' { ": option requires an argument" } else { ": invalid option" })
+            err_text(mut sh, b"wait: usage: wait [-fn] [-p var] [id ...]\n")
+            return 2
+        }
     }
     reap(mut sh)
     if next {
@@ -825,7 +845,7 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     o.push_byte(ch)
                     complain_at(mut sh, "exec", o, if lacks { ": option requires an argument" } else { ": invalid option" })
                     err_text(mut sh, b"exec: usage: exec [-cl] [-a name] [command [argument ...]] [redirection ...]\n")
-                    return 2
+                    return special_end(mut sh, 2)
                 }
                 name.clear()
                 if k == word.len() {

@@ -551,6 +551,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.wf = wf
     p.assign = assign
     p.in_list = in_list
+    if in_list && p.open_sub { p.open_list = true }
     p.whole = whole
     p.printed = printed
     // `$(cat <<E)`: the text comes after the line, like that of a here-document outside.
@@ -835,6 +836,10 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         which = c.intern(s[from..i])
         if i < p.end && s[i] == '[' {
             let close = match_bracket(s, i, p.end)
+            if close == 0 && runs_out(s, i, p.end) {
+                let _ = ran_out(mut p, '}', line)
+                return
+            }
             if close == 0 {
                 // The brace may still close: then it's a mistake for when the line runs.
                 bad = true
@@ -912,12 +917,12 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         } else if ch == '@' {
             op = O_AT
             w1 = e.to_u32()
-            i += 2
+            i += if e == '}' { 1 } else { 2 }
             if i >= p.end {
                 let _ = ran_out(mut p, '}', line)
                 return
             }
-            if s[i] != '}' || !(e == 'Q' || e == 'E' || e == 'P' || e == 'A' || e == 'K' || e == 'k' || e == 'a' || e == 'u' || e == 'U' || e == 'L') {
+            if e == '}' { op = O_BADAT } else if s[i] != '}' || !(e == 'Q' || e == 'E' || e == 'P' || e == 'A' || e == 'K' || e == 'k' || e == 'a' || e == 'u' || e == 'U' || e == 'L') {
                 op = O_BADAT
                 i = brace_end(s, start + 1, p.end)
                 if i == 0 {
@@ -2417,7 +2422,7 @@ pub fn cond_op(t: [u8]) -> u32 {
 // Brace expansion works on the text, before anything else does.
 
 /// Fills `out` with the words `w` stands for. False when it holds no brace expansion.
-priv fn brace_words(w: [u8], mut out: Vec<std.bytes.Bytes>) -> bool {
+pub fn brace_words(w: [u8], mut out: Vec<std.bytes.Bytes>) -> bool {
     let i: u64 = 0
     while i < w.len() {
         let ch = w[i]

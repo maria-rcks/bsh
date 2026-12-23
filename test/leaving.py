@@ -3,7 +3,7 @@
 
 Each way to leave a script (exit, the end, `set -e`, an unset variable, a wrong expansion, a signal, an `exec` that
 fails, a mistake in the script) with each kind of function that a trap calls there for the first time, in a small
-script and in one with 900 more functions, as a file, sourced and from standard input. Output, error texts, exit code
+script and in one with 900 more functions, as a file, sourced, with -c and from standard input. Output, error texts, exit code
 and files have to be the same as bash's."""
 import os, re, shutil, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -96,6 +96,7 @@ def once(shell, how, text):
         text = '. ./lib\necho "back $?"\n'
     open(d + '/s', 'w').write(text)
     if how == 'stdin': args, give = ['bash'], open(d + '/s')
+    if how == '-c': args = ['bash', '-c', text]
     with open(top + '/o', 'wb') as o, open(top + '/e', 'wb') as e:
         p = subprocess.Popen(args, executable=shell, cwd=d, stdin=give, stdout=o, stderr=e, start_new_session=True, env={'PATH': '/usr/bin:/bin', 'HOME': '/home/h', 'LC_ALL': 'C.UTF-8'}, preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_DFL))
         try: code = p.wait(timeout=4)
@@ -115,7 +116,7 @@ def one(c):
     return c, once(BASH, how, text), once(BSH, how, text)
 
 
-todo = [(w, d, s, l, h) for i, w in enumerate(WAYS) for j, d in enumerate(DOES) for k, s in enumerate(SETS) for l, h in ((True, 'file'), (False, 'file'), (True, 'sourced'), (False, 'stdin'))
+todo = [(w, d, s, l, h) for i, w in enumerate(WAYS) for j, d in enumerate(DOES) for k, s in enumerate(SETS) for l, h in ((True, 'file'), (False, 'file'), (True, 'sourced'), (False, 'stdin'), (False, '-c'))
         # The large script as a file with everything, the others with a part of it.
         if (l and h == 'file' and (i + j + k) % 2 == 0) or (i * 3 + j * 5 + k) % 11 == 0]
 part, of = map(int, ONLY.split('/')) if re.fullmatch(r'\d+/\d+', ONLY) else (0, 1)

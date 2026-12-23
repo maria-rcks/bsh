@@ -50,6 +50,50 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
     if sh.aerr { 0 } else { v }
 }
 
+/// bash works out the names in a formula while it reads, so a mistake in one of those before `to` comes first. False if
+/// there was one. `odd`: what stands at `to` isn't part of any formula, and is seen before the name in front of it counts.
+/// What stands behind `&&`, `||` or `?` may not count, so that is left alone.
+priv fn read_so_far(mut sh: Sh, t: [u8], to: u64, odd: bool) -> bool needs { Sys } {
+    let i: u64 = 0
+    while i < t.len() && i <= to {
+        let ch = t[i]
+        if is_digit(ch) {
+            while i < t.len() && (is_name_char(t[i]) || t[i] == '#' || t[i] == '@') { i += 1 }
+            continue
+        }
+        if ch == '?' || ((ch == '&' || ch == '|') && i + 1 < t.len() && t[i + 1] == ch) || ch == '$' || ch == '\'' || ch == '"' || ch == '`' { return true }
+        if !is_name_start(ch) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < t.len() && is_name_char(t[i]) { i += 1 }
+        let k = i
+        while k < t.len() && is_blank(t[k]) { k += 1 }
+        if odd && k >= to { return true }
+        if k < t.len() && t[k] == '=' && !(k + 1 < t.len() && t[k + 1] == '=') { continue }
+        let id = sh.c.intern(t[from..i])
+        grow_vars(mut sh)
+        let v = sh.vars[id.to_u64()]
+        if (v.flags & (F_DYN | F_REF)) != 0 || v.arr != NONE { continue }
+        if v.val.tag == TAG_UNSET {
+            if sh.o.nounset {
+                unbound_text(mut sh, t[from..i])
+                sh.aerr = true
+                return false
+            }
+            continue
+        }
+        let b = bytes_of(sh.heap.view(v.val))
+        if b.len() == 0 || v.val.tag == TAG_INT { continue }
+        sh.adepth += 1
+        let _ = arith_text(mut sh, b)
+        sh.adepth -= 1
+        if sh.aerr || sh.jump != 0 { return false }
+    }
+    true
+}
+
 /// Works out text that only exists now.
 pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
     if plain_int(t) is .Some(v) { return v }
@@ -63,6 +107,7 @@ pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
     grow_vars(mut sh)
     if a.bad != 0 {
         sh.c.back(mark, 0xffff_ffff_ffff)
+        if !read_so_far(mut sh, t, a.tok, a.bad == AE_TOKEN) { return 0 }
         let tok = a.tok
         let why = match a.bad {
             AE_OPERAND => "syntax error: operand expected", AE_TOKEN => "syntax error: invalid arithmetic operator", AE_EXPR => "syntax error in expression", AE_LVALUE => "attempted assignment to non-variable",
@@ -92,7 +137,7 @@ pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
 }
 
 priv fn arith_error(mut sh: Sh, t: [u8], why: str, tok: [u8]) needs { Sys } {
-    if sh.aerr { return }
+    if sh.aerr || sh.jump != 0 { return }
     let m = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < t.len() && (is_blank(t[i]) || t[i] == '\n') { i += 1 }
@@ -163,7 +208,9 @@ pub fn elem_number(mut sh: Sh, name: u32, sub: u32) -> i64 needs { Sys } {
     if sh.aerr { return 0 }
     if v.tag == TAG_INT { return v.x }
     if v.tag == TAG_UNSET {
-        if sh.o.nounset { unbound(mut sh, name) }
+        // An element that isn't there counts as 0, as long as there is something of that name.
+        let id = target(mut sh, name)
+        if sh.o.nounset && (id == NONE || (!is_filled(sh, id) && sh.vars[id.to_u64()].val.tag == TAG_UNSET)) { unbound(mut sh, name) }
         return 0
     }
     let t = bytes_of(sh.heap.view(v))

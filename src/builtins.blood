@@ -43,7 +43,12 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         1 => echo(mut sh, am), 2 => printf(mut sh, am), 3 => test_builtin(mut sh, am, false), 4 => test_builtin(mut sh, am, true)
         5 | 6 => 0, 7 => 1, 8 => pwd(mut sh, am), 9 => read(mut sh, am), 10 => cd(mut sh, am)
         11 => declare(mut sh, am, "export"), 12 => declare(mut sh, am, "declare"), 13 => declare(mut sh, am, "local"), 14 => declare(mut sh, am, "readonly"), 15 => declare(mut sh, am, "typeset")
-        16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), 19 => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => times_(mut sh)
+        16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), 19 => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => {
+            if sh.args.len() > am + 1 && arg(sh, am + 1).len() > 1 && arg(sh, am + 1)[0] == '-' && !std.bytes.eq(arg(sh, am + 1), b"--") {
+                let ch = arg(sh, am + 1)[1]
+                usage(mut sh, "times", ch, "times")
+            } else { times_(mut sh) }
+        }
         24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 => exit(mut sh, am), 36 => logout(mut sh, am), 29 => caller(mut sh, am)
         30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am)
         35 => refuse(mut sh, "bind")
@@ -91,7 +96,10 @@ priv fn usage(mut sh: Sh, cmd: str, opt: u8, text: str) -> i32 needs { Sys } {
     m.push_str(text)
     m.push_byte('\n')
     err_text(mut sh, m)
-    2
+    let name = std.bytes.Bytes.new()
+    name.push_str(cmd)
+    let id = sh.c.find(name)
+    if id != NONE && is_special(sh.c.names[id.to_u64()].builtin) { special_end(mut sh, 2) } else { 2 }
 }
 
 /// The letters of options up to the first other word: where that one is, or None with the wrong letter in `bad`.
@@ -367,7 +375,10 @@ priv fn number_arg(mut sh: Sh, am: u64, cmd: str, mut ok: bool) -> i64 needs { S
         say(mut sh, cmd, "too many arguments")
         ok = false
         // The rest of the line doesn't run.
-        if sh.jump == 0 { sh.jump = J_LINE }
+        if sh.jump == 0 {
+            sh.jump = J_LINE
+            sh.far = true
+        }
         sh.status = 1
         return 1
     }
@@ -383,7 +394,10 @@ priv fn exit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         err_text(mut sh, b"exit\n")
         if stays(mut sh) { return 1 }
     }
-    if ends_here(sh) { leave_shell(mut sh, (n & 255).to_i32()) }
+    if ends_here(sh) {
+        leave_text(mut sh)
+        leave_shell(mut sh, (n & 255).to_i32())
+    }
     sh.jump = J_EXIT
     (n & 255).to_i32()
 }
@@ -401,7 +415,7 @@ priv fn return_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if !ok && n == 1 { return 1 }
     if sh.depth == 0 && sh.sourced == 0 {
         say(mut sh, "return", "can only `return' from a function or sourced script")
-        return 2
+        return if ok { 2 } else { special_end(mut sh, 2) }
     }
     sh.jump = J_RETURN
     (n & 255).to_i32()
@@ -410,7 +424,7 @@ priv fn return_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
 priv fn leave_loop(mut sh: Sh, am: u64, how: u32) -> i32 needs { Sys } {
     let name = if how == J_BREAK { "break" } else { "continue" }
     if sh.loops == 0 {
-        say(mut sh, name, "only meaningful in a `for', `while', or `until' loop")
+        if !sh.o.posix { say(mut sh, name, "only meaningful in a `for', `while', or `until' loop") }
         return 0
     }
     let n: i64 = 1
@@ -449,9 +463,11 @@ priv fn shift(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return 1
     }
     if n.to_u64() > sh.pos_n {
-        if sh.o.shift_verbose {
-            let t = bytes_of(arg(sh, am + 1))
-            complain_at(mut sh, "shift", t, ": shift count out of range")
+        if sh.o.shift_verbose || sh.o.posix {
+            if sh.args.len() > am + 1 {
+                let t = bytes_of(arg(sh, am + 1))
+                complain_at(mut sh, "shift", t, ": shift count out of range")
+            } else { say(mut sh, "shift", "shift count out of range") }
         }
         return 1
     }
@@ -524,7 +540,7 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if letter_index(ch) is .None {
                 complain_at(mut sh, "set", [a.byte(0), ch], ": invalid option")
                 err_text(mut sh, b"set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]\n")
-                return 2
+                return special_end(mut sh, 2)
             }
         }
         look += 1
@@ -561,7 +577,7 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 let name = bytes_of(arg(sh, i))
                 let .Some(x) = set_index(name) else {
                     complain_at(mut sh, "set", name, ": invalid option name")
-                    return 2
+                    return special_end(mut sh, 2)
                 }
                 if on && option_missing(x) { return refuse(mut sh, "set -k") }
                 if !switch(mut sh, x, on) { return 0 }
@@ -1100,7 +1116,10 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
             fail_line(mut sh)
             return false
         }
-        if std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly") { complain_name(mut sh, id, ": readonly variable") } else { complain(mut sh, m) }
+        if std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly") {
+            complain_name(mut sh, id, ": readonly variable")
+            let _ = special_end(mut sh, 1)
+        } else { complain(mut sh, m) }
         return false
     }
     if (on & F_ASSOC) != 0 && (f & F_ARR) != 0 {
@@ -1179,13 +1198,20 @@ priv fn list_declared(mut sh: Sh, mask: u32, full: bool) -> i32 needs { Sys } {
         ids.push(i.to_u32())
     }
     sort_names(sh, mut ids)
+    // bash has two tables of its own, which it shows empty until somebody asks for them by name.
+    let own = mask == F_ASSOC
     for id in ids {
+        if own && std.bytes.cmp(sh.c.name(id), b"BASH_ALIASES") == .Greater {
+            sh.out.push_str("declare -A BASH_ALIASES=()\ndeclare -A BASH_CMDS=()\n")
+            own = false
+        }
         let at = sh.tmp.len()
         declare_text(mut sh, id)
         sh.out.push_bytes(sh.tmp.view_of()[at..])
         sh.out.push_byte('\n')
         sh.tmp.truncate(at)
     }
+    if own { sh.out.push_str("declare -A BASH_ALIASES=()\ndeclare -A BASH_CMDS=()\n") }
     0
 }
 
@@ -1370,7 +1396,7 @@ priv fn getopts(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     let _ = set_int(mut sh, V_OPTIND, ind)
     sh.opt_at = at
-    if !set_bytes(mut sh, id, st) { return 1 }
+    if !set_bytes(mut sh, id, st) { return 2 }
     0
 }
 priv fn opt_error(mut sh: Sh, m: str, ch: [u8]) needs { Sys } {
@@ -1392,6 +1418,14 @@ priv fn opt_word(mut sh: Sh, am: u64, own: bool, i: u64) -> std.bytes.Bytes {
 
 // Commands about commands
 
+/// Notes where the output goes when an `eval` or sourced file outside of functions begins. True for the outermost.
+priv fn text_begins(mut sh: Sh) -> bool {
+    if sh.depth > 0 || sh.text_moved != NO_TEXT { return false }
+    sh.text_moved = sh.moved.len()
+    sh.text_ends = (sh.ofd, sh.obase, sh.efd, sh.ifd)
+    true
+}
+
 priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 } else if i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
@@ -1407,7 +1441,9 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let line = sh.line
     sh.status = 0
     sh.left = false
+    let first = text_begins(mut sh)
     run_text(mut sh, move t, line, "eval")
+    if first { sh.text_moved = NO_TEXT }
     if sh.jump == 0 { sh.line = line }
     sh.status
 }
@@ -1416,6 +1452,10 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
     let cmd = if std.bytes.eq(arg(sh, am), b".") { "." } else { "source" }
+    if i == am + 1 && i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
+        let ch = arg(sh, i)[1]
+        return usage(mut sh, cmd, ch, if cmd == "." { ". filename [arguments]" } else { "source filename [arguments]" })
+    }
     if i >= sh.args.len() {
         say(mut sh, cmd, "filename argument required")
         return usage(mut sh, cmd, 0, if std.bytes.eq(cmd, ".") { ". filename [arguments]" } else { "source filename [arguments]" })
@@ -1435,8 +1475,7 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && !sh.o.posix {
             special_trap(mut sh, 66)
         }
-        if sh.o.posix { sh.jump = J_EXIT }
-        return 1
+        return special_end(mut sh, 1)
     }
     let t = whole_file(fd)
     close_fd(fd)
@@ -1458,7 +1497,9 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.source = (sh.sources.len() - 1).to_u32()
     sh.sourced += 1
     sh.status = 0
+    let first = text_begins(mut sh)
     run_text(mut sh, move t, 1, "")
+    if first { sh.text_moved = NO_TEXT }
     sh.sourced -= 1
     if sh.jump == J_RETURN { sh.jump = 0 }
     sh.source = source
@@ -1510,7 +1551,11 @@ priv fn builtin_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
     let i = am + 1
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
     if i >= sh.args.len() { return 0 }
-    run_words(mut sh, i, tail, true)
+    let was = sh.tame
+    sh.tame = true
+    let st = run_words(mut sh, i, tail, true)
+    sh.tame = was
+    st
 }
 
 priv fn command_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
@@ -1534,7 +1579,17 @@ priv fn command_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
         hook(mut sh, V_PATH)
         return st
     }
-    run_words(mut sh, i, tail, false)
+    let was = sh.tame
+    sh.tame = true
+    let st = run_words(mut sh, i, tail, false)
+    sh.tame = was
+    st
+}
+
+/// The end of a script in POSIX mode, by the wrong use of a special builtin. Answers the exit code.
+pub fn special_end(mut sh: Sh, code: i32) -> i32 {
+    if sh.o.posix && !sh.interactive && !sh.tame && sh.jump == 0 { sh.jump = J_EXIT }
+    code
 }
 
 /// Says what a name is, the way `type`, `type -t` (t), `type -p` (p), `command -v` (v) and `command -V` do.
