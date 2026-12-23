@@ -24,7 +24,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 209 of 209 |
+| Our own, `test/*.sh` | 223 of 223 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
@@ -52,7 +52,23 @@ Counted in a run with 91 differences:
 | 2 | `trap .. ERR`: one run more, or another line number |
 | 5 | one of a kind |
 
-What still gives another **result** without saying so, as far as we know (`test/fuzz.py --wide` looks for more, and finds about one in 200 of its odd scripts, most of them wrong uses of `declare`, `readonly` and `export`): `readonly -p name` and `local -p name`, one extra run of the ERR trap after `&` with `set -E`, the texts of `wait -n` with something that isn't a job, `x=${a[*]:-y}` when `IFS` is empty and all elements are, and an `exit` code in a pipeline whose reader has gone already: bash may still get to it, bsh ends with SIGPIPE. `test/silent.sh` holds the cases that were like this once.
+What still gives another **result** without saying so, as far as we know. `test/fuzz.py --wide` looks for more; most of what it finds is one of these.
+
+Where bash itself seems to be wrong, and bsh does what the script says:
+
+- Inside `$( )` bash writes the commands out again before it runs them. With a here-document inside a second `$( )`, or a `coproc`, that text is no longer the same, and bash runs something else. (`1<>file` in `$( )` opens standard input in bash; bsh copies that one.)
+- `${a[*]#x}` and `${a[*]%x}` with an empty `IFS` hold bytes in bash that nobody put there.
+- An unquoted `$*` with an empty `IFS`, in a `$( )` that is assigned to a variable, is one word in bash and several everywhere else.
+- `readonly` with a wrong name as the last command of a pipeline, `$_` after `unset "a[1]"`, the ERR trap once more after `&` with `set -E`.
+
+Where bsh is different:
+
+- A formula that is wrong. bash counts while it reads, so `n++ + )` has already changed `n`, and with `set -u` an unset name in front of the mistake ends the script. bsh reads all of it first and changes nothing.
+- `readonly -p name` and `local -p name`, the texts of `wait -n` with something that isn't a job.
+- `x=${a[*]:-y}` when `IFS` is empty and all elements are.
+- The exit code of a command in a pipeline whose reader has gone already: which of the two is faster decides between its own code and SIGPIPE, in bash too.
+
+`test/silent.sh` holds the cases that were like this once.
 
 ## What it refuses
 
@@ -64,7 +80,7 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 - `set -k`, `shopt -s extdebug` and the options for old versions of bash
 - `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `hash -p`, `-d` and `-l`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
-- an alias inside backquotes or a here-document, a range such as `x{Z..a}y` that runs over a backquote
+- an alias inside a here-document, a range such as `x{Z..a}y` that runs over a backquote
 - a function whose name holds an expansion, an `IFS` that isn't ASCII
 - sorting names or comparing words that aren't ASCII, in a locale with an order of its own such as `en_US.UTF-8`; in `C` and `C.UTF-8` everything works
 

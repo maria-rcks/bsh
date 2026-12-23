@@ -52,6 +52,8 @@ pub const AE_BASE: u32 = 7 // value too great for base
 pub const AE_RADIX: u32 = 8 // invalid arithmetic base
 pub const AE_NUMBER: u32 = 9 // invalid number
 pub const AE_SUB: u32 = 10 // bad array subscript
+pub const AE_INC: u32 = 20 // `--x++`
+pub const AE_DEC: u32 = 21
 pub const AE_DYNAMIC: u32 = 11 // needs expanding first
 pub const AE_EXPR_EXPECTED: u32 = 12 // expression expected
 pub const AE_CONST: u32 = 13 // invalid integer constant
@@ -225,6 +227,8 @@ priv fn a_unary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
         if a.pos < a.end && is_name_start(s[a.pos]) {
             let t = a_primary(mut c, mut a, s)
             if a.bad != 0 { return NONE }
+            a_skip(mut a, s)
+            if a.pos + 1 < a.end && (s[a.pos] == '+' || s[a.pos] == '-') && s[a.pos + 1] == s[a.pos] { return a_fail(mut a, if s[a.pos] == '-' { AE_DEC } else { AE_INC }) }
             return c.put2(E_INC | (if ch == '-' { 0x100 } else { 0 }), t)
         }
         // Two signs in a row before a number.

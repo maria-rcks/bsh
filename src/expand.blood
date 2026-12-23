@@ -40,7 +40,7 @@ pub fn unbound_text(mut sh: Sh, what: [u8]) needs { Sys } {
     if at_prompt(sh) {
         sh.status = 1
         sh.jump = J_LINE
-    }
+    } else { sh.unbound = sh.status }
 }
 
 pub fn unbound(mut sh: Sh, id: u32) needs { Sys } {
@@ -183,6 +183,12 @@ priv fn push_list(mut sh: Sh, l: List, all: bool, quoted: bool, f: Fx, n: u32) n
                 // Joined by a separator that isn't a blank, and split there again: empty ones stay.
                 sh.tmp.push_byte(sh.ifs_first)
                 marks(mut sh, f, MK_EXP)
+            } else if f.on && !all && !quoted && sh.ifs_none && (l.kind == L_KEYS || l.kind == L_NAMES) {
+                // Without separators these two stay one word.
+                if l.kind == L_KEYS {
+                    sh.tmp.push_byte(' ')
+                    marks(mut sh, f, MK_QUOTED)
+                }
             } else if f.on && (all || !quoted) { note(mut sh, f, MK_BREAK) } else if all && !f.on {
                 sh.tmp.push_byte(' ')
             } else {
@@ -345,7 +351,8 @@ priv fn part(mut sh: Sh, p: u32, f: Fx) needs { Sys } {
             param_value(mut sh, p, f)
             return
         }
-        P_CMD => substitute(mut sh, sh.c.at(p + 1), head)
+        P_CMD => substitute(mut sh, sh.c.at(p + 1), 0)
+        P_LATE => substitute(mut sh, NONE, p)
         P_ARITH => {
             let v = arith(mut sh, sh.c.at(p + 1))
             if sh.aerr {
@@ -443,6 +450,12 @@ pub fn expand_pattern(mut sh: Sh, w: u32) needs { Sys } {
     let raw = sh.tmp.len()
     let mb = sh.mk.len()
     pieces(mut sh, w, Fx { on: true, raw, mb, lit: MK_LIT })
+    if sh.jump != 0 {
+        // The word stopped halfway, not all of its text has marks.
+        sh.tmp.truncate(raw)
+        sh.mk.truncate(mb)
+        return
+    }
     let end = sh.tmp.len()
     let o = std.bytes.Bytes.with_capacity(end - raw + 8)
     for i in raw..end {
@@ -1093,7 +1106,7 @@ pub fn fields(mut sh: Sh, w: u32) needs { Sys } {
         // `$x` alone, or `$(..)`: often one plain word.
         let p = sh.c.at(w + 2)
         let k = sh.c.at(p) & 0xff
-        if k == P_VAR || k == P_POS || k == P_ARITH || k == P_CMD || (k == P_SPEC && sh.c.at(p + 1) != '@' && sh.c.at(p + 1) != '*') {
+        if k == P_VAR || k == P_POS || k == P_ARITH || k == P_CMD || k == P_LATE || (k == P_SPEC && sh.c.at(p + 1) != '@' && sh.c.at(p + 1) != '*') {
             part(mut sh, p, FX_OFF)
             if sh.jump != 0 { return }
             let plain = true

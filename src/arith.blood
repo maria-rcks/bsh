@@ -60,7 +60,7 @@ pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
         let why = match a.bad {
             AE_OPERAND => "syntax error: operand expected", AE_TOKEN => "syntax error: invalid arithmetic operator", AE_EXPR => "syntax error in expression", AE_LVALUE => "attempted assignment to non-variable",
             AE_PAREN => "missing `)'", AE_COLON => "`:' expected for conditional expression", AE_BASE => "value too great for base", AE_RADIX => "invalid arithmetic base", AE_NUMBER => "invalid number",
-            AE_SUB => "bad array subscript", AE_EXPR_EXPECTED => "expression expected", AE_CONST => "invalid integer constant", _ => "syntax error"
+            AE_INC => "++: assignment requires lvalue", AE_DEC => "--: assignment requires lvalue", AE_SUB => "bad array subscript", AE_EXPR_EXPECTED => "expression expected", AE_CONST => "invalid integer constant", _ => "syntax error"
         }
         // An operand that is missing at the end is blamed on the operator before it.
         if a.bad == AE_OPERAND && tok >= t.len() {

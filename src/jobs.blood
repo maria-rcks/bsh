@@ -49,9 +49,12 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     if print || i >= end {
         ignored_before(mut sh)
-        let old = sh.traps.len() == 0 && sh.shown.len() > 0
+        let old = sh.shown.len() > 0
         let n = if old { sh.shown.len() } else { sh.traps.len() }
-        for k in 0..n {
+        for at in 0..n {
+            // DEBUG comes before ERR.
+            let k = if at < TR_ERR { at } else if at == TR_ERR { TR_DEBUG } else { at - 1 }
+            if k >= n { continue }
             let t = if old { sh.shown[k] } else { sh.traps[k] }
             if t == NONE { continue }
             if i < end {
@@ -232,7 +235,8 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
 
 /// The end of this process: the EXIT trap, waiting output, and the place in the input.
 pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
-    let code = last
+    let code = if sh.unbound != 0 { sh.unbound } else { last }
+    sh.unbound = 0
     sh.status = code
     sh.jump = 0
     if Sys.g_pending() != 0 && !sh.exiting {

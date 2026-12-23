@@ -48,6 +48,7 @@ pub const P_CMD: u32 = 6 // body
 pub const P_ARITH: u32 = 7 // expression
 pub const P_PROC: u32 = 8 // body; flag 2: >( )
 pub const P_TILDE: u32 = 9 // text, length of the user name
+pub const P_LATE: u32 = 10 // text, length, line: backquotes that can only be read when they run
 pub const Q: u32 = 0x100
 
 // The kinds a P_PARAM names, and its flags

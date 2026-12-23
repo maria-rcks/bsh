@@ -394,6 +394,9 @@ pub struct Sh {
     comp_opts: u32
     hung: bool // SIGHUP came: the prompt is over
     saved: u64 // how many lines of `past` are in the file
+    words_of: u32 // a stage's own words are worked out before its subshell counts for BASH_SUBSHELL
+    stage: bool // the next simple command is such a stage
+    unbound: i32 // the exit code of an unset variable under `set -u`, whatever the command makes of it
     virt_at: u64 // where the changes of the subshell at work begin in `saves`
     strict: bool // the error that ends this line also ends the shell under `set -e`; arithmetic errors don't
     return_at: u32 // the subshell that the RETURN trap was set in

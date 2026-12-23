@@ -513,7 +513,7 @@ pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
             u.push_i64(v % 1000000 + 1000000)
             sh.tmp.push_bytes(u.view_of()[1..])
         }
-        V_BASH_SUBSHELL => sh.tmp.push_u64(sh.sub.to_u64())
+        V_BASH_SUBSHELL => sh.tmp.push_u64((sh.sub - sh.words_of).to_u64())
         V_ARGV0 => sh.tmp.push_bytes(sh.zero)
         V_SHELLOPTS => push_shellopts(mut sh)
         V_BASHOPTS => push_bashopts(mut sh)
@@ -663,6 +663,7 @@ pub fn arr_set(mut sh: Sh, id: u32, i: i64, v: Val) {
 }
 
 pub fn arr_unset(mut sh: Sh, id: u32, i: i64) {
+    sh.vars[id.to_u64()].flags |= F_FILLED
     let a = sh.vars[id.to_u64()].arr.to_u64()
     if sh.arrs[a].sparse {
         let k = arr_find(sh.arrs[a], i)
@@ -766,6 +767,7 @@ pub fn assoc_set(mut sh: Sh, id: u32, key: Val, v: Val) {
 }
 
 pub fn assoc_unset(mut sh: Sh, id: u32, key: [u8]) {
+    sh.vars[id.to_u64()].flags |= F_FILLED
     let a = sh.vars[id.to_u64()].arr
     let i = assoc_find(sh, a, key)
     if i == NONE { return }

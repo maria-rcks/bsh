@@ -307,3 +307,80 @@ readonly y=1; read x y z <<< "a b c"; echo "$? $x $y [$z]"; read -t 1 x <<< 'a\'
 set -e; shopt -s failglob
 for i in a b; do echo nope*; done
 echo no
+
+### an error inside [[ ]] and case, and slices after it
+x=abc; [[ a != ${x:1:-9} ]]; echo same
+echo "rc $?" "${x: -1}"; case ${x:1:-9} in a) echo a;; esac; echo same
+echo "rc $?" "${x: -2:1}"; (set -u; [[ a == ${x:nope} ]]); echo "rc $?" "${x: -1}"; [[ a =~ ${x:1:-9} ]]; echo same
+echo "rc $?" "${x: -1}"; echo ${x#a${x:1:-9}}; echo same
+echo "rc $?" "${x: -1}"; echo ${x/b/${x:1:-9}} ${x%$((1/0))*}; echo same
+echo "rc $?" "${x: -1}"; echo ${x//$((1/0))/c}; echo same
+echo "rc $?" ${x^^[a-$((1/0))]}; echo same
+echo "rc $?" "${x: -1}"
+
+### backquotes are read when they run
+shopt -s extglob; touch a.c b.h; y=`echo !(a*)`; echo "[$y]"; f() { echo `echo @(a|b).?`; }; f
+if false; then x=`echo (`; fi; echo "rc $?"
+x=`echo hi; echo (; echo ho`; echo "rc $? [$x]"
+echo "`(`" b `)` c; echo "rc $?"; x=`echo "\`fi\`"`; echo "[$x]"
+
+### a mistake in backquotes and what was before it
+f() {
+  local a
+  a=`echo one
+  if x`
+  echo "rc $? [$a]"
+}
+f
+cat <<X
+`fi` b
+X
+eval 'x=`fi`; echo "rc $?"'
+set -e; x=`fi`; echo no
+
+### aliases in backquotes
+alias z='echo Z'; shopt -s expand_aliases
+y=`z 1`; echo "[$y]"; y="a `z 2`"; echo "[$y]"
+y=$(z 1); echo "[$y]"
+
+### set -u in subscripts and conditions ends the shell with 1
+(set -u; a[nope]=1; echo no); echo "rc $?"; (set -u; a=(1); a[nope]+=1; echo no); echo "rc $?"; (set -u; printf -v 'a[nope]' x; echo no); echo "rc $?"; (set -u; declare 'a[nope]=1'; echo no); echo "rc $?"
+(set -u; [[ nope -eq 1 ]]; echo no); echo "rc $?"; (set -u; for ((i=nope;i<1;i++)); do :; done; echo no); echo "rc $?"; (set -u; declare -i q=nope; echo no); echo "rc $?"; (set -u; a=(1 2); echo "${a[@]:nope}"; echo no); echo "rc $?"
+x=$(set -u; a=([nope]=1 [b]=2); echo no); echo "rc $?"; trap 'echo bye $?' EXIT; set -u; a=([$nope]=1); echo no
+
+### a read-only element ends the shell under set -e
+f() { local -r a[1]=5; echo "rc $?"; declare -p a; }; f; declare -r b[1]=2; declare -p b
+(set -e; h() { local -r i[1]=2; echo in; }; h || echo or; echo out); echo "rc $?"
+
+### read with a backslash and another delimiter
+read -d : x y <<< '\'; echo "$? [$x][$y]"; printf 'a\\\nb:c' | { read -d : x; echo "$? [$x]"; }; printf 'a\\:b:c' | { read -d : x; echo "$? [$x]"; }; printf 'a\\:b:c' | { read -r -d : x; echo "$? [$x]"; }
+
+### break in $( ) counts the loops around it
+for i in $(while :; do break 2; done; echo x); do echo $i; done
+for j in 1 2; do for i in $(while :; do break 2; echo n; done; echo x) y; do echo $i; done; x=$(break; echo c); echo "[$x]"; (while :; do break 2; done; echo d); done
+
+### trap -p lists the parent's traps
+trap '' TERM; trap 'echo e' ERR; trap 'echo d >&2' DEBUG; trap 'echo r' RETURN; (trap -p); trap -p | cat; x=$(trap -p); echo "$x"; (trap - ERR; trap -p)
+
+### ! in front of break, and twice
+for x in 1; do ! break; done; echo $?; for x in 1 2; do ! continue; done; echo $?; while :; do false; ! break; done; echo $?; for x in 1; do ! ! break; done; echo $?
+trap 'echo err' ERR; ! ! false; echo $?; ! ! true; echo $?; ! ! ! false; echo $?; ! ! false | false; echo $?; if ! ! false; then echo a; fi
+set -e; ! ! true; echo 1; ! true; echo 2; ! ! false; echo no
+
+### BASH_SUBSHELL in the words of a pipeline's commands
+echo $BASH_SUBSHELL | cat; true | echo $BASH_SUBSHELL; true | echo $BASH_SUBSHELL | cat; /bin/echo $BASH_SUBSHELL | cat; true | /bin/echo $BASH_SUBSHELL; (echo $BASH_SUBSHELL | cat); f() { echo $BASH_SUBSHELL $1; }; f $BASH_SUBSHELL | cat; true | f $BASH_SUBSHELL; true | f $BASH_SUBSHELL | cat; echo $BASH_SUBSHELL & wait; f $BASH_SUBSHELL & wait
+cat <<< $BASH_SUBSHELL | cat; eval echo $BASH_SUBSHELL '$BASH_SUBSHELL' | cat; for i in $BASH_SUBSHELL; do echo $i; done | cat; echo $(echo $BASH_SUBSHELL) | cat; echo $(echo $(echo $BASH_SUBSHELL; (echo $BASH_SUBSHELL))) | cat; { echo $BASH_SUBSHELL $(echo $BASH_SUBSHELL); } | cat; echo $BASH_SUBSHELL
+coproc f $BASH_SUBSHELL; cat <&${COPROC[0]}; wait
+
+### ++ on both sides
+c=1 n=2; echo $((--c+++n))
+echo $((++c--))
+echo $((--c ++))
+a=(1 2); echo $((++a[1]--))
+c=1 n=2; echo $((c++ + ++n)) $((c+++n)) $((-c++)) $((- -c)) $((++c - --n))
+
+### names in an empty IFS
+arr=(x y z); declare -A m=([k]=1); p() { printf '<%s>' "$@"; echo; }; v1=1 v2=2; IFS=; p ${!arr[*]}; p ${!arr[@]}; p a${!arr[*]}b; p ${!m[*]}; p ${!v*}; p ${!v@}; for i in ${!arr[*]}; do echo "[$i]"; done; x=${!arr[*]}; p "$x"
+
+### arrays that have become empty
+f() { local arr[1]=x; unset 'arr[-1]'; declare -p arr; }; f; a[1]=1; unset 'a[1]'; declare -p a; declare -A m; declare -p m; m[a]=1; unset 'm[a]'; declare -p m

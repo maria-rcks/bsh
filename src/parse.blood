@@ -417,7 +417,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
         if ch == '`' {
             lit_close(mut c, mut l)
             if !quoted { p.wf |= WF_EXP }
-            backquote(mut c, mut p, s, quoted && mode != M_ARITH, mode == M_DQ || mode == M_BRACEQ)
+            backquote(mut c, mut p, s, quoted && mode != M_ARITH, mode == M_DQ || mode == M_BRACEQ, mode == M_DOC)
             continue
         }
         if ch == '$' && p.pos + 3 < p.end && s[p.pos + 1] == '\\' && s[p.pos + 2] == '\n' && mode != M_ARITH {
@@ -542,7 +542,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     body
 }
 
-priv fn backquote(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool) {
+priv fn backquote(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool, doc: bool) {
     let from = p.pos + 1
     let j = from
     let line = p.line
@@ -572,15 +572,19 @@ priv fn backquote(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool)
     q.other = true
     q.brace = p.brace
     q.aliases = p.aliases
+    let kids = c.kids.len()
     let body = list(mut c, mut q, b.view_of(), true)
     if q.err == 0 && peek(mut c, mut q, b.view_of()) != K_EOF { let _ = unexpected(mut q) }
-    if q.err == PE_ALIAS {
-        // bash looks for aliases when it runs this, bsh would have to do so now.
-        q.err = PE_REFUSE
-        q.why = "an alias inside a here-document or backquotes"
+    if q.err != 0 && q.err != PE_REFUSE {
+        // The shell reads backquotes when it runs them. By then an alias or `shopt -s extglob` may have made sense of
+        // this, or the line is never reached.
+        c.kids.truncate(kids)
+        let at = c.keep(b)
+        c.kids.push(c.put4(P_LATE | (if quoted { Q } else { 0 }), at, b.len().to_u32(), if doc { 0 } else { p.line }))
+        return
     }
     if q.err != 0 {
-        let _ = fail_at(mut p, if q.err == PE_REFUSE { PE_REFUSE } else { PE_TOKEN })
+        let _ = fail_at(mut p, PE_REFUSE)
         p.why = q.why.clone()
         p.from = from
         p.have = false
@@ -1596,6 +1600,8 @@ priv fn stages(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         if p.err == 0 && (k == K_NL || k == K_SEMI || k == K_EOF || k == K_RP) { return c.put2(C_NOT, c.put2(C_LIST, 0)) }
         let a = pipeline(mut c, mut p, s)
         if p.err != 0 { return NONE }
+        // `! ! cmd` is cmd, also for `set -e` and the ERR trap.
+        if (c.at(a) & 0xff) == C_NOT { return c.at(a + 1) }
         return c.put2(C_NOT, a)
     }
     if r == RW_TIME {
