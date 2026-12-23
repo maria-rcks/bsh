@@ -24,7 +24,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 257 of 257 |
+| Our own, `test/*.sh` | 259 of 259 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
@@ -107,6 +107,7 @@ python3 test/fuzz.py ./bsh --seconds 60
 python3 test/fuzz.py ./bsh --seconds 60 --wide
 python3 test/fail.py ./bsh 1/6
 python3 test/prompt.py ./bsh
+python3 bench/setup.py DIR && python3 bench/run.py DIR --bsh ./bsh --shells dash --rounds 1 --rows 'real scripts'   # configure, git's tests, testssl.sh: bsh gets no time where it doesn't answer like bash
 python3 test/jobs.py ./bsh
 python3 test/edit.py ./bsh
 python3 test/tab.py ./bsh

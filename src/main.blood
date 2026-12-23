@@ -254,7 +254,8 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
         if sh.o.onecmd { break }
     }
     sh.keep_code = kept || any
-    sh.texts.truncate(sh.texts.len() - 1)
+    // The script itself stays: its functions are read there, by the EXIT trap too.
+    if !stays { sh.texts.truncate(sh.texts.len() - 1) }
     sh.unit = unit
 }
 

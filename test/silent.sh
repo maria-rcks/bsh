@@ -559,3 +559,11 @@ v=a#b%a; p='#'; echo "${v/$p/_}" "${v/"$p"/_}" "${v//$p/_}" "${v/\#/_}" "${v/'#'
 ### a local list over a global table, and the other way round
 declare -A m=([k]=v); a=(1 2); f() { local m=([2]=x [0]=b); declare -p m; local -A a=([k]=1 ["p q"]=2); echo "${a[k]}${a["p q"]}"; }; f; f() { local -A m=([a]=1); local m=([b]=2); declare -p m; m=([c]=3); declare -p m; }; f; f() { local m; m=([1]=q); declare -p m; }; f; f() { declare m+=([1]=q); declare -p m; }; f; v=1 f
 r=([1]=q); echo "[${!r}]" ${!r:-w}; declare -a s; echo "[${!s}]"; export -n nosuch; declare -p nosuch
+
+### functions that only the EXIT trap calls
+{ for i in {1..900}; do echo "f$i() {"; echo '  local a="$1" b=${2:-none}'; echo '  if [ -n "$a" ] && [ "$b" != none ]; then echo "$FUNCNAME: $a" "$LINENO"; for x in one two; do case $x in one) echo 1;; *) : $((v+=1));; esac; done; else return 3; fi'; echo '}'; done
+echo 'cleanup() { f5 a b; declare -f f6 | head -3; type f7 | head -2; caller; f8; echo $?; }'
+echo 'trap cleanup EXIT; f1 c d; echo body'; } >big; /proc/$$/exe ./big; echo $?; { cat big; echo 'set -e; false'; } >big2; /proc/$$/exe ./big2; echo $?; { cat big; echo 'exit 4'; } >big3; /proc/$$/exe ./big3; echo $?; { cat big; echo 'trap "f9 x y; exit 5" TERM; kill $$; echo no'; } >big4; /proc/$$/exe ./big4; echo $?; { cat big; echo 'echo ${nope?gone}'; } >big5; /proc/$$/exe ./big5; echo $?; { cat big; echo 'if'; } >big6; /proc/$$/exe ./big6; echo $?; { cat big; echo '(trap "f10 q r" EXIT); eval "f11 s t"; . ./src; x=$(f12 u v); echo "$x"'; } >big7; echo 'f13 w x; g() { f14 y z; }; g' >src; /proc/$$/exe ./big7; echo $?; /proc/$$/exe <big; /proc/$$/exe -s <big7
+
+### declare -f in the EXIT trap of a small script
+echo 'f() { echo "$1"; }; g() { declare -f f; f hi; type g; }; trap g EXIT; echo body' >s1; /proc/$$/exe ./s1; echo $?
