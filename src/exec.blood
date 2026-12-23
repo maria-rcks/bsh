@@ -1868,8 +1868,7 @@ priv fn index_key(mut sh: Sh, sub: u32) -> Key needs { Sys } {
         if t.len() == 0 { key.kind = KEY_EMPTY } else { key.x = arith_text(mut sh, t) }
     } else if is_empty(mut sh, w) { key.kind = KEY_EMPTY } else { key.x = arith(mut sh, sh.c.at(sub + 2)) }
     if sh.aerr && sh.jump == 0 {
-        sh.far = true
-        fail_line(mut sh)
+        sh.aerr = false
         key.kind = KEY_BAD
     }
     key
@@ -1940,8 +1939,8 @@ pub fn lists_ahead(mut sh: Sh, from: u64, assoc: bool, local: bool) -> bool need
                 sh.where = NONE
                 let key = index_key(mut sh, sub)
                 sh.where = where
-                if key.kind == KEY_BAD { fail_line(mut sh) }
                 keys.push(key)
+                if key.kind == KEY_BAD { break }
             }
             if sh.jump != 0 { return false }
         }
@@ -1998,8 +1997,8 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
     let flags = sh.vars[id.to_u64()].flags
     let next: i64 = if add { arr_top(sh, old) } else { 0 }
     let i = am
-    let ok = true
-    while i < sh.args.len() && ok {
+    let cut = false
+    while i < sh.args.len() {
         let s = sh.args[i]
         let k = keyed[i - am]
         if assoc && k == NONE && keyed[0] != NONE {
@@ -2062,6 +2061,14 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         } else {
             let at = next
             let key = if ahead { keys[i - am] } else { index_key(mut sh, sub) }
+            if key.kind == KEY_BAD {
+                // What was assigned before a wrong formula stays.
+                sh.heap.drop(v)
+                sh.far = true
+                fail_line(mut sh)
+                cut = true
+                break
+            }
             if sh.jump != 0 { break }
             let none = key.kind == KEY_EMPTY
             if none {
@@ -2074,24 +2081,36 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
             }
             if sub != NONE {
                 at = key.x
-                if key.kind == KEY_BAD { ok = false }
                 if at < 0 { at += arr_top(sh, if fresh != NONE { fresh } else { old }) }
-                if at < 0 { ok = false }
+                if at < 0 {
+                    let m = bytes_of(b"[")
+                    if runs_things(sh, sh.c.at(sub + 1)) { m.push_i64(key.x) } else {
+                        let mark = sh.tmp.len()
+                        expand_text(mut sh, sh.c.at(sub + 1))
+                        m.push_bytes(sh.tmp.view_of()[mark..])
+                        sh.tmp.truncate(mark)
+                    }
+                    m.push_str(if plus { "]+=" } else { "]=" })
+                    m.push_bytes(sh.tmp.view_of()[s.at..s.at + s.len])
+                    m.push_str(": bad array subscript")
+                    complain(mut sh, m)
+                    sh.heap.drop(v)
+                    i += 1
+                    continue
+                }
             }
             if fresh != NONE { sh.vars[id.to_u64()].arr = fresh }
-            if ok {
-                if plus {
-                    let was = arr_get(sh, sh.vars[id.to_u64()].arr, at)
-                    v = added(mut sh, flags, was, v)
-                }
-                arr_set(mut sh, id, at, v)
+            if plus {
+                let was = arr_get(sh, sh.vars[id.to_u64()].arr, at)
+                v = added(mut sh, flags, was, v)
             }
+            arr_set(mut sh, id, at, v)
             sh.vars[id.to_u64()].arr = old
             next = at + 1
         }
         i += 1
     }
-    if sh.jump != 0 && fresh != NONE {
+    if sh.jump != 0 && fresh != NONE && !cut {
         // An expansion failed on the way: the array stays as it was.
         arr_free(mut sh, fresh)
         sh.args.truncate(am)
@@ -2108,7 +2127,7 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         fail_line(mut sh)
         return false
     }
-    ok
+    !cut
 }
 
 /// A reference to one element is used as if it were an array.

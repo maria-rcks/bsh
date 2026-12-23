@@ -667,3 +667,7 @@ set -T; end() { echo "r ${FUNCNAME[*]}"; }; f() { :; }; printf ':\n' >s; trap en
 ### which programs in the background Ctrl+C doesn't reach
 s=/proc/$$/exe; t() { echo "== $1"; $s -c "$1" $s 2>/dev/null; }
 for c in '"$0" -c trap' '/bin/sh -c "kill -INT \$\$; echo on"' 'x=1 "$0" -c trap' '"$0" -c trap | cat' 'echo a | "$0" -c trap' 'command "$0" -c trap' '{ "$0" -c trap; }' '("$0" -c trap)' '("$0" -c trap & wait)' 'f() { "$0" -c trap; }; f' 'true && "$0" -c trap' '! "$0" -c trap' 'eval "$0 -c trap"' 'exec "$0" -c trap' 'if true; then "$0" -c trap; fi' 'x=$("$0" -c trap & wait); echo "$x"'; do t "$c & wait"; done
+
+### a wrong subscript in a list
+t() { printf 'a=(one two three)\n%s\necho "$? [${a[*]}] ${!a[*]} [${b[*]}]"\n' "$1" >s; /proc/$$/exe s 2>&1; }; t 'a=([a b]=1 [2]=2); echo no'; t 'a=(x y [a b]=1 z); echo no'; t 'a+=(x [1/0]=1 z); echo no'; t 'declare -a a=(x [a b]=1 z); echo no'; t 'a=(x $((1/0)) z); echo no'; t 'b=(x [a b]+=1); echo no'; t 'eval "a=(x [a b]=1); echo no"; echo no'; t '(a=(x [a b]=1); echo no); echo on'
+t 'a=(x [-9]=1 z); echo on'; t 'n=-7; a=(x [$n]=1 [n]+=2 z); echo on'; t 'a+=(x [-1]=1 [-9]=2 z); echo on'; t 'declare -a a=([5]=a [-1]=b [-7]=c d); echo on'
