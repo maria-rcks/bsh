@@ -10,7 +10,7 @@ pub const C_OR: u32 = 3 // a, b
 pub const C_NOT: u32 = 4 // a
 pub const C_BG: u32 = 5 // a, text, length
 pub const C_PIPE: u32 = 6 // n, commands
-pub const C_SIMPLE: u32 = 7 // line, name, assignments, words, redirections, then each of them
+pub const C_SIMPLE: u32 = 7 // line, name, assignments, words, redirections, where its text is and how long, then each of them
 pub const C_SUB: u32 = 8 // body
 pub const C_GROUP: u32 = 9 // body
 pub const C_IF: u32 = 10 // condition, then, else
@@ -18,7 +18,7 @@ pub const C_WHILE: u32 = 11 // condition, body
 pub const C_UNTIL: u32 = 12
 pub const C_FOR: u32 = 13 // line, name, n or NONE, body, words
 pub const C_CFOR: u32 = 14 // line, start, condition, step, body
-pub const C_CASE: u32 = 15 // line, word, n, clauses
+pub const C_CASE: u32 = 15 // line, word, n, the word's text and length, clauses
 pub const C_SELECT: u32 = 16 // as C_FOR
 pub const C_FUNC: u32 = 17 // line, name, body, text, length
 pub const C_COND: u32 = 18 // line, expression
@@ -90,7 +90,8 @@ pub const AF_ADD: u32 = 0x100
 pub const AF_LIST: u32 = 0x200
 pub const S_SUB: u32 = 3 // a subscript: word, expression
 
-// Redirections: descriptor, word; flag 1: the descriptor is a variable's name
+// Redirections: descriptor, word, and the word's text and its length (a here-document's delimiter).
+// Flags 1: the descriptor is a variable's name; 2: <<-; 4: the delimiter was quoted
 pub const R_IN: u32 = 1
 pub const R_OUT: u32 = 2
 pub const R_APP: u32 = 3
@@ -110,6 +111,7 @@ pub const T_NOT: u32 = 3
 pub const T_UN: u32 = 4 // flags: the letter; word
 pub const T_BIN: u32 = 5 // flags: TB_*; word, word
 pub const T_STR: u32 = 6 // word
+pub const T_GROUP: u32 = 7 // ( ), only kept for printing
 pub const TB_EQ: u32 = 1
 pub const TB_NE: u32 = 2
 pub const TB_LT: u32 = 3
@@ -136,10 +138,11 @@ pub struct Code {
     ntext: std.bytes.Bytes
     slots: Vec<u32>
     kids: Vec<u32>
+    raw: Vec<(u32, u32, u32)> // node, from, to: only while a command is read to be printed
 }
 
 pub fn Code.new() -> Code {
-    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [] }
+    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], raw: [] }
 }
 
 @overflow(wrap)

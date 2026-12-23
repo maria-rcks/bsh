@@ -1,7 +1,7 @@
 /// File names that match a pattern.
 namespace bsh
 
-pub struct Glob { out: std.bytes.Bytes, at: Vec<Span>, utf8: bool, nocase: bool, ext: bool, dots: bool, star: bool }
+pub struct Glob { out: std.bytes.Bytes, at: Vec<Span>, utf8: bool, nocase: bool, ext: bool, dots: bool, all: bool, star: bool }
 
 pub fn glob(mut g: Glob, p: [u8]) needs { Sys } {
     let from: u64 = 0
@@ -26,7 +26,15 @@ pub fn glob_ignore(mut g: Glob, list: [u8]) {
         let hit = false
         let i: u64 = 0
         while i <= list.len() {
-            let e = std.bytes.find_byte(list, i, list.len(), ':')
+            // A colon inside brackets belongs to the pattern.
+            let e = i
+            while e < list.len() && list[e] != ':' {
+                if list[e] == '[' {
+                    let close = match_bracket(list, e, list.len())
+                    if close > e { e = close }
+                }
+                e += 1
+            }
             if e > i && matches(list[i..e], name, Match { utf8: g.utf8, nocase: g.nocase, ext: g.ext, path: true }) { hit = true }
             i = e + 1
         }
@@ -70,6 +78,11 @@ priv fn walk(mut g: Glob, dir: std.bytes.Bytes, p: [u8], from: u64) needs { Sys 
         return
     }
     let deep = g.star && std.bytes.eq(part, b"**")
+    if deep && !last && next + 2 < p.len() && p[next] == '*' && p[next + 1] == '*' && p[next + 2] == '/' {
+        // `**/**/` is `**/`.
+        walk(mut g, dir, p, next)
+        return
+    }
     let m = Match { utf8: g.utf8, nocase: g.nocase, ext: g.ext, path: true }
     if deep {
         // The folder itself, then everything below it.
@@ -95,7 +108,7 @@ priv fn walk(mut g: Glob, dir: std.bytes.Bytes, p: [u8], from: u64) needs { Sys 
             let name = b.view_of()[i + 19..e]
             i += size
             if name[0] == '.' {
-                if name.len() == 1 || (name.len() == 2 && name[1] == '.') { continue }
+                if (name.len() == 1 || (name.len() == 2 && name[1] == '.')) && (!g.all || deep) { continue }
                 if deep { if !g.dots { continue } } else if part[0] != '.' && !(part.len() > 1 && part[0] == '\\' && part[1] == '.') && !g.dots { continue }
             }
             if !deep && !matches(part, name, m) { continue }

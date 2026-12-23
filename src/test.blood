@@ -58,8 +58,8 @@ pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
         let id = sh.c.find(t[0..open])
         if id == NONE { return false }
         grow_vars(mut sh)
-        let k = t[open + 1..t.len() - 1]
-        if k.len() == 1 && (k[0] == '@' || k[0] == '*') { return list_of(mut sh, id, false).n > 0 }
+        let k = subscript_text(mut sh, t[open + 1..t.len() - 1])
+        if k.len() == 1 && (k.byte(0) == '@' || k.byte(0) == '*') { return list_of(mut sh, id, false).n > 0 }
         let key = sh.heap.make(k)
         let r = target(mut sh, id)
         if r == NONE { return false }

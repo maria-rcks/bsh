@@ -144,6 +144,13 @@ pub fn quote_if(mut o: std.bytes.Bytes, b: [u8]) {
     if b.len() == 0 { o.push_str("''") } else if control(b, true) { quote_ansi(mut o, b) } else if needs_quotes(b) { quote_single(mut o, b) } else { o.push_bytes(b) }
 }
 
+/// As `set -x` writes words: a newline or tab alone doesn't ask for $'..'.
+pub fn quote_trace(mut o: std.bytes.Bytes, b: [u8]) {
+    let odd = false
+    for ch in b { if (ch < 32 && ch != '\n' && ch != '\t') || ch == 127 { odd = true } }
+    if odd || !control(b, true) { quote_if(mut o, b) } else { quote_single(mut o, b) }
+}
+
 /// printf %q
 pub fn quote_back(mut o: std.bytes.Bytes, b: [u8]) {
     if b.len() == 0 {
@@ -160,6 +167,26 @@ pub fn quote_back(mut o: std.bytes.Bytes, b: [u8]) {
         if bad || (ch == '#' && i == 0) || (ch == '~' && (i == 0 || b[i - 1] == '=' || b[i - 1] == ':')) { o.push_byte('\\') }
         o.push_byte(ch)
     }
+}
+
+/// The text of the command that runs, or ran when a trap began.
+pub fn command_source(mut sh: Sh) -> std.bytes.Bytes {
+    let at = sh.cmd_at.to_u64()
+    let len = sh.cmd_len.to_u64()
+    if sh.cmd_at == NONE { return std.bytes.Bytes.new() }
+    if (sh.cmd_unit & 0x8000_0000) != 0 {
+        let f = sh.funcs[(sh.cmd_unit & 0x7fff_ffff).to_u64()]
+        if f.from == NONE || at < f.from.to_u64() || at - f.from.to_u64() + len > f.len.to_u64() { return std.bytes.Bytes.new() }
+        let a = f.at.to_u64() + at - f.from.to_u64()
+        return bytes_of(sh.c.text.view_of()[a..a + len])
+    }
+    if sh.cmd_unit.to_u64() >= sh.texts.len() || at + len > sh.texts[sh.cmd_unit.to_u64()].len() { return std.bytes.Bytes.new() }
+    bytes_of(sh.texts[sh.cmd_unit.to_u64()].view_of()[at..at + len])
+}
+
+pub fn command_shown(mut sh: Sh) -> std.bytes.Bytes {
+    let s = command_source(mut sh)
+    layout(mut sh, s, false)
 }
 
 // Attributes and `declare -p`
@@ -217,7 +244,7 @@ pub fn declare_text(mut sh: Sh, id: u32) needs { Sys } {
     sh.tmp.push_bytes(sh.c.name(id))
     let v = sh.vars[id.to_u64()]
     if v.arr != NONE || ((f & F_DYN) != 0 && is_dyn_array(id)) {
-        if v.arr != NONE && sh.arrs[v.arr.to_u64()].count == 0 && (f & F_DECL) == 0 { return }
+        if v.arr != NONE && sh.arrs[v.arr.to_u64()].count == 0 && (sh.vars[id.to_u64()].flags & F_FILLED) == 0 { return }
         sh.tmp.push_byte('=')
         push_elements(mut sh, id)
         return
@@ -369,7 +396,7 @@ pub fn trace_words(mut sh: Sh, am: u64) needs { Sys } {
             o.push_bytes(sh.c.name(sh.c.at(node + 1)))
             continue
         }
-        quote_if(mut o, arg(sh, i))
+        quote_trace(mut o, arg(sh, i))
     }
     o.push_byte('\n')
     err_text(mut sh, o)
@@ -387,7 +414,7 @@ pub fn trace_assign(mut sh: Sh, a: u32, at: u64) needs { Sys } {
     }
     if (sh.c.at(a) & AF_ADD) != 0 { o.push_byte('+') }
     o.push_byte('=')
-    if sh.tmp.len() > at { quote_if(mut o, sh.tmp.view_of()[at..]) }
+    if sh.tmp.len() > at { quote_trace(mut o, sh.tmp.view_of()[at..]) }
     o.push_byte('\n')
     err_text(mut sh, o)
 }
@@ -399,7 +426,7 @@ pub fn trace_list(mut sh: Sh, id: u32, am: u64, add: bool) needs { Sys } {
     o.push_str("=(")
     for i in am..sh.args.len() {
         if i > am { o.push_byte(' ') }
-        quote_if(mut o, arg(sh, i))
+        quote_trace(mut o, arg(sh, i))
     }
     o.push_str(")\n")
     err_text(mut sh, o)
@@ -423,16 +450,17 @@ pub fn trace_for(mut sh: Sh, n: u32, am: u64, end: u64) needs { Sys } {
     o.push_str(" in")
     for i in am..end {
         o.push_byte(' ')
-        quote_if(mut o, arg(sh, i))
+        quote_trace(mut o, arg(sh, i))
     }
     o.push_byte('\n')
     err_text(mut sh, o)
 }
 
-pub fn trace_case(mut sh: Sh, at: u64) needs { Sys } {
+pub fn trace_case(mut sh: Sh, n: u32, at: u64) needs { Sys } {
     let o = trace_start(mut sh)
+    let _ = at
     o.push_str("case ")
-    quote_if(mut o, sh.tmp.view_of()[at..])
+    o.push_bytes(sh.c.lit(sh.c.at(n + 4), sh.c.at(n + 5)))
     o.push_str(" in\n")
     err_text(mut sh, o)
 }
@@ -443,9 +471,9 @@ pub fn trace_cond(mut sh: Sh, op: [u8], a: [u8], b: [u8], one: bool) needs { Sys
     if one {
         o.push_bytes(op)
         o.push_byte(' ')
-        quote_if(mut o, a)
+        quote_trace(mut o, a)
     } else {
-        quote_if(mut o, a)
+        quote_trace(mut o, a)
         o.push_byte(' ')
         o.push_bytes(op)
         o.push_byte(' ')
@@ -528,7 +556,8 @@ pub fn say_killed(mut sh: Sh, pid: i64, raw: i32) needs { Sys } {
     m.push_str(s)
     for _ in s.len()..(if s.len() < 24 { 24 } else { s.len() }) { m.push_byte(' ') }
     if (raw & 0x80) != 0 { m.push_str("(core dumped) ") }
-    m.push_bytes(sh.killed)
+    let c = command_shown(mut sh)
+    m.push_bytes(c)
     complain(mut sh, m)
 }
 

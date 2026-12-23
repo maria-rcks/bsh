@@ -13,7 +13,7 @@ priv fn new_shell() -> Sh {
         ofd: 1, obase: 0, efd: 2, ifd: 0, lazy: LAZY_ASK, waited: 0, moved: [], rfd: -1, rbuf: b.clone(), rpos: 0, rkind: 0, zero: b.clone(), pos_at: 0, pos_n: 0, pos_own: true, pos: [], status: 0, line: 0, jump: 0, jn: 0, loops: 0, quiet: 0, depth: 0, sourced: 0
         virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], in_trap: false, err_trap: false
         paths: [], hits: [], aliases: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: 0, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
-        away_cwd: b.clone(), pin: -1, pout: -1, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, in_let: false, under: b.clone()
+        away_cwd: b.clone(), pin: -1, pout: -1, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, under: b.clone()
     }
 }
 
@@ -45,8 +45,25 @@ priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
         _ => {
             if p.err == PE_FOR { m.push_str("syntax error: arithmetic expression required\n") } else {
                 m.push_str("syntax error ")
-                if p.err == PE_COND { m.push_str("in conditional expression: unexpected token `") } else { m.push_str("near unexpected token `") }
-                token_text(mut m, p, s)
+                if p.err == PE_COND {
+                    let t = std.bytes.Bytes.new()
+                    token_text(mut t, p, s)
+                    let first = m.clone()
+                    first.truncate(first.len() - 13)
+                    if p.cwhy == 1 || p.cwhy == 3 {
+                        first.push_str(if p.cwhy == 1 { "unexpected token `" } else { "unexpected argument `" })
+                        first.push_bytes(t)
+                        first.push_str(if p.cwhy == 1 { "' in conditional command\n" } else { "' to conditional unary operator\n" })
+                    } else if p.cwhy == 2 { first.push_str("conditional binary operator expected\n") } else if p.cwhy == 4 { first.push_str("syntax error in conditional expression\n") } else { first.clear() }
+                    first.push_bytes(m)
+                    m = move first
+                    m.push_str("near `")
+                    // Of an operator only its first character is named.
+                    m.push_bytes(t.view_of()[0..(if p.tok == K_WORD || p.tok == K_REDIR { t.len() } else { 1u64 })])
+                } else {
+                    m.push_str("near unexpected token `")
+                    token_text(mut m, p, s)
+                }
                 m.push_str("'\n")
             }
             m.push_bytes(head)
@@ -76,12 +93,16 @@ priv fn token_text(mut m: std.bytes.Bytes, p: Parse, s: [u8]) {
 pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs { Sys } {
     let kept = sh.keep_code
     sh.keep_code = false
+    let unit = sh.unit
+    sh.texts.push(text.clone())
+    sh.unit = (sh.texts.len() - 1).to_u32()
     let any = false
     let b = text.clone()
     let p = Parse.new(0, b.len(), line)
     p.last = true
     let top = what.len() == 0 && sh.source == 0 && sh.how != 's'
     let taken: Vec<(u32, u64, u64)> = [] // aliases that were put in, and where
+    let ends: Vec<u64> = []
     while sh.jump == 0 {
         let ops = sh.c.ops.len()
         let lits = sh.c.text.len()
@@ -95,9 +116,9 @@ pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs {
         grow_vars(mut sh)
         if p.err == PE_ALIAS {
             // Put the alias's text where its name stood and read the line again.
-            let id = p.word
-            let a = p.from
-            let e = p.pos
+            let id = p.alias
+            let a = p.afrom
+            let e = p.ato
             let inside = false
             for t in taken { if t.0 == id && a >= t.1 && a < t.2 { inside = true } }
             sh.c.ops.truncate(ops)
@@ -123,8 +144,16 @@ pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs {
                     if taken[k].2 > a { taken[k] = (taken[k].0, taken[k].1, taken[k].2 + v.len() - (e - a)) }
                 }
                 taken.push((id, a, a + v.len()))
+                let blank = v.len() > 0 && is_blank(v.byte(v.len() - 1))
                 b = move c
+                let moved: Vec<u64> = []
+                for x in ends { moved.push(if x > a { x + v.len() - (e - a) } else { x }) }
+                if blank { moved.push(a + v.len()) }
+                ends = move moved
+                let own = sh.texts.len() - 1
+                sh.texts[own] = b.clone()
                 p = fresh_parse(from, b.len(), at_line)
+                p.ends = ends.clone()
                 continue
             }
         }
@@ -144,6 +173,15 @@ pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs {
                 run(mut sh, n, true)
             } else { run(mut sh, n, false) }
         }
+        if sh.jump == J_LINE && sh.o.errexit {
+            sh.jump = J_EXIT
+            break
+        }
+        if sh.jump == J_LINE && !top {
+            // An error that ends the line ends all of eval's or a sourced file's text, but nothing outside it.
+            sh.jump = 0
+            break
+        }
         if sh.jump == J_LINE && top {
             // The rest of a -c text counts as the same line only up to its newline.
             sh.jump = 0
@@ -160,6 +198,8 @@ pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs {
         if sh.o.onecmd { break }
     }
     sh.keep_code = kept || any
+    sh.texts.truncate(sh.texts.len() - 1)
+    sh.unit = unit
 }
 
 priv fn only_blank(s: [u8], from: u64) -> bool {
@@ -222,6 +262,9 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
             }
             used = p.pos
             line = p.line
+            sh.texts.clear()
+            sh.texts.push(b.clone())
+            sh.unit = 0
             break
         }
         if n == NONE { return }
@@ -289,7 +332,7 @@ priv fn put_int(mut sh: Sh, id: u32, v: i64, flags: u32) {
 }
 
 priv fn prepare(mut sh: Sh) needs { Sys } {
-    for id in [V_RANDOM, V_SRANDOM, V_SECONDS, V_LINENO, V_BASHPID, V_EPOCHSECONDS, V_EPOCHREALTIME, V_BASH_SUBSHELL, V_PIPESTATUS, V_FUNCNAME, V_BASH_SOURCE, V_BASH_LINENO, V_GROUPS, V_DIRSTACK, V_ARGV0, V_SHELLOPTS, V_BASHOPTS, V_UNDER] { sh.vars[id.to_u64()].flags = F_DYN }
+    for id in [V_RANDOM, V_SRANDOM, V_SECONDS, V_LINENO, V_BASHPID, V_EPOCHSECONDS, V_EPOCHREALTIME, V_BASH_SUBSHELL, V_PIPESTATUS, V_FUNCNAME, V_BASH_SOURCE, V_BASH_LINENO, V_GROUPS, V_DIRSTACK, V_ARGV0, V_SHELLOPTS, V_BASHOPTS, V_UNDER, V_COMMAND] { sh.vars[id.to_u64()].flags = F_DYN }
     for id in [V_IFS, V_PATH, V_LANG, V_LC_ALL, V_LC_CTYPE, V_OPTIND, V_POSIXLY] { sh.vars[id.to_u64()].flags = F_HOOK }
     sh.vars[V_RANDOM.to_u64()].flags |= F_HOOK | F_INT
     sh.vars[V_SECONDS.to_u64()].flags |= F_HOOK | F_INT

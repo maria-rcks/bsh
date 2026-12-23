@@ -45,15 +45,18 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return 2
     }
     if print || i >= end {
-        for k in 0..sh.traps.len() {
-            if sh.traps[k] == NONE { continue }
+        let old = sh.traps.len() == 0 && sh.shown.len() > 0
+        let n = if old { sh.shown.len() } else { sh.traps.len() }
+        for k in 0..n {
+            let t = if old { sh.shown[k] } else { sh.traps[k] }
+            if t == NONE { continue }
             if i < end {
                 let wanted = false
                 for j in i..end { if signal_number(arg(sh, j)) is .Some(n) { if n == k { wanted = true } } }
                 if !wanted { continue }
             }
             sh.out.push_str("trap -- ")
-            quote_single(mut sh.out, sh.trap_text[sh.traps[k].to_u64()])
+            quote_single(mut sh.out, sh.trap_text[t.to_u64()])
             sh.out.push_byte(' ')
             sh.out.push_str(trap_name(k))
             sh.out.push_byte('\n')
@@ -74,6 +77,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     let st: i32 = 0
     if sh.traps.len() == 0 { sh.traps = Vec.filled(68, NONE) }
+    sh.shown.clear()
     while i < end {
         let t = bytes_of(arg(sh, i))
         i += 1
@@ -87,6 +91,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.traps[n] = (sh.trap_text.len() - 1).to_u32()
         }
         if n == TR_ERR { sh.err_trap = !reset && text.len() > 0 }
+        if n == TR_DEBUG { sh.debug = !reset && text.len() > 0 }
         if n > 0 && n < 65 && n != 9 && n != 19 { let _ = Sys.g_signal(n.to_i32(), if reset { 0 } else if text.len() == 0 { 1 } else { 2 }) }
     }
     let any = false
@@ -115,9 +120,12 @@ priv fn list_signals(mut sh: Sh) {
 /// A new subshell keeps only the signals that are ignored.
 pub fn reset_traps(mut sh: Sh) needs { Sys } {
     if sh.traps.len() == 0 { return }
+    sh.shown = sh.traps.clone()
+    let any = false
     for i in 0..sh.traps.len() {
         let t = sh.traps[i]
         if t == NONE { continue }
+        any = true
         if i > 0 && i < 65 {
             if sh.trap_text[t.to_u64()].len() == 0 { continue }
             let _ = Sys.g_signal(i.to_i32(), 0)
@@ -125,7 +133,12 @@ pub fn reset_traps(mut sh: Sh) needs { Sys } {
         if (i == TR_ERR && sh.o.errtrace) || ((i == TR_DEBUG || i == TR_RETURN) && sh.o.functrace) { continue }
         sh.traps[i] = NONE
     }
+    let _ = any
     if !sh.o.errtrace { sh.err_trap = false }
+    if !sh.o.functrace { sh.debug = false }
+    let left = false
+    for t in sh.traps { if t != NONE { left = true } }
+    if !left { sh.traps.clear() }
 }
 
 /// Runs the command of a trap. `$?` is afterwards what it was before.
@@ -138,9 +151,18 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     let line = sh.line
     let inside = sh.in_trap
     let ps = sh.pipestatus.clone()
-    if i >= 65 { sh.in_trap = true }
+    let hold = sh.hold
+    let debug = sh.debug
+    let quiet = sh.quiet
+    if i == TR_ERR { sh.in_trap = true }
+    if i == TR_DEBUG { sh.debug = false }
+    sh.hold = true
+    sh.quiet = 0
     run_text(mut sh, text, if i >= 65 { line } else { 1 }, "trap")
     sh.in_trap = inside
+    sh.hold = hold
+    sh.quiet = quiet
+    if i == TR_DEBUG && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE { sh.debug = debug }
     if sh.jump == 0 {
         sh.status = status
         sh.line = line
@@ -150,7 +172,7 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
 
 @inline
 pub fn debug_trap(mut sh: Sh) needs { Sys } {
-    if sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE && !sh.in_trap && (sh.depth == 0 || sh.o.functrace) { special_trap(mut sh, TR_DEBUG) }
+    if sh.debug && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE && (sh.depth == 0 || sh.o.functrace) { special_trap(mut sh, TR_DEBUG) }
 }
 
 pub fn run_traps(mut sh: Sh) needs { Sys } {
@@ -173,6 +195,9 @@ pub fn leave_shell(mut sh: Sh, code: i32) needs { Sys } {
             let text = sh.trap_text[t.to_u64()].clone()
             sh.traps[0] = NONE
             sh.quiet = 0
+            sh.exit_code = code
+            sh.in_exit = true
+            sh.hold = true
             run_text(mut sh, text, 1, "exit trap")
             if sh.jump != J_EXIT { sh.status = code }
         }
@@ -200,6 +225,11 @@ priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
         if sh.jobs[i].pid == r {
             sh.jobs[i].done = true
             sh.jobs[i].status = status_of(st[0])
+            let sig = st[0] & 0x7f
+            if sig != 0 && sig != 2 && sig != 13 && pid != -1 {
+                let j = sh.jobs[i]
+                say_job_killed(mut sh, r, st[0], j)
+            }
         }
     }
     r
@@ -211,6 +241,12 @@ priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
         let last: Option<u64> = .None
         for i in 0..sh.jobs.len() { if !sh.jobs[i].told { last = .Some(i) } }
         if w.len() == 0 || std.bytes.eq(w, b"%") || std.bytes.eq(w, b"+") { return last }
+        if std.bytes.eq(w, b"-") {
+            let before: Option<u64> = last
+            for i in 0..sh.jobs.len() { if !sh.jobs[i].told && last is .Some(l) { if i != l { before = .Some(i) } } }
+            return before
+        }
+        for i in 0..sh.jobs.len() { if !sh.jobs[i].told && !is_number(w) && sh.c.lit(sh.jobs[i].text, sh.jobs[i].len).starts_with(w) { return .Some(i) } }
         if is_number(w) { for i in 0..sh.jobs.len() { if !sh.jobs[i].told && sh.jobs[i].num.to_i64() == number_of(w) { return .Some(i) } } }
         return .None
     }
@@ -220,6 +256,18 @@ priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
         if sh.jobs[i].pid == number_of(t) { return .Some(i) }
     }
     .None
+}
+
+priv fn say_job_killed(mut sh: Sh, pid: i64, raw: i32, j: Job) needs { Sys } {
+    let m = std.bytes.Bytes.new()
+    m.push_i64(pid)
+    m.push_byte(' ')
+    let s = signal_text(raw & 0x7f)
+    m.push_str(s)
+    for _ in s.len()..(if s.len() < 24 { 24 } else { s.len() }) { m.push_byte(' ') }
+    let shown = layout(mut sh, bytes_of(sh.c.lit(j.text, j.len)), false)
+    m.push_bytes(shown)
+    complain(mut sh, m)
 }
 
 pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -316,6 +364,10 @@ priv fn trapped(mut sh: Sh) -> i32 needs { Sys } {
 pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let pids = sh.args.len() > am + 1 && std.bytes.eq(arg(sh, am + 1), b"-p")
     if sh.args.len() > am + 1 && !pids { return refuse(mut sh, "jobs with options other than -p") }
+    if sh.jobs.len() == 0 && sh.old_jobs.len() > 0 {
+        // A subshell still lists the jobs of its parent.
+        sh.jobs = std.mem.replace(mut sh.old_jobs, [])
+    }
     let last: u64 = 0
     let before: u64 = 0
     for k in 0..sh.jobs.len() {
@@ -348,7 +400,8 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         for _ in state.len()..24 { state.push_byte(' ') }
         sh.out.push_bytes(state)
-        sh.out.push_bytes(sh.c.lit(j.text, j.len))
+        let shown = layout(mut sh, bytes_of(sh.c.lit(j.text, j.len)), false)
+        sh.out.push_bytes(shown)
         if !j.done { sh.out.push_str(" &") }
         sh.out.push_byte('\n')
         if j.done { sh.jobs[k].told = true }
@@ -379,6 +432,11 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 if is_number(t) {
                     let n = number_of(t)
                     if n > 128 { n -= 128 }
+                    if n > 64 {
+                        complain_at(mut sh, "kill", t, ": invalid signal specification")
+                        st = 1
+                        continue
+                    }
                     if n < 32 { sh.out.push_str(SIGNALS[n.to_u64()].clone()) } else { sh.out.push_i64(n) }
                     sh.out.push_byte('\n')
                 } else if signal_number(t) is .Some(n) {
@@ -532,8 +590,14 @@ pub fn umask(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return 0
     }
     let t = bytes_of(arg(sh, i))
+    if t.len() > 1 && t.byte(0) == '-' {
+        let b = bytes_of(t.view_of()[0..2])
+        complain_at(mut sh, "umask", b, ": invalid option")
+        err_text(mut sh, b"umask: usage: umask [-p] [-S] [mode]\n")
+        return 2
+    }
     let v: i64 = 0
-    if is_digit(t.byte(0)) {
+    if t.len() > 0 && is_digit(t.byte(0)) {
         for ch in t.view_of() {
             if ch < '0' || ch > '7' {
                 complain_at(mut sh, "umask", t, ": octal number out of range")
@@ -550,7 +614,7 @@ pub fn umask(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let allow = ~now & 0x1ff
         let k: u64 = 0
         let b = t.view_of()
-        while k < b.len() {
+        while k < b.len() || (k == 0 && b.len() == 0) {
             let who: i64 = 0
             while k < b.len() && (b[k] == 'u' || b[k] == 'g' || b[k] == 'o' || b[k] == 'a') {
                 who |= if b[k] == 'u' { 0x1c0 } else if b[k] == 'g' { 0x38 } else if b[k] == 'o' { 7 } else { 0x1ff }
@@ -617,6 +681,10 @@ pub fn ulimit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     while i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
         let a = bytes_of(arg(sh, i))
+        if std.bytes.eq(a, b"--") {
+            i += 1
+            break
+        }
         for k in 1..a.len() {
             let ch = a.byte(k)
             if ch == 'H' { hard = true } else if ch == 'S' { soft = true } else if ch == 'a' { all = true } else if limit_of(ch).0 >= 0 || ch == 'p' { what = ch } else {
@@ -651,7 +719,12 @@ pub fn ulimit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             complain_at(mut sh, "ulimit", t, ": invalid number")
             return 1
         }
-        v = number_of(t) * unit
+        v = number_of(t)
+        if v > std.i64.MAX / unit {
+            complain_at(mut sh, "ulimit", t, ": limit out of range")
+            return 1
+        }
+        v = v * unit
     }
     let r = Sys.g_limit(n, if hard && !soft { 1 } else if soft && !hard { 2 } else { 3 }, v, 1)
     if r < 0 {
@@ -677,7 +750,7 @@ priv fn show_limit(mut sh: Sh, ch: u8, hard: bool) needs { Sys } {
 
 pub fn alias(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
-    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"-p") { i += 1 }
+    if i < sh.args.len() && (std.bytes.eq(arg(sh, i), b"-p") || std.bytes.eq(arg(sh, i), b"--")) { i += 1 }
     let st: i32 = 0
     if i >= sh.args.len() {
         let ids: Vec<u32> = []
@@ -714,8 +787,13 @@ priv fn show_alias(mut sh: Sh, id: u32) {
 }
 pub fn unalias(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let st: i32 = 0
+    if sh.args.len() == am + 1 {
+        err_text(mut sh, b"unalias: usage: unalias [-a] name [name ...]\n")
+        return 2
+    }
     for i in am + 1..sh.args.len() {
         let t = bytes_of(arg(sh, i))
+        if i == am + 1 && std.bytes.eq(t, b"--") { continue }
         if std.bytes.eq(t, b"-a") {
             for k in 0..sh.c.names.len() { sh.c.names[k].alias = NONE }
             return 0

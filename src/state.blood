@@ -154,6 +154,7 @@ pub const F_DYN: u32 = 512 // worked out when read
 pub const F_HOOK: u32 = 1024 // setting it changes the shell
 pub const F_DECL: u32 = 2048 // declared, perhaps without a value
 pub const F_LOCAL: u32 = 4096
+pub const F_FILLED: u32 = 8192 // an array that was given elements, perhaps none
 pub const F_SLOW: u32 = 0x6fe // anything that a plain assignment must look at
 
 @derive(Copy)
@@ -167,6 +168,7 @@ pub struct Save { kind: u32, id: u32, var: Var }
 pub const SV_LOCAL: u32 = 1
 pub const SV_VIRT: u32 = 2
 pub const SV_FUNC: u32 = 3
+pub const SV_TEMP: u32 = 4 // a variable before a command
 
 /// A piece of `Sh.tmp`, one argument of a command.
 @derive(Copy)
@@ -178,7 +180,7 @@ pub const ASSIGN_LEN: u64 = 0xffff_ffff_ffff_ffff // the argument is the assignm
 pub struct Frame { func: u32, line: u32, source: u32 }
 
 @derive(Copy)
-pub struct Func { node: u32, at: u32, len: u32, line: u32, source: u32, flags: u32 }
+pub struct Func { from: u32, node: u32, at: u32, len: u32, line: u32, source: u32, flags: u32 }
 
 /// The open script or string.
 pub struct Input { buf: std.bytes.Bytes, p: Parse, fd: i64, ended: bool, bytewise: bool, start: u64 }
@@ -324,7 +326,21 @@ pub struct Sh {
     peek_r: i64
     peek_w: i64
     read_err: i64
-    in_let: bool
+    unit: u32 // the text that the running commands come from: a place in `texts`, or a function
+    texts: Vec<std.bytes.Bytes>
+    cmd: std.bytes.Bytes
+    cmd_unit: u32
+    cmd_at: u32
+    cmd_len: u32
+    hold: bool // a trap runs: $BASH_COMMAND stays what it was
+    where: u32 // the builtin that messages about arithmetic name
+    shown: Vec<u32> // the traps of the parent, which a subshell still lists
+    shown_text: Vec<std.bytes.Bytes>
+    old_jobs: Vec<Job>
+    debug: bool
+    exit_code: i32
+    in_exit: bool
+    skipdots: bool
     under: std.bytes.Bytes
     fork_ok: bool
 }

@@ -1121,7 +1121,7 @@ priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys }
         p.push_byte(ch)
     }
     if !has_glob(p, sh.o.extglob) { return false }
-    let g = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, star: sh.o.globstar }
+    let g = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob || sh.vars[V_GLOBIGNORE.to_u64()].val.tag >= TAG_BIG, all: !sh.skipdots && sh.vars[V_GLOBIGNORE.to_u64()].val.tag < TAG_BIG, star: sh.o.globstar }
     glob(mut g, p)
     let hide = sh.vars[V_GLOBIGNORE.to_u64()].val
     if hide.tag >= TAG_BIG {

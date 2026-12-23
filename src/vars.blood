@@ -118,16 +118,17 @@ pub fn drop_var(mut sh: Sh, v: Var) {
     if v.arr != NONE { arr_free(mut sh, v.arr) }
 }
 
-/// Ends the variables that lived for one function or command. What a subshell has put aside stays aside.
-pub fn end_locals(mut sh: Sh, mark: u64) {
-    if sh.virt == 0 {
+/// Ends the variables that lived for one function, or with `temp` for one command. Everything else that was put aside
+/// since stays aside.
+pub fn end_locals(mut sh: Sh, mark: u64, temp: bool) {
+    if sh.virt == 0 && !temp {
         unwind(mut sh, mark)
         return
     }
     let keep: Vec<Save> = []
     while sh.saves.len() > mark {
         let n = sh.saves.len()
-        if sh.saves[n - 1].kind == SV_LOCAL { unwind(mut sh, n - 1) } else {
+        if sh.saves[n - 1].kind == SV_TEMP || (sh.saves[n - 1].kind == SV_LOCAL && !temp) { unwind(mut sh, n - 1) } else {
             keep.push(sh.saves[n - 1])
             sh.saves.truncate(n - 1)
         }
@@ -339,18 +340,15 @@ pub fn unset_var(mut sh: Sh, id: u32) -> bool needs { Sys } {
     n.depth = now.depth
     n.flags = now.flags & (F_HOOK | F_LOCAL)
     // An unset local uncovers the variable of the caller, unless it belongs to the function that runs now.
-    if (now.flags & F_LOCAL) != 0 && now.depth != sh.depth && now.depth != 0 {
+    if (now.flags & F_LOCAL) != 0 && (now.depth != sh.depth || (now.flags & F_DECL) == 0) {
         let i = sh.saves.len()
         while i > 0 {
             i -= 1
-            if sh.saves[i].kind == SV_LOCAL && sh.saves[i].id == id {
+            if (sh.saves[i].kind == SV_LOCAL || sh.saves[i].kind == SV_TEMP) && sh.saves[i].id == id {
                 n = sh.saves[i].var
-                sh.saves[i].var = NO_VAR
-                sh.saves[i].kind = SV_LOCAL
-                n.mark = now.mark
-                // From now on both places hold the same variable; the saved one must not own it twice.
-                sh.saves[i].var.flags = n.flags
+                // From now on both places hold the same variable, each its own copy.
                 sh.saves[i].var.val = sh.heap.dup(n.val)
+                n.mark = now.mark
                 if n.arr != NONE { sh.saves[i].var.arr = arr_clone(mut sh, n.arr) }
                 break
             }
@@ -452,6 +450,8 @@ pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
         }
         V_LINENO => sh.tmp.push_u64(sh.line.to_u64())
         V_BASHPID => {
+            // Only a real process has a number of its own.
+            if sh.virt != 0 && !go_real(mut sh) { return true }
             let v = Sys.sc0(SYS_GETPID)
             sh.tmp.push_i64(v)
         }
@@ -490,6 +490,10 @@ pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
         }
         V_DIRSTACK => sh.tmp.push_bytes(sh.cwd)
         V_UNDER => sh.tmp.push_bytes(sh.under)
+        V_COMMAND => {
+            let b = command_shown(mut sh)
+            sh.tmp.push_bytes(b)
+        }
         _ => return false
     }
     true

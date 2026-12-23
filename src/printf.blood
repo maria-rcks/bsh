@@ -85,7 +85,7 @@ priv fn next_text(sh: Sh, mut p: Printer) -> std.bytes.Bytes {
 }
 
 @overflow(wrap)
-priv fn next_number(mut sh: Sh, mut p: Printer) -> i64 needs { Sys } {
+priv fn next_number(mut sh: Sh, mut p: Printer, signed: bool) -> i64 needs { Sys } {
     if p.next >= p.end { return 0 }
     if plain_int(arg(sh, p.next)) is .Some(v) {
         p.next += 1
@@ -93,6 +93,7 @@ priv fn next_number(mut sh: Sh, mut p: Printer) -> i64 needs { Sys } {
     }
     let t = next_text(sh, mut p)
     let b = t.view_of()
+    if b.len() == 0 { return 0 }
     if b.len() > 0 && (b[0] == '\'' || b[0] == '"') {
         if b.len() == 1 { return 0 }
         let n = char_len(b, 1, sh.utf8)
@@ -128,8 +129,12 @@ priv fn next_number(mut sh: Sh, mut p: Printer) -> i64 needs { Sys } {
     }
     if over || (v > 0x7fff_ffff_ffff_ffff && minus && v != 0x8000_0000_0000_0000) {
         complain_at(mut sh, "printf", b, ": Numerical result out of range")
-        v = if minus { 0x8000_0000_0000_0000 } else { std.u64.MAX }
+        v = if minus { 0x8000_0000_0000_0000 } else if signed { 0x7fff_ffff_ffff_ffff } else { std.u64.MAX }
         return v.to_i64()
+    }
+    if signed && !minus && v > 0x7fff_ffff_ffff_ffff {
+        complain_at(mut sh, "printf", b, ": Numerical result out of range")
+        return std.i64.MAX
     }
     let r = v.to_i64()
     if minus { 0 - r } else { r }
@@ -246,7 +251,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                 i += 1
             }
             if i < b.len() && b[i] == '*' {
-                f.width = next_number(mut sh, mut p)
+                f.width = next_number(mut sh, mut p, true)
                 if f.width < 0 {
                     f.left = true
                     f.width = 0 - f.width
@@ -262,7 +267,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                 i += 1
                 f.prec = 0
                 if i < b.len() && b[i] == '*' {
-                    f.prec = next_number(mut sh, mut p)
+                    f.prec = next_number(mut sh, mut p, true)
                     if f.prec < 0 { f.prec = -1 }
                     i += 1
                 } else {
@@ -274,7 +279,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
             }
             while i < b.len() && (b[i] == 'l' || b[i] == 'h' || b[i] == 'j' || b[i] == 'z' || b[i] == 't' || b[i] == 'L') { i += 1 }
             if i >= b.len() {
-                complain_at(mut sh, "printf", b"`%", "': missing format character")
+                complain_at(mut sh, "printf", bytes_of(join_bytes(b"`%", b[from..])), "': missing format character")
                 return 1
             }
             let conv = b[i]
@@ -288,7 +293,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                     } else { put_text(mut o, f, b"") }
                 }
                 'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
-                    let v = next_number(mut sh, mut p)
+                    let v = next_number(mut sh, mut p, conv == 'd' || conv == 'i')
                     put_number(mut o, f, v, conv)
                 }
                 'c' => {
@@ -318,7 +323,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                     let tf = bytes_of(b[i + 1..e])
                     if tf.len() == 0 { tf.push_str("%X") }
                     let v: i64 = -1
-                    if p.next < p.end { v = next_number(mut sh, mut p) }
+                    if p.next < p.end { v = next_number(mut sh, mut p, true) }
                     if v == -1 { v = now_us() / 1000000 } else if v == -2 { v = sh.born }
                     tf.push_byte(0)
                     let x = std.bytes.Bytes.zeroed(1024)
@@ -413,7 +418,10 @@ pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         to = sh.c.intern(name.view_of()[0..open])
         grow_vars(mut sh)
-        if open < name.len() { key = sh.heap.make(name.view_of()[open + 1..name.len() - 1]) }
+        if open < name.len() {
+            let kt = subscript_text(mut sh, name.view_of()[open + 1..name.len() - 1])
+            key = sh.heap.make(kt)
+        }
     }
     if at < end && std.bytes.eq(arg(sh, at), b"--") { at += 1 } else if at < end && arg(sh, at).len() > 1 && arg(sh, at)[0] == '-' {
         let what = bytes_of(arg(sh, at)[0..2])
