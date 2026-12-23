@@ -302,6 +302,7 @@ pub struct Sh {
     traps: Vec<u32> // by signal: the text's place in `trap_text`, or NONE
     trap_text: Vec<std.bytes.Bytes>
     in_trap: bool
+    in_return: bool // the RETURN trap runs, and functions that it calls don't run it again
     err_trap: bool
     paths: Vec<std.bytes.Bytes> // where hashed programs are
     hits: Vec<u32>
@@ -369,6 +370,10 @@ pub struct Sh {
     debug: bool
     exit_code: i32
     in_exit: bool
+    felled: i32 // the signal that the shell ends by, once its EXIT trap has run
+    redirected: u32 // how many of the running functions have redirections of their own
+    flat: bool // this subshell is a $( ) or <( ), where `set -e` ends the functions before the EXIT trap runs
+    by_e: bool // `set -e` is what ends the shell
     skipdots: bool
     asked: bool
     hard: u64

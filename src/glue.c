@@ -37,6 +37,63 @@ static void on_signal(int s) {
   if (bsh_sys(SYS_getpid, 0, 0, 0, 0, 0, 0) != home) return; /* a vfork child shares this memory */
   got[s] = 1; any = 1;
 }
+/* Signals that end the shell. Nobody has a trap for them, but the EXIT trap still has to run (`guard`), and a Ctrl+C
+   while a program runs (`waiting`) is that program's: only if it dies of it does the shell end too. */
+static int guard, int_asked;
+static volatile sig_atomic_t doom, waiting, int_seen;
+struct ksig { void (*fn)(int); unsigned long flags; void (*restorer)(void); unsigned long mask; };
+static void plain_signal(int s, void (*fn)(int)) {
+  struct ksig a = {fn, 0, 0, 0};
+  bsh_sys(SYS_rt_sigaction, s, (long)&a, 0, 8, 0, 0);
+}
+static void on_fatal(int s) {
+  int me = bsh_sys(SYS_getpid, 0, 0, 0, 0, 0, 0);
+  if (me == home && s == SIGINT && waiting) { int_seen = 1; return; }
+  if (me == home && guard) { doom = s; any = 1; return; }
+  plain_signal(s, SIG_DFL); /* it comes again when this handler is left */
+  bsh_sys(SYS_kill, me, s, 0, 0, 0, 0);
+}
+static int is_fatal(int s) {
+  switch (s) {
+    case SIGHUP: case SIGINT: case SIGILL: case SIGTRAP: case SIGABRT: case SIGBUS: case SIGFPE: case SIGSEGV: case SIGSYS:
+    case SIGPIPE: case SIGALRM: case SIGTERM: case SIGXCPU: case SIGXFSZ: case SIGVTALRM: case SIGUSR1: case SIGUSR2: return 1;
+  }
+  return 0;
+}
+static void set_fatal(int s, int on) {
+  struct sigaction a;
+  if (sigaction(s, 0, &a) != 0 || a.sa_handler != (on ? SIG_DFL : on_fatal)) return;
+  memset(&a, 0, sizeof a); a.sa_handler = on ? on_fatal : SIG_DFL; home = getpid();
+  sigaction(s, &a, 0);
+}
+/* Whether there is an EXIT trap, which signals run too. */
+void bsh_guard(int on) {
+  if (guard == on) return;
+  guard = on;
+  for (int s = 1; s < 32; s++) if (is_fatal(s)) set_fatal(s, on);
+  if (!on) { int_asked = 0; doom = 0; }
+}
+int bsh_doomed(void) { return doom; }
+void bsh_die(int s) {
+  sigset_t one; sigemptyset(&one); sigaddset(&one, s);
+  signal(s, SIG_DFL); sigprocmask(SIG_UNBLOCK, &one, 0); kill(getpid(), s);
+}
+/* Waits for a program. how: 0 only that, 1 Ctrl+C is the program's, 2 the same, but the status of another one counts. */
+static void hold_int(int how) {
+  if (how && !int_asked) { int_asked = 1; set_fatal(SIGINT, 1); }
+  waiting = how;
+}
+long bsh_wait(long pid, int *st, int how) {
+  long r;
+  hold_int(how);
+  do r = bsh_sys(SYS_wait4, pid, (long)st, 0, 0, 0, 0); while (r == -EINTR && int_seen && !any);
+  waiting = 0;
+  if (r != -EINTR && how == 1 && int_seen) {
+    int_seen = 0;
+    if (r == pid && (*st & 0x7f) == SIGINT) kill(getpid(), SIGINT);
+  }
+  return r;
+}
 int bsh_pending(void) { return any; }
 int bsh_got(int s) { return got[s]; }
 int bsh_next_signal(void) {
@@ -49,32 +106,50 @@ int bsh_next_signal(void) {
   return 0;
 }
 /* As bash does, the shell itself ignores SIGQUIT, but neither its subshells nor its programs do. */
-static int quit_own;
-void bsh_own_quit(int on) {
-  struct sigaction a; memset(&a, 0, sizeof a);
-  if (on) { a.sa_handler = SIG_IGN; struct sigaction old; sigaction(SIGQUIT, &a, &old); quit_own = old.sa_handler != SIG_IGN; }
-  else if (quit_own) { quit_own = 0; sigaction(SIGQUIT, 0, &a); if (a.sa_handler == SIG_IGN) { a.sa_handler = SIG_DFL; sigaction(SIGQUIT, &a, 0); } }
+static int quit_own, int_own;
+static int ignore_own(int s) {
+  struct sigaction a, old; memset(&a, 0, sizeof a); a.sa_handler = SIG_IGN;
+  return sigaction(s, &a, &old) == 0 && old.sa_handler != SIG_IGN;
 }
+static void not_own(int s, int *own) {
+  struct sigaction a;
+  if (!*own) return;
+  *own = 0; sigaction(s, 0, &a);
+  if (a.sa_handler == SIG_IGN) signal(s, SIG_DFL);
+}
+void bsh_own_quit(int on) {
+  if (on) quit_own = ignore_own(SIGQUIT);
+  else { not_own(SIGQUIT, &quit_own); not_own(SIGINT, &int_own); }
+}
+/* A shell in the background ignores Ctrl+C the same way: its programs don't. */
+void bsh_background(void) { quit_own |= ignore_own(SIGQUIT); int_own |= ignore_own(SIGINT); }
 static void drop_seats(void);
-void bsh_forked(void) { drop_seats(); bsh_own_quit(0); home = getpid(); for (int i = 0; i < 65; i++) got[i] = 0; any = 0; }
+void bsh_forked(void) {
+  drop_seats(); bsh_own_quit(0); home = getpid();
+  for (int i = 0; i < 65; i++) got[i] = 0;
+  any = 0; doom = 0; int_seen = 0; waiting = 0; bsh_guard(0);
+}
 /* how: 0 default, 1 ignore, 2 count */
 int bsh_signal(int s, int how) {
   struct sigaction a; memset(&a, 0, sizeof a); home = getpid();
   if (s == SIGQUIT && quit_own) { if (how == 1) quit_own = 0; else if (how == 0) how = 1; }
-  a.sa_handler = how == 0 ? SIG_DFL : how == 1 ? SIG_IGN : on_signal;
+  if (s == SIGINT && int_own) { if (how == 1) int_own = 0; else if (how == 0) how = 1; }
+  if (s == SIGINT) int_asked = how != 0;
+  a.sa_handler = how == 0 ? (guard && is_fatal(s) ? on_fatal : SIG_DFL) : how == 1 ? SIG_IGN : on_signal;
   return sigaction(s, &a, 0);
 }
-int bsh_ignored(int s) { struct sigaction a; if (s == SIGQUIT && quit_own) return 0; return sigaction(s, 0, &a) == 0 && a.sa_handler == SIG_IGN; }
+int bsh_ignored(int s) { struct sigaction a; if ((s == SIGQUIT && quit_own) || (s == SIGINT && int_own)) return 0; return sigaction(s, 0, &a) == 0 && a.sa_handler == SIG_IGN; }
 
 /* Starts a program. ops are pairs (from, to): from >= 0 copies a descriptor, -1 closes `to`. flags: 1 the shell ignores
    SIGPIPE only for itself, 2 ignore SIGINT and SIGQUIT (a background command), 8 there are traps, 16 the shell is a
-   prompt and treats SIGINT, SIGQUIT and SIGTERM in its own way. The program joins the process group `group`
+   prompt and treats SIGINT, SIGQUIT and SIGTERM in its own way, 32 Ctrl+C is the program's until bsh_wait ends. The program joins the process group `group`
    (0 a new one, -1 none), which then gets the terminal `tty` unless that is -1. Answers the pid, or
    -errno when the program didn't start. */
 long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int *ops, unsigned long n, int flags, int group, int tty) {
   volatile int err = 0;
   sigset_t all, old;
   int traps = flags & 8;
+  if (flags & 32) hold_int(1);
   if (traps) { sigfillset(&all); sigprocmask(SIG_BLOCK, &all, &old); }
   pid_t p = vfork();
   if (p == 0) {
@@ -86,6 +161,7 @@ long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int
     if (flags & 1) signal(SIGPIPE, SIG_DFL);
     if (flags & 16) { signal(SIGINT, SIG_DFL); signal(SIGQUIT, SIG_DFL); signal(SIGTERM, SIG_DFL); }
     if (quit_own) signal(SIGQUIT, SIG_DFL);
+    if (int_own) signal(SIGINT, SIG_DFL);
     if (flags & 2) { signal(SIGINT, SIG_IGN); signal(SIGQUIT, SIG_IGN); }
     for (unsigned long i = 0; i < n; i += 2) {
       int from = ops[i], to = ops[i + 1];
@@ -104,6 +180,7 @@ long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int
   }
   int e = errno;
   if (traps) sigprocmask(SIG_SETMASK, &old, 0);
+  if (p < 0 || err) waiting = 0;
   if (p < 0) return -e;
   if (err) { int s; while (waitpid(p, &s, 0) < 0 && errno == EINTR) {} return -err; }
   return p;
@@ -128,11 +205,6 @@ static struct seat *seats[SEATS];
 /* A forked shell has a copy of the seats, which nobody frees. */
 static void drop_seats(void) { memset(seats, 0, sizeof seats); }
 
-struct ksig { void (*fn)(int); unsigned long flags; void (*restorer)(void); unsigned long mask; };
-static void plain_signal(int s, void (*fn)(int)) {
-  struct ksig a = {fn, 0, 0, 0};
-  bsh_sys(SYS_rt_sigaction, s, (long)&a, 0, 8, 0, 0);
-}
 static void tell(const char *t) { unsigned long n = 0; while (t[n]) n++; bsh_sys(SYS_write, 2, (long)t, n, 0, 0, 0); }
 static const char *why(long e) {
   switch (e) {
@@ -154,6 +226,7 @@ __attribute__((noreturn, used)) static void in_seat(struct seat *t) {
   if (t->flags & 1) plain_signal(SIGPIPE, SIG_DFL);
   if (t->flags & 16) { plain_signal(SIGINT, SIG_DFL); plain_signal(SIGQUIT, SIG_DFL); plain_signal(SIGTERM, SIG_DFL); }
   if (quit_own) plain_signal(SIGQUIT, SIG_DFL);
+  if (int_own) plain_signal(SIGINT, SIG_DFL);
   if (t->flags & 2) { plain_signal(SIGINT, SIG_IGN); plain_signal(SIGQUIT, SIG_IGN); }
   for (unsigned long i = 0; i < t->n; i += 2) {
     int from = t->ops[i], to = t->ops[i + 1];

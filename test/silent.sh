@@ -632,3 +632,34 @@ printf 'echo a \\' >s; /proc/$$/exe s; printf 'echo b\\\\' >s; /proc/$$/exe s; /
 
 ### a brace that is missing stops the script before that line
 t() { printf 'a=(1 2)\n%s\necho on\n' "$1" >s; /proc/$$/exe s 2>/dev/null; echo "$?"; }; t 'echo "${#a[@] ${a[1]}"'; t 'echo ${#a[@] ${a[1]}'; t 'echo "${${#a[@]} ${a[1]}"'; t 'echo "}${m${a b]}"'; t 'echo "${`a[@]}"'; t 'echo "${#a[@"} ${a[1]}"'; t 'echo "${f g { a; } b"'; t 'echo "${a b $(echo }) }"'; t 'echo ${a '"'}'"' b}'; t 'echo "${a[@] b}"'; t 'echo ${a b'
+
+### the EXIT trap sees the function that exits
+cat >s <<'X'
+f() { local tmp=made; trap 'echo "rm $tmp $# ${FUNCNAME[*]}"' EXIT; "$@"; echo no; }
+tmp=out; f $1 $2
+X
+/proc/$$/exe s exit 3; echo $?; /proc/$$/exe s eval 'exit 4'; echo $?; /proc/$$/exe s kill -TERM; /proc/$$/exe s nosuch 2>/dev/null; echo $?; (f() { local v=in; exit 2; }; v=out; trap 'echo $v' EXIT; f); x=$(f() { local v=in; exit 2; }; v=out; trap 'echo $v' EXIT; f); echo "$x"
+/proc/$$/exe -c 'f() { local v=in; false; }; v=out; trap "echo \$v \$#" EXIT; set -e; f a b' ; echo $?; (f() { local v=in; false; }; v=out; trap 'echo $v $#' EXIT; set -e; f a b); echo $?; x=$(f() { local v=in; false; }; v=out; w=1; trap 'echo $v $w $#' EXIT; set -e; w=2; f a b); echo "$x"
+/proc/$$/exe -c 'f() { local v=in; exit; }; v=out; trap "echo \$v" EXIT; f > s2; echo no'; cat s2
+
+### the EXIT trap runs before a signal ends the shell
+exec 2>/dev/null
+for s in HUP INT TERM PIPE USR1 ALRM ABRT SEGV KILL PROF; do /proc/$$/exe -c "trap 'echo end \$?' EXIT; (exit 3); kill -$s \$\$; echo no"; echo "$s $?"; done
+/proc/$$/exe -c 'trap "echo e; exit 9" EXIT; kill -TERM $$'; echo $?; /proc/$$/exe -c 'trap "echo e; kill -HUP \$\$; echo no" EXIT; kill -TERM $$'; echo $?; /proc/$$/exe -c 'trap "echo t; kill -HUP \$\$; echo no" TERM; trap "echo e" EXIT; kill -TERM $$'; echo $?
+/proc/$$/exe -c 'trap "echo e" EXIT; trap "echo t" TERM; trap - TERM; kill -TERM $$'; echo $?; /proc/$$/exe -c 'trap "echo e" EXIT; trap - EXIT; kill -TERM $$'; echo $?; /proc/$$/exe -c 'trap "" TERM; trap "echo e" EXIT; kill -TERM $$; echo on'; echo $?
+/proc/$$/exe -c '(sleep 0.1; kill -TERM $$) & trap "echo e" EXIT; sleep 5'; echo $?; /proc/$$/exe -c '(sleep 0.1; kill -TERM $$) & trap "echo e" EXIT; x=$(sleep 5; echo no); echo no'; echo $?; /proc/$$/exe -c '(sleep 0.1; kill -TERM $$) & trap "echo e" EXIT; sleep 5 | cat; echo no'; echo $?; /proc/$$/exe -c '(sleep 0.1; kill -TERM $$) & trap "echo e" EXIT; sleep 5 & wait; echo no'; echo $?; mkfifo ff; /proc/$$/exe -c '(sleep 0.1; kill -TERM $$) & trap "echo e" EXIT; echo x >ff; echo no'; echo $?; /proc/$$/exe -c '(sleep 0.1; kill -TERM $$) & trap "echo e" EXIT; read x < <(sleep 5); echo no'; echo $?; /proc/$$/exe -c '(sleep 0.1; kill -TERM $$) & trap "echo e" EXIT; while ((1)); do ((n++)); done; echo no'; echo $?
+
+### Ctrl+C belongs to the program that runs
+exec 2>/dev/null
+printf 'kill -INT $PPID; sleep 0.1; exit $1\n' >takes; printf 'kill -INT $PPID; sleep 0.1; kill -INT $$\n' >dies
+/proc/$$/exe -c 'sh takes 0; echo "on $?"; sh takes 130; echo "on $?"; sh dies; echo no'; echo $?; /proc/$$/exe -c 'trap "echo e \$?" EXIT; sh dies; echo no'; echo $?; /proc/$$/exe -c 'trap "echo i" INT; sh dies; echo "on $?"'; echo $?; /proc/$$/exe -c 'for i in 1 2; do sh dies || echo no; done; echo no'; echo $?; /proc/$$/exe -c 'sh -c "kill -INT \$\$"; echo "on $?"'; echo $?; /proc/$$/exe -c 'kill -INT $$; echo no'; echo $?
+/proc/$$/exe -c '(sh -c "kill -INT \$\$; echo no"; echo "in $?"; kill -INT $BASHPID; echo on) & wait $!; echo $?'; /proc/$$/exe -c 'sh -c "kill -INT \$\$; echo on" | cat & wait $!; echo $?'
+
+### exec that fails, and its options
+exec 2>/dev/null
+/proc/$$/exe -c 'trap "echo e" EXIT; exec nosuch; echo no'; echo $?; /proc/$$/exe -c 'trap "echo e" EXIT; exec /nope/x; echo no'; echo $?; /proc/$$/exe -c 'trap "echo e" EXIT; exec /tmp; echo no'; echo $?; /proc/$$/exe -c 'shopt -s execfail; trap "echo e" EXIT; trap "echo t" TERM; exec /nope/x; echo "on $?"; kill -TERM $$; echo on'; echo $?
+exec -z; echo $?; exec -a; echo $?; (exec -ahello sh -c 'echo $0'); (exec -la hello sh -c 'echo $0'); (exec -c /usr/bin/env)
+
+### ERR and RETURN traps that call functions
+/proc/$$/exe -c 'set -eE; end() { echo "in $1"; false; echo no; }; trap "end err" ERR; trap "end exit" EXIT; false; echo no'; echo $?; /proc/$$/exe -c 'trap "echo err; exit 3" ERR; trap "echo e; false; echo f" EXIT; false; echo no'; echo $?
+set -T; end() { echo "r ${FUNCNAME[*]}"; }; f() { :; }; printf ':\n' >s; trap end RETURN; f; . ./s; trap - RETURN; set +T

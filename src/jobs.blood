@@ -105,6 +105,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.err_at = sh.depth
         }
         if n == TR_RETURN { sh.return_at = sh.virt }
+        if n == 0 && !sh.interactive { Sys.g_guard(if reset || text.len() == 0 { 0 } else { 1 }) }
         if n == TR_DEBUG {
             sh.debug = !reset && text.len() > 0
             sh.debug_at = sh.depth
@@ -180,7 +181,7 @@ pub fn reset_traps(mut sh: Sh) needs { Sys } {
 pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     if sh.traps.len() <= i { return }
     let t = sh.traps[i]
-    if t == NONE || sh.trap_text[t.to_u64()].len() == 0 { return }
+    if t == NONE || sh.trap_text[t.to_u64()].len() == 0 || (i == TR_RETURN && sh.in_return) { return }
     let text = sh.trap_text[t.to_u64()].clone()
     let status = sh.status
     let line = sh.line
@@ -190,11 +191,13 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     let debug = sh.debug
     let quiet = sh.quiet
     if i == TR_ERR { sh.in_trap = true }
+    if i == TR_RETURN { sh.in_return = true }
     if i == TR_DEBUG { sh.debug = false }
     sh.hold = true
     sh.quiet = 0
     run_text(mut sh, move text, if i >= 65 { line } else { 1 }, "trap")
     sh.in_trap = inside
+    if i == TR_RETURN { sh.in_return = false }
     sh.hold = hold
     sh.quiet = quiet
     if i == TR_DEBUG && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE { sh.debug = debug }
@@ -212,6 +215,14 @@ pub fn debug_trap(mut sh: Sh) needs { Sys } {
 
 pub fn run_traps(mut sh: Sh) needs { Sys } {
     while true {
+        let end = Sys.g_doomed()
+        if end != 0 {
+            // A subshell without a process ends first, and then the shell.
+            sh.jump = J_EXIT
+            if sh.virt != 0 { return }
+            sh.felled = end
+            leave_shell(mut sh, sh.status)
+        }
         let s = Sys.g_next_signal()
         if s == 0 { return }
         if s == 2 && at_prompt(sh) && (sh.traps.len() == 0 || sh.traps[2] == NONE) {
@@ -233,13 +244,27 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
     }
 }
 
+/// Whether the EXIT trap runs right where the shell is, so that it still sees the variables of the function and writes
+/// where the output goes there.
+pub fn ends_here(sh: Sh) -> bool { sh.virt == 0 && !sh.exiting && !sh.interactive && sh.traps.len() > 0 && sh.traps[0] != NONE }
+
+/// The end by `set -e`. Of a function only its arguments are left then, and in ( ) its variables too.
+pub fn end_by_e(mut sh: Sh) needs { Sys } {
+    if ends_here(sh) && sh.redirected == 0 {
+        if !sh.real || sh.flat { end_locals(mut sh, 0, false) }
+        leave_shell(mut sh, sh.status)
+    }
+    sh.jump = J_EXIT
+    sh.by_e = true
+}
+
 /// The end of this process: the EXIT trap, waiting output, and the place in the input.
 pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
     let code = if sh.unbound != 0 { sh.unbound } else { last }
     sh.unbound = 0
     sh.status = code
     sh.jump = 0
-    if Sys.g_pending() != 0 && !sh.exiting {
+    if sh.felled == 0 && Sys.g_pending() != 0 && !sh.exiting {
         // A signal that came during the last command still has its trap.
         run_traps(mut sh)
         code = sh.status
@@ -247,6 +272,8 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
     }
     if !sh.exiting && sh.traps.len() > 0 {
         sh.exiting = true
+        // From here on a signal ends the shell at once.
+        if !sh.interactive { Sys.g_guard(0) }
         let t = sh.traps[0]
         if t != NONE && sh.trap_text[t.to_u64()].len() > 0 {
             let text = sh.trap_text[t.to_u64()].clone()
@@ -254,16 +281,21 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
             sh.quiet = 0
             sh.exit_code = code
             sh.in_exit = true
+            sh.where = NONE
             sh.hold = true
             run_text(mut sh, move text, 1, "exit trap")
             // An error in the trap doesn't change how the shell ended.
-            if sh.jump != J_EXIT || sh.unbound != 0 { sh.status = code }
+            if sh.jump != J_EXIT || sh.unbound != 0 { sh.status = if sh.unbound != 0 && sh.o.errexit { 1 } else { code } }
             sh.unbound = 0
         }
     }
     settle(mut sh)
     sync_in(mut sh)
     if sh.tty >= 0 { control_off(sh) }
+    if sh.felled != 0 {
+        Sys.g_die(sh.felled)
+        exit_now(128 + sh.felled)
+    }
     exit_now(sh.status & 255)
 }
 
@@ -578,6 +610,10 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
 
 /// A signal with a trap ends `wait` early, with 128 and the signal's number.
 priv fn trapped(mut sh: Sh) -> i32 needs { Sys } {
+    if Sys.g_doomed() != 0 {
+        run_traps(mut sh)
+        return sh.status
+    }
     let s = Sys.g_next_signal()
     if s == 0 { return 0 }
     sh.status = 128 + s
@@ -776,10 +812,29 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             i += 1
             break
         }
-        if a.len() == 2 && a[1] == 'c' { clear = true } else if a.len() == 2 && a[1] == 'l' { login = true } else if a.len() == 2 && a[1] == 'a' && i + 1 < sh.args.len() {
-            i += 1
-            name.push_bytes(arg(sh, i))
-        } else { return refuse(mut sh, "this option of exec") }
+        if a[1] == '-' { return refuse(mut sh, "this option of exec") }
+        let k: u64 = 1
+        let word = bytes_of(a)
+        while k < word.len() {
+            let ch = word.byte(k)
+            k += 1
+            if ch == 'c' { clear = true } else if ch == 'l' { login = true } else {
+                let lacks = ch == 'a' && k == word.len() && i + 1 >= sh.args.len()
+                if ch != 'a' || lacks {
+                    let o = bytes_of(b"-")
+                    o.push_byte(ch)
+                    complain_at(mut sh, "exec", o, if lacks { ": option requires an argument" } else { ": invalid option" })
+                    err_text(mut sh, b"exec: usage: exec [-cl] [-a name] [command [argument ...]] [redirection ...]\n")
+                    return 2
+                }
+                name.clear()
+                if k == word.len() {
+                    i += 1
+                    name.push_bytes(arg(sh, i))
+                } else { name.push_bytes(word.view_of()[k..]) }
+                k = word.len()
+            }
+        }
         i += 1
     }
     if i >= sh.args.len() { return 0 }
@@ -790,7 +845,10 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let id = name_in_tmp(mut sh, s.at, s.len)
     let .Some(p) = find_program(mut sh, id) else {
         complain_at(mut sh, "exec", bytes_of(arg(sh, i)), ": not found")
-        if !sh.execfail && !sh.interactive { sh.jump = J_EXIT }
+        if !sh.execfail && !sh.interactive {
+            if ends_here(sh) { leave_shell(mut sh, 127) }
+            sh.jump = J_EXIT
+        }
         return 127
     }
     if p.len() > 0 && p.byte(0) != '/' {
@@ -813,7 +871,6 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     make_env(mut sh)
     let last = sh.envat.len() - 2
     sh.envat[last] = 0
-    for k in 1..sh.traps.len() { if k < 65 && sh.traps[k] != NONE && sh.trap_text[sh.traps[k].to_u64()].len() > 0 { let _ = Sys.g_signal(k.to_i32(), 0) } }
     if sh.interactive { plain_signals(sh) }
     if sh.jc { control_off(sh) }
     let c = cpath(p)
@@ -837,7 +894,14 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         b.push_str(why)
         complain(mut sh, b)
     }
-    if !sh.execfail && !sh.interactive { sh.jump = J_EXIT }
+    if !sh.execfail && !sh.interactive {
+        // bash has given its traps up by now.
+        if sh.traps.len() > 0 { sh.traps[0] = NONE }
+        sh.jump = J_EXIT
+    } else {
+        if !sh.real { Sys.g_own_quit(1) }
+        if sh.o.errexit && sh.quiet == 0 && !sh.interactive && sh.traps.len() > 0 { sh.traps[0] = NONE }
+    }
     st
 }
 

@@ -369,6 +369,7 @@ priv fn exit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         err_text(mut sh, b"exit\n")
         if stays(mut sh) { return 1 }
     }
+    if ends_here(sh) { leave_shell(mut sh, (n & 255).to_i32()) }
     sh.jump = J_EXIT
     (n & 255).to_i32()
 }
@@ -1445,7 +1446,6 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     run_text(mut sh, move t, 1, "")
     sh.sourced -= 1
     if sh.jump == J_RETURN { sh.jump = 0 }
-    if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && sh.jump == 0 { special_trap(mut sh, 66) }
     sh.source = source
     sh.line = line
     sh.frames.truncate(sh.frames.len() - 1)
@@ -1456,6 +1456,7 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         sh.pos_n = n
         sh.pos_own = own
     }
+    if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && sh.jump == 0 { special_trap(mut sh, 66) }
     sh.status
 }
 priv fn search_file(mut sh: Sh, name: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
@@ -1735,7 +1736,8 @@ priv fn caller(mut sh: Sh, am: u64) -> i32 {
         sh.out.push_str("0 NULL\n")
         return 0
     }
-    if n >= sh.frames.len() { return 1 }
+    // Only a script has something that calls its first functions.
+    if n >= sh.frames.len() || (sh.args.len() > am + 1 && sh.how != 'f' && n + 1 >= sh.frames.len()) { return 1 }
     let at = sh.tmp.len()
     push_frame_line(mut sh, n)
     sh.out.push_bytes(sh.tmp.view_of()[at..])
@@ -1786,6 +1788,10 @@ priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
         }
         let n: i64 = -4
         while n == -4 && (Sys.g_pending() == 0 || !has_traps(sh)) { n = Sys.sc4(SYS_TEE, fd, sh.peek_w, 65536, 0) }
+        if n == -4 && Sys.g_doomed() != 0 {
+            run_traps(mut sh)
+            return false
+        }
         if n > 0 {
             while sh.rbuf.len() < n.to_u64() { if read_more(sh.peek_r, mut sh.rbuf, n.to_u64() - sh.rbuf.len()) <= 0 { break } }
             return true
@@ -1813,6 +1819,10 @@ priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
     let r = loop {
         let x = Sys.sc_read(SYS_READ, fd, mut one)
         // Ctrl+C at the prompt also ends `read`. A script's trap runs and `read` goes on.
+        if x == -4 && Sys.g_doomed() != 0 {
+            run_traps(mut sh)
+            return false
+        }
         if x != -4 || (at_prompt(sh) && Sys.g_pending() != 0) { break x }
         continue()
     }
@@ -1968,6 +1978,10 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if left <= 0 || Sys.sc_poll(SYS_POLL, mut set, 1, left) == 0 {
                 late = true
                 break
+            }
+            if Sys.g_doomed() != 0 {
+                run_traps(mut sh)
+                return 1
             }
             let one = std.bytes.Bytes.new()
             if read_more(fd, mut one, 1) <= 0 {

@@ -30,6 +30,11 @@ pub shareable extern service Sys {
     fn g_next_signal() -> i32 = "bsh_next_signal";
     fn g_signal(sig: i32, how: i32) -> i32 = "bsh_signal";
     fn g_own_quit(on: i32) = "bsh_own_quit";
+    fn g_background() = "bsh_background";
+    fn g_guard(on: i32) = "bsh_guard";
+    fn g_doomed() -> i32 = "bsh_doomed";
+    fn g_die(sig: i32) = "bsh_die";
+    fn g_wait(pid: i64, @ptr mut st: [i32], how: i32) -> i64 = "bsh_wait";
     fn g_ignored(sig: i32) -> i32 = "bsh_ignored";
     fn g_spawn(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64], ops: [i32], flags: i32, group: i32, tty: i32) -> i64 = "bsh_spawn";
     fn g_start(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64], ops: [i32], flags: i32, group: i32, tty: i32, @ptr head: [u8], @ptr zero: [u8]) -> i64 = "bsh_start";
@@ -102,7 +107,7 @@ pub fn open_at(p: [u8], flags: i64) -> i64 needs { Sys } {
     let c = cpath(p)
     loop {
         let r = Sys.sc_at(SYS_OPENAT, AT_CWD, c.view_of(), flags | O_CLOEXEC, 0x1b6)
-        if r != -4 { break r }
+        if r != -4 || Sys.g_doomed() != 0 { break r }
         continue()
     }
 }
@@ -115,7 +120,10 @@ pub fn write_all(fd: i64, d: [u8]) -> i64 needs { Sys } {
     while at < d.len() {
         let n = Sys.sc_write(SYS_WRITE, fd, d[at..])
         if n < 0 {
-            if n == -4 { continue }
+            if n == -4 {
+                if Sys.g_doomed() != 0 { return 0 }
+                continue
+            }
             return n
         }
         at += n.to_u64()
@@ -129,7 +137,7 @@ pub fn read_more(fd: i64, mut b: std.bytes.Bytes, max: u64) -> i64 needs { Sys }
     b.resize(at + max, 0)
     let n = loop {
         let r = Sys.sc_read(SYS_READ, fd, mut b.slice_mut(at, at + max))
-        if r != -4 { break r }
+        if r != -4 || Sys.g_doomed() != 0 { break r }
         continue()
     }
     b.truncate(if n > 0 { at + n.to_u64() } else { at })

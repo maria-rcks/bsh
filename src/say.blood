@@ -25,9 +25,14 @@ pub fn complain(mut sh: Sh, m: [u8]) needs { Sys } {
 }
 
 /// `script: line 5: `
+/// What stands for the file of a function that was typed, given with -c or read from standard input.
+priv fn no_file(sh: Sh) -> str { if sh.how == 's' { "main" } else { "environment" } }
+
 pub fn message_head(sh: Sh) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
-    b.push_bytes(if sh.source == 0 { sh.zero.view_of() } else { sh.sources[sh.source.to_u64()].view_of() })
+    // A function that isn't from a file has a name of its own for that.
+    let loose = sh.source == 0 && !sh.interactive && sh.how != 'f' && sh.frames.len() > 0 && sh.frames[sh.frames.len() - 1].func != NONE
+    if loose { b.push_str(no_file(sh)) } else { b.push_bytes(if sh.source == 0 { sh.zero.view_of() } else { sh.sources[sh.source.to_u64()].view_of() }) }
     if !sh.interactive {
         b.push_str(": line ")
         b.push_u64(sh.line.to_u64())
@@ -322,7 +327,7 @@ pub fn push_frame_name(mut sh: Sh, i: u64) {
     if frame(sh, i) is .Some(f) { if f.func == NONE { sh.tmp.push_str("source") } else { sh.tmp.push_bytes(sh.c.name(f.func)) } } else if i == sh.frames.len() && sh.how == 'f' { sh.tmp.push_str("main") }
 }
 pub fn push_frame_source(mut sh: Sh, i: u64) {
-    if frame(sh, i) is .Some(f) { if f.source == 0 && sh.how != 'f' { sh.tmp.push_str("environment") } else { sh.tmp.push_bytes(sh.sources[f.source.to_u64()]) } } else if i == sh.frames.len() && sh.how == 'f' { sh.tmp.push_bytes(sh.sources[0]) }
+    if frame(sh, i) is .Some(f) { if f.source == 0 && sh.how != 'f' { sh.tmp.push_str(no_file(sh)) } else { sh.tmp.push_bytes(sh.sources[f.source.to_u64()]) } } else if i == sh.frames.len() && sh.how == 'f' { sh.tmp.push_bytes(sh.sources[0]) }
 }
 pub fn push_frame_line(mut sh: Sh, i: u64) {
     if frame(sh, i) is .Some(f) { sh.tmp.push_u64(f.line.to_u64()) } else if i == sh.frames.len() { sh.tmp.push_byte('0') }

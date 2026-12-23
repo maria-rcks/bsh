@@ -121,7 +121,7 @@ pub fn drop_var(mut sh: Sh, v: Var) {
 /// Ends the variables that lived for one function, or with `temp` for one command. Everything else that was put aside
 /// since stays aside.
 pub fn end_locals(mut sh: Sh, mark: u64, temp: bool) needs { Sys } {
-    if sh.virt == 0 && !temp {
+    if sh.virt == 0 && !temp && (mark > 0 || !sh.real) {
         unwind(mut sh, mark)
         return
     }
