@@ -248,6 +248,20 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return 0
     }
     let r = go_to(mut sh, dir, physical)
+    if r < 0 && sh.o.cdable && i < sh.args.len() && is_name(dir) {
+        // The name of a variable that holds the folder.
+        let id = sh.c.intern(dir)
+        grow_vars(mut sh)
+        let to = std.bytes.Bytes.new()
+        let mark = sh.tmp.len()
+        if push_var(mut sh, id) { to.push_bytes(sh.tmp.view_of()[mark..]) }
+        sh.tmp.truncate(mark)
+        if to.len() > 0 && go_to(mut sh, to, physical) >= 0 {
+            sh.out.push_bytes(sh.cwd)
+            sh.out.push_byte('\n')
+            return 0
+        }
+    }
     if r < 0 {
         complain_at(mut sh, "cd", dir, join_str(": ", error_text(-r)))
         return 1

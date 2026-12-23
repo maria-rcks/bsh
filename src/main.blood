@@ -5,7 +5,7 @@ priv fn new_shell() -> Sh {
     let o = Options {
         errexit: false, nounset: false, xtrace: false, noglob: false, noexec: false, verbose: false, allexport: false, noclobber: false, pipefail: false, posix: false
         monitor: false, notify: false, hashall: true, braces: true, physical: false, functrace: false, errtrace: false, ignoreeof: false, privileged: false, keyword: false, onecmd: false, vi: false, emacs: false, history: false, histexpand: false
-        nullglob: false, failglob: false, dotglob: false, globstar: false, extglob: false, nocaseglob: false, nocasematch: false, aliases: false, lastpipe: false, inherit: false, xpg_echo: false, shift_verbose: false, sourcepath: true, patsub: true, globasciiranges: true, localvar_inherit: false, localvar_unset: false
+        nullglob: false, failglob: false, dotglob: false, globstar: false, extglob: false, nocaseglob: false, nocasematch: false, aliases: false, lastpipe: false, inherit: false, xpg_echo: false, checkhash: false, cdable: false, cdspell: false, fd_close: false, shift_verbose: false, sourcepath: true, patsub: true, globasciiranges: true, localvar_inherit: false, localvar_unset: false
     }
     let b = std.bytes.Bytes.new()
     Sh {

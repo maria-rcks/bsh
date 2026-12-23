@@ -671,3 +671,12 @@ for c in '"$0" -c trap' '/bin/sh -c "kill -INT \$\$; echo on"' 'x=1 "$0" -c trap
 ### a wrong subscript in a list
 t() { printf 'a=(one two three)\n%s\necho "$? [${a[*]}] ${!a[*]} [${b[*]}]"\n' "$1" >s; /proc/$$/exe s 2>&1; }; t 'a=([a b]=1 [2]=2); echo no'; t 'a=(x y [a b]=1 z); echo no'; t 'a+=(x [1/0]=1 z); echo no'; t 'declare -a a=(x [a b]=1 z); echo no'; t 'a=(x $((1/0)) z); echo no'; t 'b=(x [a b]+=1); echo no'; t 'eval "a=(x [a b]=1); echo no"; echo no'; t '(a=(x [a b]=1); echo no); echo on'
 t 'a=(x [-9]=1 z); echo on'; t 'n=-7; a=(x [$n]=1 [n]+=2 z); echo on'; t 'a+=(x [-1]=1 [-9]=2 z); echo on'; t 'declare -a a=([5]=a [-1]=b [-7]=c d); echo on'
+
+### checkhash looks for a program again when it has gone
+mkdir p q; printf '#!/bin/sh\necho p\n' >p/t1; printf '#!/bin/sh\necho q\n' >q/t1; chmod +x p/t1 q/t1; PATH=$PWD/p:$PWD/q:$PATH; hash rm chmod
+shopt -s checkhash; echo $?; shopt checkhash; t1; chmod -x p/t1; t1; rm p/t1; t1; hash -r; mv q/t1 p; t1; mv p/t1 q; (t1); x=$(t1); echo "$x"; t1 | cat; t1 & wait; rm q/t1; t1 2>/dev/null; echo $?; shopt -u checkhash; shopt -p checkhash
+s=/proc/$$/exe; $s -c '{ test -d /tmp && \builtin shopt -s checkhash; } 2>/dev/null || :; { eval '"'echo a; false'"' </dev/null && pwd >| f1; }'; echo $?; ls f1 2>/dev/null
+
+### cdable_vars, varredir_close and cdspell
+mkdir dir; d=$PWD/dir; cd d 2>/dev/null; echo $?; shopt -s cdable_vars cdspell varredir_close; cd d >/dev/null; echo $? "${PWD##*/}"; cd ..; cd nope 2>/dev/null; echo $?; cd ./d 2>/dev/null; echo $?; cd dri 2>/dev/null; echo $?
+echo a {fd}>o1; { echo b >&$fd; } 2>/dev/null; echo $?; { echo c >&$fd; } {fd}>o1; cat o1; exec {fd}>o2; echo d >&$fd; cat o2; exec {fd}>&-; shopt -u varredir_close; : {fd}>o3; echo e >&$fd; cat o3

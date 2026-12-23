@@ -234,7 +234,7 @@ pub const J_LINE: u32 = 6 // an error that ends the whole line
 pub struct Options {
     errexit: bool, nounset: bool, xtrace: bool, noglob: bool, noexec: bool, verbose: bool, allexport: bool, noclobber: bool, pipefail: bool, posix: bool
     monitor: bool, notify: bool, hashall: bool, braces: bool, physical: bool, functrace: bool, errtrace: bool, ignoreeof: bool, privileged: bool, keyword: bool, onecmd: bool, vi: bool, emacs: bool, history: bool, histexpand: bool
-    nullglob: bool, failglob: bool, dotglob: bool, globstar: bool, extglob: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit: bool, xpg_echo: bool, shift_verbose: bool, sourcepath: bool, patsub: bool, globasciiranges: bool, localvar_inherit: bool, localvar_unset: bool
+    nullglob: bool, failglob: bool, dotglob: bool, globstar: bool, extglob: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit: bool, xpg_echo: bool, checkhash: bool, cdable: bool, cdspell: bool, fd_close: bool, shift_verbose: bool, sourcepath: bool, patsub: bool, globasciiranges: bool, localvar_inherit: bool, localvar_unset: bool
 }
 
 pub struct Sh {

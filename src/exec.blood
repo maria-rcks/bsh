@@ -297,6 +297,7 @@ pub fn redirect(mut sh: Sh, first: u32, n: u32, keep: bool) -> bool needs { Sys 
                     }
                     let f = Sys.sc3(SYS_FCNTL, from, 0, 10)
                     let _ = set_int(mut sh, fd.to_u32(), f)
+                    if sh.o.fd_close && !keep && f >= 0 { sh.moved.push(Moved { fd: f, kept: -1, ofd: sh.ofd, obase: sh.obase, efd: sh.efd }) }
                     continue
                 }
                 if from == 1 && sh.ofd == -1 { if !go_real(mut sh) { return false } }
@@ -316,6 +317,7 @@ pub fn redirect(mut sh: Sh, first: u32, n: u32, keep: bool) -> bool needs { Sys 
             let g = Sys.sc3(SYS_FCNTL, f, 0, 10)
             close_fd(f)
             let _ = set_int(mut sh, fd.to_u32(), g)
+            if sh.o.fd_close && !keep { sh.moved.push(Moved { fd: g, kept: -1, ofd: sh.ofd, obase: sh.obase, efd: sh.efd }) }
             continue
         }
         if op == R_BOTH || op == R_BOTHA || op == R_DUPOUT {
@@ -811,7 +813,13 @@ pub fn find_program(mut sh: Sh, id: u32) -> Option<std.bytes.Bytes> needs { Sys 
     let name = bytes_of(sh.c.name(id))
     if std.bytes.find_byte(name, 0, name.len(), '/') < name.len() { return .Some(move name) }
     let slot = sh.c.names[id.to_u64()].path
-    if slot != NONE && sh.paths[slot.to_u64()].len() > 0 {
+    let known = slot != NONE && sh.paths[slot.to_u64()].len() > 0
+    if known && sh.o.checkhash && !(stat_path(sh.paths[slot.to_u64()], true).kind() == 0x8000 && may_run(sh.paths[slot.to_u64()])) {
+        // The program has gone from where it was: look for it again.
+        sh.paths[slot.to_u64()] = std.bytes.Bytes.new()
+        known = false
+    }
+    if known {
         if sh.virt == 0 { sh.hits[slot.to_u64()] = if sh.hits[slot.to_u64()] == NONE { 1 } else { sh.hits[slot.to_u64()] + 1 } }
         return .Some(sh.paths[slot.to_u64()].clone())
     }
