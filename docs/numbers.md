@@ -1,129 +1,129 @@
 # The numbers
 
-Best of twelve shells in 47 of 69 tests, tied in 9, behind in 13. Only shells that print exactly what bash prints count, and a dash means that one doesn't, or can't run the test at all.
+Best of twelve shells in 48 of 69 tests, tied in 10, behind in 11. Only shells that print exactly what bash prints count, and a dash means that one doesn't, or can't run the test at all.
 
-8 processors, AMD EPYC, Linux 7.0.0, 2026-12-23, bsh at commit 85badac. Medians of 5 rounds, three for scripts of several seconds, with all shells in turn. Milliseconds, or KB where it says so; less is better, the best is bold. Everything ran twice: "noise" is how far half of the other shells moved against each other between the two runs, 2% at least, and results closer than that are tied.
+8 processors, AMD EPYC, Linux 7.0.0, 2026-12-23, bsh at commit c11e557. Medians of 5 rounds, three for scripts of several seconds, with all shells in turn. Milliseconds, or KB where it says so; less is better, the best is bold. Everything ran twice: "noise" is how far half of the other shells moved against each other between the two runs, 2% at least, and results closer than that are tied.
 
 
 | start-up | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| nothing: `-c :` | **0.34** | 1.02 | 0.52 | 0.44 | 0.72 | 0.83 | 1.07 | 0.86 | 2.36 | 1.49 | 1.26 | – | 1.32x faster than BusyBox ash | 17% |
-| one builtin: `-c 'echo hi'` | **0.39** | 1.22 | 0.50 | 0.48 | 0.70 | 1.01 | 1.16 | 0.94 | 2.40 | 1.37 | 1.14 | 8.55 | 1.22x faster than BusyBox ash | 10% |
-| one program: `-c /bin/true` | **0.86** | 1.42 | 1.28 | 1.04 | 1.24 | 1.33 | 1.72 | 1.28 | 2.75 | 4.06 | 2.57 | 10.4 | 1.21x faster than BusyBox ash | 14% |
-| two programs: `-c '/bin/true; /bin/true'` | 1.40 | 2.51 | 1.46 | **1.38** | 2.06 | 2.15 | 2.61 | 2.13 | 4.18 | 4.32 | 2.75 | 10.7 | tied with BusyBox ash | 18% |
-| an empty script file | **0.36** | 1.14 | 0.51 | 0.46 | 0.67 | 0.93 | 1.18 | 0.84 | 2.62 | 1.85 | 1.14 | 8.36 | 1.29x faster than BusyBox ash | 10% |
+| nothing: `-c :` | 0.44 | 1.15 | 0.51 | **0.42** | 0.71 | 0.78 | 1.19 | 0.93 | 2.23 | 1.34 | 1.10 | – | tied with BusyBox ash | 9% |
+| one builtin: `-c 'echo hi'` | 0.60 | 1.30 | 0.63 | **0.52** | 0.79 | 0.95 | 1.28 | 0.95 | 2.31 | 1.41 | 1.05 | 8.64 | 1.15x slower than BusyBox ash | 6% |
+| one program: `-c /bin/true` | 0.67 | 1.15 | 0.81 | **0.60** | 0.96 | 1.06 | 1.32 | 0.99 | 2.26 | 1.73 | 1.37 | 8.58 | 1.11x slower than BusyBox ash | 7% |
+| two programs: `-c '/bin/true; /bin/true'` | **1.24** | 1.91 | 1.34 | 1.28 | 1.80 | 1.49 | 1.94 | 1.48 | 2.97 | 2.53 | 1.79 | 9.45 | tied with BusyBox ash | 12% |
+| an empty script file | **0.47** | 1.17 | 0.52 | 0.54 | 0.63 | 0.77 | 1.12 | 1.01 | 2.54 | 1.56 | 1.10 | 8.85 | tied with dash | 11% |
 
 | parsing | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| 20,000 lines of functions, never called | 13.6 | 26.4 | **8.57** | 13.2 | 30.5 | 15.3 | 20.4 | 23.0 | 96.1 | 145 | – | – | 1.58x slower than dash | 8% |
-| 20,000 plain commands | **16.1** | 107 | 23.9 | 28.2 | 55.6 | 49.2 | 58.9 | 77.2 | 65.3 | 466 | – | – | 1.49x faster than dash | 8% |
-| 6,000 lines of case, if and here-documents | 4.92 | 9.77 | **4.91** | 5.95 | 24.6 | 18.5 | 28.1 | 11.5 | 14.9 | 87.5 | – | – | tied with dash | 8% |
+| 20,000 lines of functions, never called | 11.0 | 25.6 | **8.31** | 13.1 | 28.3 | 16.7 | 20.4 | 22.9 | 61.3 | 122 | – | – | 1.32x slower than dash | 2% |
+| 20,000 plain commands | **17.1** | 114 | 27.3 | 29.3 | 52.8 | 44.7 | 58.3 | 78.1 | 67.8 | 510 | – | – | 1.60x faster than dash | 6% |
+| 6,000 lines of case, if and here-documents | **4.41** | 8.51 | 5.01 | 5.08 | 22.6 | 19.6 | 21.2 | 12.1 | 13.9 | 74.6 | – | – | 1.14x faster than dash | 11% |
 
 | loops | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| while with [ ] and $(( )) | **6.81** | 78.5 | 31.8 | 36.1 | 59.7 | 33.0 | 65.2 | 92.2 | 56.8 | 587 | – | – | 4.7x faster than dash | 6% |
-| for over 30,000 words | **3.27** | 23.9 | 5.56 | 9.10 | 11.9 | 9.93 | 13.4 | 17.5 | 16.2 | 186 | – | – | 1.70x faster than dash | 4% |
-| for ((;;)) | **5.34** | 70.8 | – | – | – | 21.0 | 48.3 | – | 59.6 | 214 | – | – | 3.9x faster than ksh93 | 8% |
-| until, nested, with break and continue | **9.31** | 99.1 | 32.2 | 45.7 | 92.8 | 48.3 | 83.4 | 116 | 174 | 1,545 | – | – | 3.5x faster than dash | 7% |
+| while with [ ] and $(( )) | **6.94** | 73.3 | 35.4 | 28.9 | 55.7 | 39.0 | 62.6 | 88.4 | 48.6 | 567 | – | – | 4.2x faster than BusyBox ash | 8% |
+| for over 30,000 words | **3.17** | 19.3 | 3.99 | 6.09 | 8.34 | 6.16 | 10.9 | 16.4 | 12.6 | 173 | – | – | 1.26x faster than dash | 10% |
+| for ((;;)) | **4.79** | 59.9 | – | – | – | 16.2 | 40.4 | – | 50.9 | 200 | – | – | 3.4x faster than ksh93 | 10% |
+| until, nested, with break and continue | **9.84** | 100 | 26.7 | 44.1 | 66.6 | 40.6 | 88.7 | 138 | 161 | 1,624 | – | – | 2.7x faster than dash | 5% |
 
 | variables | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| assign and join | **10.5** | 96.6 | 28.9 | 40.4 | 60.4 | 40.4 | 57.2 | 91.3 | 59.1 | 1,004 | – | – | 2.8x faster than dash | 4% |
-| build a 100 KB string | **2.79** | 3,701 | 231 | 280 | 914 | 29.5 | 376 | 1,209 | 73.2 | 580 | – | – | 10.6x faster than ksh93 | 7% |
-| s+=text, 50,000 times | **3.61** | 50.1 | – | – | – | 22.8 | 64.9 | – | 297 | 94.8 | – | – | 6.3x faster than ksh93 | 2% |
-| ${x#..} ${x%..} ${x##..} ${x%%..} | **8.37** | 65.1 | 18.5 | 21.4 | 48.2 | 48.5 | 48.4 | 40.2 | 57.7 | 474 | – | – | 2.2x faster than dash | 3% |
-| ${x:-..} ${x:+..} ${#x} | **4.63** | 39.2 | 10.8 | 13.6 | 22.9 | 15.9 | 21.7 | 37.7 | 25.0 | 326 | – | – | 2.3x faster than dash | 2% |
-| ${x/a/b} ${x//a/b} ${x:1:3} | **8.96** | 44.6 | – | – | – | 26.5 | 33.4 | – | 106 | 192 | – | – | 3.0x faster than ksh93 | 14% |
-| split on IFS | **7.16** | 31.6 | 10.4 | 14.0 | 30.4 | 15.5 | 36.2 | 35.1 | 33.4 | 353 | – | – | 1.45x faster than dash | 4% |
-| case with patterns | **11.0** | 48.1 | 13.3 | 21.0 | 41.6 | 29.7 | 36.6 | 111 | 38.1 | 796 | – | – | 1.21x faster than dash | 4% |
-| [[ == ]] and [[ =~ ]] | **8.75** | 71.0 | – | – | – | 8.89 | 66.5 | – | 62.8 | 286 | – | – | tied with ksh93 | 4% |
+| assign and join | **9.62** | 84.7 | 23.8 | 31.1 | 71.4 | 37.0 | 52.8 | 92.1 | 52.0 | 1,001 | – | – | 2.5x faster than dash | 3% |
+| build a 100 KB string | **3.62** | 4,976 | 311 | 376 | 1,237 | 34.6 | 481 | 1,606 | 63.4 | 790 | – | – | 9.6x faster than ksh93 | 4% |
+| s+=text, 50,000 times | **4.71** | 60.0 | – | – | – | 28.8 | 79.3 | – | 198 | 119 | – | – | 6.1x faster than ksh93 | 6% |
+| ${x#..} ${x%..} ${x##..} ${x%%..} | **12.8** | 88.9 | 31.4 | 38.9 | 70.8 | 64.5 | 59.7 | 56.5 | 70.8 | 622 | – | – | 2.5x faster than dash | 5% |
+| ${x:-..} ${x:+..} ${#x} | **6.92** | 49.1 | 13.9 | 17.1 | 28.8 | 18.9 | 27.3 | 50.3 | 40.7 | 423 | – | – | 2.0x faster than dash | 11% |
+| ${x/a/b} ${x//a/b} ${x:1:3} | **8.90** | 46.0 | – | – | – | 27.8 | 30.3 | – | 95.8 | 233 | – | – | 3.1x faster than ksh93 | 4% |
+| split on IFS | **7.75** | 35.1 | 11.7 | 15.9 | 28.8 | 16.2 | 42.2 | 44.3 | 37.6 | 407 | – | – | 1.51x faster than dash | 7% |
+| case with patterns | **11.5** | 54.3 | 17.7 | 21.4 | 45.8 | 38.2 | 38.5 | 129 | 43.0 | 941 | – | – | 1.54x faster than dash | 2% |
+| [[ == ]] and [[ =~ ]] | **8.75** | 82.8 | – | – | – | 8.83 | 76.3 | – | 85.5 | 337 | – | – | tied with ksh93 | 7% |
 
 | arithmetic | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| $(( )) with six operators | **5.47** | 66.1 | 17.8 | 34.0 | 48.9 | 38.7 | 39.0 | 64.7 | 41.6 | 666 | – | – | 3.3x faster than dash | 4% |
-| (( )) | **2.84** | 42.6 | – | – | – | 25.2 | 24.9 | – | 36.4 | 123 | – | – | 8.8x faster than zsh | 8% |
-| primes below 3,000 by division | **8.52** | 92.7 | 30.9 | 44.0 | 77.2 | 41.0 | 78.6 | 110 | 99.5 | 848 | – | – | 3.6x faster than dash | 4% |
+| $(( )) with six operators | **5.73** | 81.0 | 22.9 | 38.9 | 59.3 | 46.1 | 49.9 | 83.7 | 50.6 | 824 | – | – | 4.0x faster than dash | 3% |
+| (( )) | **3.11** | 52.3 | – | – | – | 31.0 | 23.6 | – | 41.3 | 134 | – | – | 7.6x faster than zsh | 4% |
+| primes below 3,000 by division | **10.8** | 105 | 31.6 | 53.3 | 93.1 | 50.6 | 89.2 | 142 | 110 | 1,007 | – | – | 2.9x faster than dash | 5% |
 
 | arrays | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| append, sum and copy 20,000 | **6.99** | 52.6 | – | – | – | 55.2 | 109 | – | 42.4 | 205 | – | – | 6.1x faster than Oils | 6% |
-| sieve to 20,000 | **5.38** | 75.3 | – | – | – | 37.9 | 256 | – | 39.5 | 324 | – | – | 7.0x faster than ksh93 | 13% |
-| associative, 5,000 keys | **3.18** | 15.8 | – | – | – | 9.74 | 11.5 | – | 12.1 | 80.5 | – | – | 3.1x faster than ksh93 | 11% |
+| append, sum and copy 20,000 | **9.57** | 63.4 | – | – | – | 83.9 | 134 | – | 46.4 | 250 | – | – | 4.9x faster than Oils | 2% |
+| sieve to 20,000 | **8.85** | 82.6 | – | – | – | 45.7 | 299 | – | 53.7 | 362 | – | – | 5.2x faster than ksh93 | 2% |
+| associative, 5,000 keys | **3.48** | 16.7 | – | – | – | 15.8 | 12.2 | – | 11.7 | 93.6 | – | – | 3.4x faster than Oils | 6% |
 
 | functions | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| call with two arguments | **6.02** | 63.9 | 15.8 | 23.8 | 40.9 | 30.3 | 114 | 67.4 | 45.4 | 531 | – | – | 2.6x faster than dash | 3% |
-| recursion: fib 17 with local | **3.96** | 40.6 | – | – | 18.2 | – | 35.7 | 31.9 | 165 | 253 | – | – | 4.6x faster than mksh | 5% |
+| call with two arguments | **7.97** | 72.8 | 19.1 | 29.9 | 46.4 | 32.1 | 118 | 93.4 | 52.0 | 633 | – | – | 2.4x faster than dash | 4% |
+| recursion: fib 17 with local | **6.52** | 61.2 | – | – | 22.3 | – | 45.5 | 38.7 | 212 | 307 | – | – | 3.4x faster than mksh | 7% |
 
 | output | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| echo 30,000 lines | **43.1** | 123 | 58.3 | 68.1 | 92.6 | 71.6 | 99.6 | 150 | 108 | 794 | – | – | 1.35x faster than dash | 2% |
-| printf with four fields | **20.6** | 46.2 | 25.1 | 29.4 | 5,584 | 28.9 | 40.1 | 58.5 | 49.2 | 286 | – | – | 1.22x faster than dash | 13% |
-| echo into a file, opened each time | **14.9** | 31.3 | 20.6 | 20.6 | 26.3 | 27.0 | 27.6 | 34.0 | 31.6 | 141 | – | – | 1.38x faster than dash | 2% |
+| echo 30,000 lines | **55.5** | 175 | 82.0 | 99.6 | 144 | 118 | 138 | 228 | 136 | 1,139 | – | – | 1.48x faster than dash | 12% |
+| printf with four fields | **30.4** | 86.9 | 37.8 | 39.2 | 12,021 | 46.8 | 71.9 | 93.4 | 76.9 | 516 | – | – | 1.24x faster than dash | 7% |
+| echo into a file, opened each time | **25.8** | 51.7 | 35.1 | 35.7 | 44.3 | 46.4 | 47.7 | 53.2 | 43.8 | 214 | – | – | 1.36x faster than dash | 2% |
 
 | command substitution | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| $(echo) | **0.68** | 241 | 124 | 126 | 170 | 3.78 | 227 | 199 | 442 | 93.6 | – | – | 5.6x faster than ksh93 | 8% |
-| $(function) with a local change | **1.34** | 331 | 165 | 165 | 227 | 5.37 | 311 | 281 | 579 | 170 | – | – | 4.0x faster than ksh93 | 4% |
-| $(/bin/true) | **116** | 228 | 155 | 169 | 205 | 160 | 253 | 208 | 282 | 377 | – | – | 1.33x faster than dash | 3% |
-| $(basename) and $(dirname) | 179 | 247 | 241 | **74.6** | 233 | 200 | 231 | 255 | 323 | 354 | – | – | 2.4x slower than BusyBox ash | 10% |
-| $(cat file) of 1 MB | 57.7 | 82.0 | 52.4 | 56.0 | 109 | **36.3** | 112 | 197 | 101 | 68.8 | – | – | 1.59x slower than ksh93 | 10% |
-| subshell ( ) | **1.86** | 419 | 205 | 219 | 256 | 5.33 | 393 | 379 | 508 | 40.4 | – | – | 2.9x faster than ksh93 | 10% |
+| $(echo) | **1.43** | 457 | 259 | 206 | 242 | 4.43 | 388 | 409 | 835 | 139 | – | – | 3.1x faster than ksh93 | 6% |
+| $(function) with a local change | **2.32** | 537 | 287 | 223 | 367 | 7.41 | 426 | 410 | 858 | 239 | – | – | 3.2x faster than ksh93 | 12% |
+| $(/bin/true) | **134** | 248 | 185 | 162 | 170 | 154 | 261 | 220 | 279 | 324 | – | – | 1.15x faster than ksh93 | 3% |
+| $(basename) and $(dirname) | 126 | 238 | 192 | **46.0** | 188 | 150 | 216 | 183 | 255 | 243 | – | – | 2.7x slower than BusyBox ash | 12% |
+| $(cat file) of 1 MB | **19.2** | 76.7 | 41.2 | 41.9 | 77.4 | 23.0 | 85.5 | 146 | 76.6 | 42.6 | – | – | 1.20x faster than ksh93 | 3% |
+| subshell ( ) | **1.23** | 306 | 171 | 166 | 225 | 4.25 | 269 | 224 | 403 | 42.8 | – | – | 3.5x faster than ksh93 | 11% |
 
 | pipelines | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| echo into read | **3.80** | 254 | 181 | 154 | 199 | 124 | 188 | 274 | 369 | 103 | – | – | 27x faster than brush | 7% |
-| echo \| /bin/cat | **200** | 347 | 255 | 301 | 238 | 278 | 393 | 273 | 344 | 383 | – | – | 1.19x faster than mksh | 9% |
-| three programs | 273 | 295 | **223** | 232 | 296 | 258 | 335 | 297 | 377 | 536 | – | – | 1.22x slower than dash | 12% |
-| cat into while read, 20,000 lines | **15.1** | 177 | 119 | 277 | 127 | 50.8 | 161 | 375 | 246 | 417 | – | – | 3.4x faster than ksh93 | 4% |
+| echo into read | **3.87** | 218 | 140 | 128 | 226 | 130 | 205 | 233 | 330 | 124 | – | – | 32x faster than brush | 5% |
+| echo \| /bin/cat | **122** | 202 | 168 | 183 | 215 | 181 | 242 | 200 | 257 | 270 | – | – | 1.37x faster than dash | 3% |
+| three programs | **119** | 158 | 137 | 151 | 167 | 185 | 198 | 167 | 191 | 272 | – | – | 1.15x faster than dash | 7% |
+| cat into while read, 20,000 lines | **18.8** | 195 | 137 | 322 | 139 | 50.4 | 183 | 465 | 245 | 442 | – | – | 2.7x faster than ksh93 | 6% |
 
 | globbing | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| * over 2,000 names | 20.8 | 29.6 | 16.6 | **16.4** | 21.5 | 27.5 | 27.3 | 35.2 | 33.5 | 75.9 | – | – | 1.27x slower than BusyBox ash | 9% |
-| */[a-c]*.txt over 50 folders | 6.56 | 7.32 | **5.36** | 5.45 | 6.55 | 9.21 | 7.93 | 9.54 | 12.4 | 28.2 | – | – | 1.22x slower than dash | 7% |
+| * over 2,000 names | **14.6** | 27.6 | 18.1 | 18.1 | 21.5 | 28.2 | 28.2 | 23.9 | 25.9 | 64.1 | – | – | 1.24x faster than BusyBox ash | 2% |
+| */[a-c]*.txt over 50 folders | 6.24 | 8.22 | **5.94** | 6.26 | 6.89 | 9.60 | 8.36 | 9.50 | 10.4 | 32.0 | – | – | 1.05x slower than dash | 2% |
 
 | reading | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| while read -r, 20,000 lines | **9.27** | 75.6 | 159 | 274 | 193 | 30.1 | 215 | 91.5 | 331 | 515 | – | – | 3.2x faster than ksh93 | 7% |
-| while IFS=: read -r a b c | **9.67** | 50.2 | 68.7 | 105 | 76.2 | 19.9 | 92.0 | 48.2 | 130 | 261 | – | – | 2.1x faster than ksh93 | 2% |
-| a here-document of 200 lines, 50 times | **8.33** | 124 | 122 | 240 | 146 | 24.1 | 267 | 64.5 | 319 | 567 | – | – | 2.9x faster than ksh93 | 10% |
+| while read -r, 20,000 lines | **10.5** | 68.3 | 179 | 327 | 199 | 26.8 | 228 | 86.9 | 285 | 515 | – | – | 2.5x faster than ksh93 | 8% |
+| while IFS=: read -r a b c | **10.1** | 40.5 | 72.1 | 119 | 85.7 | 20.1 | 94.3 | 54.4 | 113 | 257 | – | – | 2.0x faster than ksh93 | 10% |
+| a here-document of 200 lines, 50 times | **8.27** | 127 | 105 | 195 | 125 | 17.1 | 219 | 62.8 | 187 | 432 | – | – | 2.1x faster than ksh93 | 8% |
 
 | programs | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| /bin/true, 500 times | 547 | 852 | 509 | 598 | 619 | **473** | 1,116 | 748 | 877 | 1,633 | – | – | 1.16x slower than ksh93 | 8% |
-| found in PATH, with a variable and a redirection | 406 | 602 | 345 | **132** | 497 | 407 | 644 | 500 | 675 | 1,024 | – | – | 3.1x slower than BusyBox ash | 7% |
-| ten in the background, then wait | 171 | 124 | 99.7 | **91.5** | 106 | 126 | 222 | 120 | 132 | 784 | – | – | 1.87x slower than BusyBox ash | 11% |
-| cat, head, wc, grep, sed, cut, tr, sort on a small file | 312 | 381 | 248 | **167** | 338 | 329 | 461 | 346 | 488 | 540 | – | – | 1.87x slower than BusyBox ash | 7% |
+| /bin/true, 500 times | **220** | 332 | 243 | 289 | 303 | 226 | 377 | 312 | 449 | 451 | – | – | tied with ksh93 | 6% |
+| found in PATH, with a variable and a redirection | 169 | 211 | 170 | **67.7** | 232 | 177 | 266 | 242 | 294 | 274 | – | – | 2.5x slower than BusyBox ash | 3% |
+| ten in the background, then wait | **26.0** | 55.0 | 34.9 | 34.6 | 45.7 | 47.5 | 77.2 | 41.7 | 59.6 | 148 | – | – | 1.33x faster than BusyBox ash | 4% |
+| cat, head, wc, grep, sed, cut, tr, sort on a small file | 114 | 142 | 97.3 | **59.3** | 142 | 113 | 149 | 137 | 161 | 156 | – | – | 1.92x slower than BusyBox ash | 4% |
 
 | other | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| eval | **9.33** | 63.6 | 20.3 | 25.6 | 42.1 | 32.1 | 40.6 | 60.1 | 53.0 | 567 | – | – | 2.2x faster than dash | 7% |
-| getopts | **11.3** | 41.8 | 11.5 | 16.6 | 75.0 | 13.4 | 27.9 | 36.1 | 72.9 | 238 | – | – | tied with dash | 6% |
-| test -f, -d, -s | **19.9** | 53.0 | 26.3 | 31.5 | 40.3 | 25.1 | 60.9 | 67.7 | 59.1 | 424 | – | – | 1.26x faster than ksh93 | 5% |
+| eval | **7.62** | 51.2 | 14.4 | 19.5 | 37.1 | 25.0 | 32.3 | 46.5 | 49.5 | 452 | – | – | 1.89x faster than dash | 2% |
+| getopts | **11.6** | 38.3 | 11.8 | 14.3 | 86.1 | 14.6 | 25.1 | 48.5 | 84.1 | 251 | – | – | tied with dash | 6% |
+| test -f, -d, -s | **17.3** | 45.1 | 19.8 | 25.8 | 46.0 | 22.7 | 52.8 | 76.5 | 54.6 | 397 | – | – | 1.14x faster than dash | 12% |
 
 | memory (KB) | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| at start | **1,184** | 3,660 | 1,852 | 1,672 | 2,228 | 3,388 | 3,780 | 2,888 | 6,936 | 5,076 | – | – | 1.41x smaller than BusyBox ash | 2% |
-| after 100,000 loops with strings | **1,256** | 3,692 | 1,852 | 1,736 | 2,292 | 3,408 | 3,792 | 2,880 | 8,580 | 6,156 | – | – | 1.38x smaller than BusyBox ash | 2% |
-| with 20,000 lines of functions loaded | 6,416 | 15,444 | **4,520** | 4,524 | 8,488 | 8,632 | 4,816 | 13,448 | 29,072 | 50,212 | – | – | 1.42x larger than dash | 2% |
-| with a 1 MB variable | 4,284 | 5,812 | 3,924 | **3,532** | 4,388 | 5,560 | 7,820 | 12,848 | 9,984 | 6,856 | – | – | 1.21x larger than BusyBox ash | 2% |
+| at start | **1,448** | 3,668 | 1,852 | 1,668 | 2,236 | 3,396 | 3,804 | 2,888 | 7,024 | 7,892 | – | – | 1.15x smaller than BusyBox ash | 2% |
+| after 100,000 loops with strings | **1,512** | 3,668 | 1,852 | 1,736 | 2,296 | 3,428 | 3,800 | 2,920 | 8,660 | 7,952 | – | – | 1.15x smaller than BusyBox ash | 2% |
+| with 20,000 lines of functions loaded | **2,708** | 15,512 | 4,520 | 4,524 | 8,492 | 8,616 | 4,812 | 13,404 | 29,156 | 53,212 | – | – | 1.67x smaller than dash | 2% |
+| with a 1 MB variable | 4,536 | 5,756 | 3,924 | **3,532** | 4,320 | 5,476 | 7,784 | 12,836 | 10,052 | 9,728 | – | – | 1.28x larger than BusyBox ash | 2% |
 
 | real scripts | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| autoconf's config.sub, 60 systems | 521 | 941 | 679 | **481** | 819 | 850 | 1,208 | 937 | 1,296 | 5,282 | – | – | tied with BusyBox ash | 14% |
-| GNU hello: configure --help | **41.2** | 81.8 | 107 | 51.4 | 72.3 | 58.0 | 94.0 | 94.1 | 96.8 | 293 | – | – | 1.25x faster than BusyBox ash | 15% |
-| GNU hello: configure, answers cached | **2,041** | 2,962 | 2,583 | 2,070 | 3,028 | 2,682 | 2,824 | – | 3,306 | 6,193 | – | – | tied with BusyBox ash | 10% |
-| zlib: configure | 463 | 578 | **448** | 544 | 524 | 466 | 575 | 496 | 521 | 596 | – | – | tied with dash | 6% |
-| ffmpeg: configure --list-decoders | **46.9** | 98.0 | 63.6 | 56.3 | 125 | 64.7 | 102 | 78.2 | 158 | 342 | – | – | 1.20x faster than BusyBox ash | 3% |
-| git's tests: t0000-basic, 92 checks | 2,721 | 2,635 | 2,500 | **2,463** | 2,581 | – | 2,764 | 2,475 | 2,556 | 3,058 | – | – | tied with BusyBox ash | 15% |
-| git's tests: t3070-wildmatch, 1,891 checks | **8,631** | 10,263 | 12,464 | 10,614 | 24,373 | – | 14,236 | 16,157 | 18,753 | 31,703 | – | – | 1.19x faster than bash | 7% |
-| testssl.sh, 25,000 lines of bash: --help | **103** | 173 | – | – | – | – | – | – | – | 953 | – | – | 1.68x faster than bash | 5% |
-| 226 one-liners any shell runs | 1,455 | 1,746 | 1,483 (224 of 226 right) | 735 (219 of 226 right) | 1,473 (224 of 226 right) | **1,400** | 2,074 (224 of 226 right) | 1,134 (224 of 226 right) | 2,309 (225 of 226 right) | 2,955 (225 of 226 right) | 1,833 (157 of 226 right) | 4,745 (62 of 226 right) | tied with ksh93 | 5% |
-| 113 one-liners for bash | **334** | 678 | 1,216 (17 of 113 right) | 278 (43 of 113 right) | 382 (67 of 113 right) | 555 (80 of 113 right) | 1,651 (86 of 113 right) | 476 (39 of 113 right) | 870 (97 of 113 right) | 1,102 (107 of 113 right) | 748 (13 of 113 right) | 2,262 (1 of 113 right) | 2.0x faster than bash | 5% |
+| autoconf's config.sub, 60 systems | 215 | 408 | 252 | **200** | 326 | 331 | 467 | 412 | 556 | 3,427 | – | – | tied with BusyBox ash | 10% |
+| GNU hello: configure --help | **25.2** | 50.1 | 77.7 | 31.7 | 47.9 | 30.0 | 59.3 | 52.7 | 67.4 | 218 | – | – | 1.19x faster than ksh93 | 3% |
+| GNU hello: configure, answers cached | 1,378 | 1,537 | 1,420 | **1,310** | 1,480 | 1,423 | 1,615 | – | 1,807 | 2,861 | – | – | 1.05x slower than BusyBox ash | 3% |
+| zlib: configure | **338** | 373 | 346 | 338 | 371 | 375 | 391 | 385 | 373 | 415 | – | – | tied with BusyBox ash | 5% |
+| ffmpeg: configure --list-decoders | **47.4** | 121 | 93.9 | 91.3 | 165 | 91.9 | 141 | 114 | 173 | 389 | – | – | 1.92x faster than BusyBox ash | 10% |
+| git's tests: t0000-basic, 92 checks | 4,014 | 4,368 | 4,270 | **3,850** | 4,920 | – | 4,456 | 4,793 | 6,108 | 5,401 | – | – | tied with BusyBox ash | 7% |
+| git's tests: t3070-wildmatch, 1,891 checks | 7,117 | 10,332 | 7,503 | **5,519** | 14,642 | – | 9,563 | 8,789 | 12,683 | 17,740 | – | – | 1.29x slower than BusyBox ash | 8% |
+| testssl.sh, 25,000 lines of bash: --help | **35.0** | 76.3 | – | – | – | – | – | – | – | 291 | – | – | 2.2x faster than bash | 5% |
+| 226 one-liners any shell runs | 405 | 592 | 506 (224 of 226 right) | 205 (219 of 226 right) | 485 (224 of 226 right) | **401** | 659 (224 of 226 right) | 377 (224 of 226 right) | 656 (225 of 226 right) | 565 (225 of 226 right) | 464 (157 of 226 right) | 1,895 (62 of 226 right) | tied with ksh93 | 5% |
+| 113 one-liners for bash | **101** | 211 | 1,072 (17 of 113 right) | 75.0 (44 of 113 right) | 107 (67 of 113 right) | 131 (80 of 113 right) | 1,186 (86 of 113 right) | 116 (39 of 113 right) | 250 (97 of 113 right) | 214 (107 of 113 right) | 224 (13 of 113 right) | 950 (1 of 113 right) | 2.1x faster than bash | 5% |
 
 | size (KB) | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | bsh against the best other | noise |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|--:|
-| the program, stripped | 1,098 | 1,412 | **127** | 2,075 | 303 | 1,399 | 953 | 435 | 2,035 | 7,872 | 14,674 | 81,546 | 8.7x larger than dash | 2% |
+| the program, stripped | 1,377 | 1,412 | **127** | 2,075 | 303 | 1,399 | 953 | 435 | 2,035 | 7,872 | 14,674 | 81,546 | 10.9x larger than dash | 2% |
 
 ## Versions
 
