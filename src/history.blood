@@ -1,0 +1,288 @@
+/// The lines typed at the prompt: kept, listed, written to $HISTFILE, and brought back with `!`.
+namespace bsh
+
+priv fn setting(mut sh: Sh, name: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    let id = sh.c.find(name)
+    if id == NONE || id.to_u64() >= sh.vars.len() { return o }
+    let v = sh.vars[id.to_u64()].val
+    if v.tag != TAG_UNSET { push_val(mut o, sh.heap, v) }
+    o
+}
+
+/// Before the start-up files, which may change these.
+pub fn history_defaults(mut sh: Sh) needs { Sys } {
+    sh.o.history = true
+    sh.o.histexpand = !sh.o.posix
+    let file = std.bytes.Bytes.new()
+    push_val(mut file, sh.heap, sh.vars[V_HOME.to_u64()].val)
+    file.push_str(if sh.o.posix { "/.sh_history" } else { "/.bash_history" })
+    for (name, value) in [("HISTFILE", file), ("HISTSIZE", bytes_of(b"500"))] {
+        let id = sh.c.intern(name)
+        grow_vars(mut sh)
+        if sh.vars[id.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, id, value) }
+    }
+}
+
+priv fn most(mut sh: Sh) -> u64 {
+    let n = plain_int(setting(mut sh, b"HISTSIZE")) ?? 1000000
+    if n < 0 { 1000000 } else { n.to_u64() }
+}
+
+pub fn load_history(mut sh: Sh) needs { Sys } {
+    let name = setting(mut sh, b"HISTFILE")
+    if name.len() == 0 || !sh.o.history { return }
+    let f = open_at(name, 0)
+    if f < 0 { return }
+    if stat_fd(f).kind() == 0x8000 {
+        let t = whole_file(f)
+        let i: u64 = 0
+        while i < t.len() {
+            let e = std.bytes.find_byte(t, i, t.len(), '\n')
+            if e > i { sh.past.push(bytes_of(t.view_of()[i..e])) }
+            i = e + 1
+        }
+    }
+    close_fd(f)
+    trim_history(mut sh)
+    sh.saved = sh.past.len()
+}
+
+priv fn trim_history(mut sh: Sh) {
+    let limit = most(mut sh)
+    if sh.past.len() <= limit { return }
+    let gone = sh.past.len() - limit
+    let left: Vec<std.bytes.Bytes> = []
+    for i in gone..sh.past.len() { left.push(sh.past[i].clone()) }
+    sh.past = move left
+    sh.past_from += gone
+    sh.saved = if sh.saved > gone { sh.saved - gone } else { 0 }
+}
+
+/// A command over several lines as one: `; ` where a line ended a command, a space where it didn't. Lines inside quotes
+/// and here-documents stay.
+priv fn joined(t: [u8]) -> std.bytes.Bytes {
+    if std.bytes.find_byte(t, 0, t.len(), '\n') >= t.len() || std.bytes.find(t, 0, t.len(), b"<<") < t.len() {
+        // bash keeps the end of the last line too when a here-document is in it.
+        return if std.bytes.find_byte(t, 0, t.len(), '\n') < t.len() { join_bytes(t, b"\n") } else { bytes_of(t) }
+    }
+    let o = std.bytes.Bytes.new()
+    let q: u8 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let ch = t[i]
+        if ch == '\\' && q != '\'' && i + 1 < t.len() {
+            if t[i + 1] != '\n' { o.push_bytes(t[i..i + 2]) }
+            i += 2
+            continue
+        }
+        if q == 0 && (ch == '\'' || ch == '"') { q = ch } else if ch == q { q = 0 }
+        if ch != '\n' || q != 0 {
+            o.push_byte(ch)
+            i += 1
+            continue
+        }
+        let w = words_of(o)
+        let open = w.len() == 0
+        if w.len() > 0 {
+            let x = o.view_of()[w[w.len() - 1].0..w[w.len() - 1].1]
+            open = is_meta(x[x.len() - 1]) && x[x.len() - 1] != ')'
+            for k in ["do", "then", "else", "elif", "{", "in", "if", "while", "until", "!"] { if std.bytes.eq(x, k) { open = true } }
+            if x[x.len() - 1] == ')' && x[0] == '(' { open = true }
+        }
+        o.push_str(if open { " " } else { "; " })
+        i += 1
+    }
+    o
+}
+
+/// Keeps a line, unless $HISTCONTROL says otherwise.
+pub fn remember(mut sh: Sh, t: [u8]) {
+    if !sh.o.history || t.trim_ascii().len() == 0 { return }
+    let how = setting(mut sh, b"HISTCONTROL")
+    let i: u64 = 0
+    while i < how.len() {
+        let e = std.bytes.find_byte(how, i, how.len(), ':')
+        let w = how.view_of()[i..e]
+        let both = std.bytes.eq(w, b"ignoreboth")
+        if (both || std.bytes.eq(w, b"ignorespace")) && is_blank(t[0]) { return }
+        if (both || std.bytes.eq(w, b"ignoredups")) && sh.past.len() > 0 && std.bytes.eq(sh.past[sh.past.len() - 1], t) { return }
+        i = e + 1
+    }
+    sh.past.push(joined(t))
+    trim_history(mut sh)
+}
+
+/// At the end of the shell: adds this session's lines to the file. Only the owner can read a file made here.
+pub fn save_history(mut sh: Sh) needs { Sys } {
+    if !sh.o.history || sh.saved >= sh.past.len() { return }
+    let name = setting(mut sh, b"HISTFILE")
+    if name.len() == 0 { return }
+    let c = cpath(name)
+    let f = Sys.sc_at(SYS_OPENAT, AT_CWD, c.view_of(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0x180)
+    if f < 0 { return }
+    let o = std.bytes.Bytes.new()
+    for i in sh.saved..sh.past.len() {
+        o.push_bytes(sh.past[i])
+        o.push_byte('\n')
+    }
+    let _ = write_all(f, o)
+    close_fd(f)
+    sh.saved = sh.past.len()
+}
+
+/// `history`, `history 5` and `history -c`.
+pub fn history(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let n = sh.past.len()
+    let show = n
+    if sh.args.len() > am + 1 {
+        let a = bytes_of(arg(sh, am + 1))
+        if std.bytes.eq(a, b"-c") && sh.args.len() == am + 2 {
+            sh.past.clear()
+            sh.past_from = 0
+            sh.saved = 0
+            return 0
+        }
+        if a.len() > 0 && a.byte(0) == '-' { return refuse(mut sh, "this option of history") }
+        if sh.args.len() > am + 2 {
+            complain(mut sh, b"history: too many arguments")
+            return 1
+        }
+        let .Some(k) = plain_int(a) else {
+            complain_at(mut sh, "history", a, ": numeric argument required")
+            return 1
+        }
+        if k >= 0 && k.to_u64() < n { show = k.to_u64() }
+    }
+    for i in n - show..n {
+        let b = std.bytes.Bytes.new()
+        b.push_u64(sh.past_from + i + 1)
+        for _ in b.len()..5 { sh.out.push_byte(' ') }
+        sh.out.push_bytes(b)
+        sh.out.push_str("  ")
+        sh.out.push_bytes(sh.past[i])
+        sh.out.push_byte('\n')
+    }
+    0
+}
+
+/// The words of a line, roughly as the shell reads them.
+priv fn words_of(t: [u8]) -> Vec<(u64, u64)> {
+    let r: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < t.len() {
+        while i < t.len() && (is_blank(t[i]) || t[i] == '\n') { i += 1 }
+        if i >= t.len() { break }
+        let from = i
+        if is_meta(t[i]) { while i < t.len() && is_meta(t[i]) { i += 1 } } else {
+            let q: u8 = 0
+            while i < t.len() {
+                let ch = t[i]
+                if q == 0 && (is_blank(ch) || ch == '\n' || is_meta(ch)) { break }
+                if ch == '\\' && q != '\'' { i += 1 } else if q == 0 && (ch == '\'' || ch == '"') { q = ch } else if ch == q { q = 0 }
+                i += 1
+            }
+            if i > t.len() { i = t.len() }
+        }
+        r.push((from, i))
+    }
+    r
+}
+priv fn is_meta(ch: u8) -> bool { ch == '|' || ch == '&' || ch == ';' || ch == '<' || ch == '>' || ch == '(' || ch == ')' }
+
+/// Puts lines of the history in place of `!!`, `!5`, `!-2`, `!text`, `!?text?`, and their words in place of `!$` and its
+/// like. None when there is nothing to run: no such line, or a form that bsh doesn't know.
+pub fn recall(mut sh: Sh, t: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
+    if !sh.o.histexpand || std.bytes.find_byte(t, 0, t.len(), '!') >= t.len() && (t.len() == 0 || t[0] != '^') { return .Some(bytes_of(t)) }
+    if t[0] == '^' {
+        let _ = refuse(mut sh, "^old^new")
+        return .None
+    }
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let single = false
+    let double = false
+    let used = false
+    while i < t.len() {
+        let ch = t[i]
+        if ch == '\\' && !single && i + 1 < t.len() {
+            o.push_bytes(t[i..i + 2])
+            i += 2
+            continue
+        }
+        if ch == '\'' && !double { single = !single }
+        if ch == '"' && !single { double = !double }
+        let next = if i + 1 < t.len() { t[i + 1] } else { ' ' }
+        if ch != '!' || single || is_blank(next) || next == '\n' || next == '=' || next == '(' || (next == '"' && double) || (i > 0 && (t[i - 1] == '$' || t[i - 1] == '{' || t[i - 1] == '[')) {
+            o.push_byte(ch)
+            i += 1
+            continue
+        }
+        let from = i
+        i += 1
+        let n = sh.past.len()
+        let k: Option<u64> = .None
+        let word = false
+        if next == '!' {
+            i += 1
+            if n > 0 { k = .Some(n - 1) }
+        } else if next == '$' || next == '^' || next == '*' {
+            word = true
+            if n > 0 { k = .Some(n - 1) }
+        } else if is_digit(next) || (next == '-' && i + 1 < t.len() && is_digit(t[i + 1])) {
+            let back = next == '-'
+            if back { i += 1 }
+            let v: u64 = 0
+            while i < t.len() && is_digit(t[i]) && v < 100000000 {
+                v = v * 10 + (t[i] - '0').to_u64()
+                i += 1
+            }
+            if back { if v > 0 && v <= n { k = .Some(n - v) } } else if v > sh.past_from && v - sh.past_from <= n { k = .Some(v - sh.past_from - 1) }
+        } else {
+            let any = next == '?'
+            if any { i += 1 }
+            let a = i
+            while i < t.len() && t[i] != '\n' && (if any { t[i] != '?' } else { !is_blank(t[i]) && !is_meta(t[i]) && t[i] != ':' && !(double && t[i] == '"') }) { i += 1 }
+            let want = t[a..i]
+            if any && i < t.len() && t[i] == '?' { i += 1 }
+            let j = n
+            while j > 0 && k is .None {
+                j -= 1
+                if (if any { std.bytes.find(sh.past[j], 0, sh.past[j].len(), want) < sh.past[j].len() } else { sh.past[j].view_of().starts_with(want) }) { k = .Some(j) }
+            }
+        }
+        let .Some(at) = k else {
+            let b = bytes_of(t[from..i + (if word { 1 } else { 0 })])
+            b.push_str(": event not found")
+            complain(mut sh, b)
+            sh.status = 1
+            return .None
+        }
+        used = true
+        let line = sh.past[at].clone()
+        let pick: u8 = 0
+        if word {
+            pick = next
+            i += 1
+        } else if i + 1 < t.len() && t[i] == ':' && (t[i + 1] == '$' || t[i + 1] == '^' || t[i + 1] == '*') {
+            pick = t[i + 1]
+            i += 2
+        } else if i + 1 < t.len() && t[i] == ':' {
+            let _ = refuse(mut sh, "this form of !")
+            return .None
+        }
+        if pick == 0 { o.push_bytes(line) } else {
+            let w = words_of(line)
+            if pick == '$' { if w.len() > 0 { o.push_bytes(line.view_of()[w[w.len() - 1].0..w[w.len() - 1].1]) } } else if w.len() > 1 {
+                let end = if pick == '^' { w[1].1 } else { w[w.len() - 1].1 }
+                o.push_bytes(line.view_of()[w[1].0..end])
+            } else if pick == '^' {
+                complain(mut sh, b":^: bad word specifier")
+                sh.status = 1
+                return .None
+            }
+        }
+    }
+    if used { err_text(mut sh, o) }
+    .Some(move o)
+}

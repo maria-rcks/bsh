@@ -1,0 +1,455 @@
+/// The line editor of the prompt: the keys of readline's emacs mode that hands know, and the history they walk through.
+///
+/// The terminal gives bare keys only while a line is typed. The line is drawn anew after each key, or after the last one
+/// when several are waiting. Keys are read one by one, because what is typed ahead belongs to the program that runs next.
+namespace bsh
+
+@derive(Copy)
+priv struct Spot { row: u64, col: u64 }
+
+pub struct Edit {
+    b: std.bytes.Bytes
+    at: u64
+    killed: std.bytes.Bytes
+    chain: bool // the last key killed text too, so the next one adds to it
+    undo: Vec<(std.bytes.Bytes, u64)>
+    typing: bool // the last key typed a letter: letters in a row are undone together
+    head: std.bytes.Bytes // the last line of the prompt
+    row: u64 // where the cursor stands, counted from the prompt's row
+    cols: u64
+    utf8: bool
+    place: u64 // in the history; its length means the new line
+    drafts: Vec<(u64, std.bytes.Bytes)> // lines that were changed on the way through the history
+}
+
+/// The columns a character takes.
+priv fn wide(c: u32) -> u64 {
+    if c < 0x300 { return 1 }
+    if c < 0x370 || (c >= 0x200b && c < 0x2010) || (c >= 0xfe00 && c < 0xfe10) || (c >= 0x20d0 && c < 0x2100) { return 0 }
+    if (c >= 0x1100 && c < 0x1160) || (c >= 0x2e80 && c < 0xa4d0 && c != 0x303f) || (c >= 0xac00 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) { return 2 }
+    if (c >= 0xfe30 && c < 0xfe70) || (c >= 0xff00 && c < 0xff61) || (c >= 0xffe0 && c < 0xffe7) || (c >= 0x1f300 && c < 0x1f650) || (c >= 0x1f900 && c < 0x1fa00) || (c >= 0x20000 && c < 0x3fffe) { return 2 }
+    1
+}
+
+priv fn code_at(b: [u8], i: u64, n: u64) -> u32 {
+    if n == 1 { return b[i].to_u32() }
+    let c = b[i].to_u32() & (if n == 2 { 0x1f } else if n == 3 { 0xf } else { 7 })
+    for k in 1..n { c = (c << 6) | (b[i + k].to_u32() & 0x3f) }
+    c
+}
+
+/// Goes over text from a place on the screen, adds to `o` what shows it, and answers where that ends.
+priv fn lay(e: Edit, t: [u8], from: Spot, prompt: bool, mut o: std.bytes.Bytes) -> Spot {
+    let p = from
+    let i: u64 = 0
+    let hidden = false
+    while i < t.len() {
+        let ch = t[i]
+        if prompt && (ch == 1 || ch == 2) {
+            hidden = ch == 1
+            i += 1
+            continue
+        }
+        if prompt && (hidden || ch == 27) {
+            // Colours take no room, whether the prompt says so or not.
+            let end = i + 1
+            if !hidden && end < t.len() && t[end] == '[' {
+                end += 1
+                while end < t.len() && (t[end] < '@' || t[end] > '~') { end += 1 }
+                if end < t.len() { end += 1 }
+            }
+            o.push_bytes(t[i..end])
+            i = end
+            continue
+        }
+        if ch == '\n' {
+            o.push_str("\x1b[K\n")
+            p.row += 1
+            p.col = 0
+            i += 1
+            continue
+        }
+        let n = char_len(t, i, e.utf8)
+        let control = ch < 32 || ch == 127
+        let w = if control { 2 } else { wide(code_at(t, i, n)) }
+        if p.col + w > e.cols {
+            p.row += 1
+            p.col = 0
+        }
+        if control {
+            o.push_byte('^')
+            o.push_byte(ch ^ 64)
+        } else { o.push_bytes(t[i..i + n]) }
+        p.col += w
+        i += n
+    }
+    p
+}
+
+priv fn move_by(mut o: std.bytes.Bytes, n: u64, how: u8) {
+    if n == 0 { return }
+    o.push_str("\x1b[")
+    o.push_u64(n)
+    o.push_byte(how)
+}
+
+/// Draws the prompt's last line and the text, and puts the cursor in its place.
+priv fn draw(mut e: Edit) needs { Sys } {
+    let o = std.bytes.Bytes.new()
+    move_by(mut o, e.row, 'A')
+    o.push_byte('\r')
+    let start = lay(e, e.head, Spot { row: 0, col: 0 }, true, mut o)
+    let here = lay(e, e.b.view_of()[0..e.at], start, false, mut o)
+    let end = lay(e, e.b.view_of()[e.at..], here, false, mut o)
+    if end.col == e.cols {
+        // The terminal waits at the edge: a space takes it to the next row.
+        o.push_str(" \r")
+        end = Spot { row: end.row + 1, col: 0 }
+    }
+    if here.col == e.cols { here = Spot { row: here.row + 1, col: 0 } }
+    o.push_str("\x1b[J")
+    move_by(mut o, end.row - here.row, 'A')
+    o.push_byte('\r')
+    move_by(mut o, here.col, 'C')
+    e.row = here.row
+    let _ = write_all(2, o)
+}
+
+priv fn before(e: Edit, i: u64) -> u64 {
+    if i == 0 { return 0 }
+    let k = i - 1
+    while e.utf8 && k > 0 && (e.b.byte(k) & 0xc0) == 0x80 { k -= 1 }
+    k
+}
+priv fn after(e: Edit, i: u64) -> u64 { if i >= e.b.len() { i } else { i + char_len(e.b, i, e.utf8) } }
+
+priv fn in_word(ch: u8) -> bool { is_digit(ch) || (ch | 32) >= 'a' && (ch | 32) <= 'z' || ch >= 0x80 }
+priv fn word_left(e: Edit) -> u64 {
+    let i = e.at
+    while i > 0 && !in_word(e.b.byte(i - 1)) { i -= 1 }
+    while i > 0 && in_word(e.b.byte(i - 1)) { i -= 1 }
+    i
+}
+priv fn word_right(e: Edit) -> u64 {
+    let i = e.at
+    while i < e.b.len() && !in_word(e.b.byte(i)) { i += 1 }
+    while i < e.b.len() && in_word(e.b.byte(i)) { i += 1 }
+    i
+}
+priv fn blank_left(e: Edit) -> u64 {
+    let i = e.at
+    while i > 0 && is_blank(e.b.byte(i - 1)) { i -= 1 }
+    while i > 0 && !is_blank(e.b.byte(i - 1)) { i -= 1 }
+    i
+}
+
+/// Puts `t` in place of the text between two places. The cursor stands behind it.
+priv fn change(mut e: Edit, from: u64, to: u64, t: [u8]) {
+    if e.undo.len() > 500 { e.undo.clear() }
+    e.undo.push((e.b.clone(), e.at))
+    let n = bytes_of(e.b.view_of()[0..from])
+    n.push_bytes(t)
+    n.push_bytes(e.b.view_of()[to..])
+    e.b = move n
+    e.at = from + t.len()
+}
+
+/// Cuts text out for Ctrl+Y.
+priv fn cut_out(mut e: Edit, from: u64, to: u64, chained: bool) {
+    if from == to { return }
+    let t = bytes_of(e.b.view_of()[from..to])
+    e.killed = if !chained { move t } else if to == e.at { join_bytes(t, e.killed) } else { join_bytes(e.killed, t) }
+    change(mut e, from, to, b"")
+    e.chain = true
+}
+
+/// Goes to another line of the history. What was changed on the way stays until a line runs.
+priv fn to_line(mut e: Edit, past: Vec<std.bytes.Bytes>, to: u64) {
+    if to > past.len() || to == e.place { return }
+    let left: Vec<(u64, std.bytes.Bytes)> = []
+    let next = if to < past.len() { past[to].clone() } else { std.bytes.Bytes.new() }
+    for d in e.drafts { if d.0 == to { next = d.1.clone() } else if d.0 != e.place { left.push((d.0, d.1.clone())) } }
+    left.push((e.place, e.b.clone()))
+    e.drafts = move left
+    e.place = to
+    e.at = next.len()
+    e.b = move next
+    e.undo.clear()
+}
+
+priv fn key(mut sh: Sh) -> i64 needs { Sys } {
+    let one: [u8; 1] = [0]
+    while true {
+        let n = Sys.sc_read(SYS_READ, 0, mut one)
+        if n > 0 { return one[0].to_i64() }
+        if n != -4 { return -1 }
+        // A signal for the shell itself, such as one from `kill`.
+        if Sys.g_pending() != 0 { return 3 }
+    }
+    let _ = sh
+    -1
+}
+
+priv fn waiting(ms: i64) -> bool needs { Sys } {
+    let set: [i32; 2] = [0, 1]
+    Sys.sc_poll(SYS_POLL, mut set, 1, ms) > 0
+}
+
+/// The rest of a key that begins with Escape, as one number: a letter, or a letter and the number in front of it.
+priv fn escape(mut sh: Sh) -> (u8, u64) needs { Sys } {
+    let a = key(mut sh)
+    if a != 91 && a != 79 { return (if a < 0 { 0 } else { a.to_u8() }, 1000) }
+    let n: u64 = 0
+    while true {
+        let c = key(mut sh)
+        if c < 0 { return (0, 0) }
+        let ch = c.to_u8()
+        if is_digit(ch) { n = (n * 10 + (ch - '0').to_u64()) % 1000 } else if ch == ';' { n = 0 } else { return (ch, n) }
+    }
+    (0, 0)
+}
+
+/// Text that the terminal pasted, up to the mark at its end. It is never run by itself.
+priv fn pasted(mut sh: Sh) -> std.bytes.Bytes needs { Sys } {
+    let t = std.bytes.Bytes.new()
+    while true {
+        let c = key(mut sh)
+        if c < 0 { break }
+        t.push_byte(if c == 13 { '\n' } else { c.to_u8() })
+        if c == 126 && t.len() >= 6 && std.bytes.eq(t.view_of()[t.len() - 6..], b"\x1b[201~") {
+            t.truncate(t.len() - 6)
+            break
+        }
+    }
+    t
+}
+
+/// Ctrl+R: looks backwards for a line that holds what is typed. Answers the key that ended the search, 0 for none.
+priv fn search(mut sh: Sh, mut e: Edit, past: Vec<std.bytes.Bytes>) -> i64 needs { Sys } {
+    let want = std.bytes.Bytes.new()
+    let old = (e.b.clone(), e.at, e.place, e.head.clone())
+    let failed = false
+    // The search goes on at this line, and in it at this place or before.
+    let from = past.len()
+    let col: u64 = 0
+    while true {
+        e.head = bytes_of(if failed { b"(failed reverse-i-search)`"[..] } else { b"(reverse-i-search)`"[..] })
+        e.head.push_bytes(want)
+        e.head.push_str("': ")
+        if !waiting(0) { draw(mut e) }
+        let k = key(mut sh)
+        if k == 7 || k == 3 || k < 0 {
+            e.b = old.0.clone()
+            e.at = old.1
+            e.place = old.2
+            e.head = old.3.clone()
+            return if k == 7 { 0 } else { k }
+        }
+        if k == 127 || k == 8 {
+            if want.len() > 0 {
+                let n = want.len() - 1
+                while n > 0 && e.utf8 && (want.byte(n) & 0xc0) == 0x80 { n -= 1 }
+                want.truncate(n)
+            }
+            from = past.len()
+        } else if k == 18 {
+            if from < past.len() {
+                if col > 0 { col -= 1 } else if from > 0 {
+                    from -= 1
+                    col = past[from].len()
+                } else {
+                    failed = true
+                    continue
+                }
+            }
+        } else if k < 32 {
+            e.head = old.3.clone()
+            return k
+        } else { want.push_byte(k.to_u8()) }
+        failed = false
+        if want.len() == 0 { continue }
+        let i = from
+        let c = col
+        if i >= past.len() {
+            if past.len() == 0 {
+                failed = true
+                continue
+            }
+            i = past.len() - 1
+            c = past[i].len()
+        }
+        let hit = false
+        while !hit {
+            if past[i].view_of()[c..].starts_with(want) { hit = true } else if c > 0 { c -= 1 } else if i > 0 {
+                i -= 1
+                c = past[i].len()
+            } else { break }
+        }
+        failed = !hit
+        if hit {
+            from = i
+            col = c
+            e.b = past[i].clone()
+            e.at = c
+            e.place = i
+        }
+    }
+    0
+}
+
+/// The terminal's settings while a line is typed: no echo, no lines, no signals from keys.
+priv fn bare_keys(mut sh: Sh, on: bool) needs { Sys } {
+    let t = sh.term
+    if on {
+        t[0] = t[0] & ~0x540
+        t[1] = t[1] & ~(0x800b << 32)
+        // At least one byte at a time, without a limit on how long that takes.
+        t[2] = (t[2] & 0x0000_ffff_ffff_ffff) | (1 << 56)
+    }
+    let _ = Sys.sc_ioctl(SYS_IOCTL, sh.tty, 0x5403, mut t)
+}
+
+/// Whether the terminal can do what the editor needs.
+pub fn can_edit(sh: Sh) -> bool {
+    if sh.tty < 0 || sh.plain { return false }
+    let id = sh.c.find(b"TERM")
+    if id == NONE || id.to_u64() >= sh.vars.len() { return false }
+    let v = sh.vars[id.to_u64()].val
+    if v.tag < TAG_BIG { return false }
+    let t = std.bytes.Bytes.new()
+    push_val(mut t, sh.heap, v)
+    !std.bytes.eq(t, b"dumb")
+}
+
+/// Reads one line with the editor and adds it to `line`, with its newline. `prompt` is on the screen's last row.
+pub fn edit_line(mut sh: Sh, prompt: [u8], mut line: std.bytes.Bytes) -> Typed needs { Sys } {
+    let size: [i64; 1] = [0]
+    let cols: u64 = 80
+    if Sys.sc_ioctl(SYS_IOCTL, sh.tty, 0x5413, mut size) == 0 && ((size[0] >> 16) & 0xffff) > 0 { cols = ((size[0] >> 16) & 0xffff).to_u64() }
+    let nl = if std.bytes.rfind_byte(prompt, '\n') is .Some(x) { x + 1 } else { 0 }
+    let e = Edit { b: std.bytes.Bytes.new(), at: 0, killed: sh.killring.clone(), chain: false, undo: [], typing: false, head: bytes_of(prompt[nl..]), row: 0, cols, utf8: sh.utf8, place: sh.past.len(), drafts: [] }
+    let past = std.mem.replace(mut sh.past, [])
+    bare_keys(mut sh, true)
+    let above = std.bytes.Bytes.new()
+    for ch in prompt[0..nl] { if ch != 1 && ch != 2 { above.push_byte(ch) } }
+    // Pasted text comes between marks then.
+    above.push_str("\x1b[?2004h")
+    let _ = write_all(2, above)
+    draw(mut e)
+    let got = Typed.Line
+    let held: i64 = 0
+    while true {
+        let k = if held != 0 { held } else { key(mut sh) }
+        held = 0
+        let chained = e.chain
+        let typing = e.typing
+        e.chain = false
+        e.typing = false
+        if k == 13 || k == 10 { break }
+        if k < 0 || (k == 4 && e.b.len() == 0) {
+            got = .End
+            break
+        }
+        if k == 3 {
+            got = .Cut
+            break
+        }
+        let len = e.b.len()
+        match k {
+            1 => e.at = 0, 5 => e.at = len, 2 => e.at = before(e, e.at), 6 => e.at = after(e, e.at)
+            4 => {
+                let to = after(e, e.at)
+                if to > e.at { change(mut e, e.at, to, b"") }
+            }
+            8 | 127 => {
+                let from = before(e, e.at)
+                if from < e.at { change(mut e, from, e.at, b"") }
+            }
+            11 => cut_out(mut e, e.at, len, chained), 21 => cut_out(mut e, 0, e.at, chained)
+            23 => {
+                let from = blank_left(e)
+                cut_out(mut e, from, e.at, chained)
+            }
+            25 => {
+                let t = e.killed.clone()
+                change(mut e, e.at, e.at, t)
+            }
+            20 => if e.at > 0 && len > 1 {
+                let mid = if e.at == len { before(e, e.at) } else { e.at }
+                let from = before(e, mid)
+                let to = after(e, mid)
+                if from < mid {
+                    let t = join_bytes(e.b.view_of()[mid..to], e.b.view_of()[from..mid])
+                    change(mut e, from, to, t)
+                }
+            }
+            31 => if e.undo.len() > 0 {
+                let u = e.undo[e.undo.len() - 1].0.clone()
+                e.at = e.undo[e.undo.len() - 1].1
+                e.b = move u
+                e.undo.truncate(e.undo.len() - 1)
+            }
+            12 => {
+                let _ = write_all(2, b"\x1b[H\x1b[2J")
+                e.row = 0
+            }
+            16 => if e.place > 0 {
+                let to = e.place - 1
+                to_line(mut e, past, to)
+            }
+            14 => {
+                let to = e.place + 1
+                to_line(mut e, past, to)
+            }
+            18 => held = search(mut sh, mut e, past)
+            27 => {
+                let (ch, n) = escape(mut sh)
+                let alone = n == 1000
+                if ch == 'A' && !alone && e.place > 0 {
+                    let to = e.place - 1
+                    to_line(mut e, past, to)
+                } else if ch == 'B' && !alone {
+                    let to = e.place + 1
+                    to_line(mut e, past, to)
+                } else if (ch == 'C' && n == 5) || (alone && ch == 'f') { e.at = word_right(e) } else if (ch == 'D' && n == 5) || (alone && ch == 'b') { e.at = word_left(e) } else if ch == 'C' && !alone { e.at = after(e, e.at) } else if ch == 'D' && !alone { e.at = before(e, e.at) } else if (ch == 'H' && !alone) || (ch == '~' && (n == 1 || n == 7)) { e.at = 0 } else if (ch == 'F' && !alone) || (ch == '~' && (n == 4 || n == 8)) { e.at = len } else if ch == '~' && n == 3 {
+                    let to = after(e, e.at)
+                    if to > e.at { change(mut e, e.at, to, b"") }
+                } else if ch == '~' && n == 200 {
+                    let t = pasted(mut sh)
+                    change(mut e, e.at, e.at, t)
+                } else if alone && ch == 'd' {
+                    let to = word_right(e)
+                    cut_out(mut e, e.at, to, chained)
+                } else if alone && (ch == 127 || ch == 8) {
+                    let from = word_left(e)
+                    cut_out(mut e, from, e.at, chained)
+                } else if alone && ch == '<' { to_line(mut e, past, 0) } else if alone && ch == '>' { to_line(mut e, past, past.len()) }
+            }
+            _ => if k >= 32 {
+                let t = std.bytes.Bytes.new()
+                t.push_byte(k.to_u8())
+                // The rest of a character of several bytes.
+                let more: u32 = if !e.utf8 || k < 0xc0 { 0 } else if k < 0xe0 { 1 } else if k < 0xf0 { 2 } else { 3 }
+                for _ in 0..more {
+                    let c = key(mut sh)
+                    if c >= 0 { t.push_byte(c.to_u8()) }
+                }
+                change(mut e, e.at, e.at, t)
+                if typing { e.undo.truncate(e.undo.len() - 1) }
+                e.typing = true
+            }
+        }
+        if held == 0 && !waiting(0) { draw(mut e) }
+    }
+    e.at = e.b.len()
+    draw(mut e)
+    let _ = write_all(2, if got == .Cut { b"^C\x1b[?2004l\r"[..] } else if got == .End { b"\x1b[?2004l\r"[..] } else { b"\n\x1b[?2004l\r"[..] })
+    bare_keys(mut sh, false)
+    sh.killring = e.killed.clone()
+    sh.past = move past
+    if got == .Line {
+        line.push_bytes(e.b)
+        line.push_byte('\n')
+    }
+    got
+}

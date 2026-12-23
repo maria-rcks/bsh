@@ -24,7 +24,7 @@ Fastest of twelve shells in 47 of 69 tests, tied in 9, behind in 13. Behind is m
 | One-liners like the ones people type | 339 of 339 |
 | [Oils](https://oils.pub)' test cases for bash's language | 2,491 of 2,609 |
 
-What bsh can't do yet it refuses, before that command does anything. It has a simple prompt with job control, without history, completion or line editing so far. [STATUS.md](STATUS.md) lists what is missing and what differs, [DESIGN.md](DESIGN.md) says how it works.
+What bsh can't do yet it refuses, before that command does anything. Its prompt has line editing, history and job control, but no completion yet. [STATUS.md](STATUS.md) lists what is missing and what differs, [DESIGN.md](DESIGN.md) says how it works.
 
 ## Build
 

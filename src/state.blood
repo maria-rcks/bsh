@@ -384,4 +384,9 @@ pub struct Sh {
     mates: Vec<Mate>
     stops: u32
     warned: u64 // the line at which the user heard of stopped jobs
+    plain: bool // no line editor
+    past: Vec<std.bytes.Bytes> // the history
+    killring: std.bytes.Bytes
+    saved: u64 // how many lines of `past` are in the file
+    past_from: u64 // how many older ones are gone
 }

@@ -34,7 +34,7 @@ pub fn needs_process(sh: Sh, b: u32, am: u64) -> bool {
             }
             false
         }
-        54 => n > 1, 56 => n > 1, 58 => false, 63 | 64 => false, 52 => true, _ => true
+        54 => n > 1, 56 => n > 1, 58 => false, 63 | 64 | 66 => false, 52 => true, _ => true
     }
 }
 
@@ -49,7 +49,7 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         35 => complete(mut sh, am), 36 => refuse(mut sh, "compopt"), 37 => refuse(mut sh, "bind")
         40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
-        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am)
+        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am), 66 => history(mut sh, am)
         _ => refuse(mut sh, "this builtin")
     }
 }

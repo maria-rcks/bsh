@@ -1,6 +1,6 @@
 # Status
 
-bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at a terminal shows a simple prompt: it reads lines, runs them, and has job control: Ctrl+C, Ctrl+Z, `fg`, `bg`, `jobs` and `%1`. History, completion and line editing are missing. It is young: don't trust it with a machine you need.
+bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at a terminal shows a prompt with job control (Ctrl+C, Ctrl+Z, `fg`, `bg`, `jobs`, `%1`), history (`$HISTFILE`, `!!` and its relatives) and the usual keys of readline's emacs mode, Ctrl+R included. Completion, `~/.inputrc` and vi mode are missing: Tab does nothing. The editor needs a terminal; with `TERM=dumb` or `--noediting` lines are read as the terminal gives them. The history file only grows, `$HISTFILESIZE` is ignored. It is young: don't trust it with a machine you need.
 
 ## Build
 
@@ -26,6 +26,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 |---|---|
 | Our own, `test/*.sh` | 124 of 124 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
+| Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 15 of 15 |
 | Oils' spec files for bash's language | 2,491 of 2,609, two more or less from run to run |
 | One-liners like the ones people type, `bench/oneliners.txt` | 339 of 339 |
 | Real scripts in [the table](docs/numbers.md) | all |
@@ -55,7 +56,7 @@ A few of these still give another **result** without saying so, which breaks our
 
 It says `bsh can't do this yet`, runs nothing of that command and exits with 125.
 
-- `history`, `fc` and `bind`
+- `fc`, `bind`, `history` with options other than `-c`, `^old^new`, and `!` with `:` and anything but `$`, `^` or `*`
 - `help`, `enable`, `compopt`, most of `compgen`, listing completions
 - `set -k`, `shopt -s extdebug` and the options for old versions of bash
 - `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `hash -p`, `-d` and `-l`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
@@ -78,5 +79,6 @@ python3 test/compare.py ./bsh test/*.sh
 python3 test/fuzz.py ./bsh --seconds 60
 python3 test/prompt.py ./bsh
 python3 test/jobs.py ./bsh
+python3 test/edit.py ./bsh
 cc -o without test/without.c && BSH=./bsh python3 test/compare.py ./without test/*.sh   # without the three calls
 ```

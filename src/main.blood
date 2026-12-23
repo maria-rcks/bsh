@@ -14,7 +14,7 @@ priv fn new_shell() -> Sh {
         virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], in_trap: false, err_trap: false
         paths: [], hits: [], aliases: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: 0, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
         away_cwd: b.clone(), pin: -1, pout: -1, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, cut: false, norc: false, turned: false, spare: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
-        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0
+        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), saved: 0, past_from: 0
     }
 }
 
@@ -455,7 +455,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             k += 1
             if std.bytes.eq(a, b"--") { break }
             if a.view_of().starts_with(b"--") {
-                if std.bytes.eq(a, b"--posix") { sh.o.posix = true } else if std.bytes.eq(a, b"--norc") { sh.norc = true } else if std.bytes.eq(a, b"--noprofile") { noprofile = true } else if std.bytes.eq(a, b"--noediting") { } else if std.bytes.eq(a, b"--login") { sh.login = true } else if std.bytes.eq(a, b"--version") {
+                if std.bytes.eq(a, b"--posix") { sh.o.posix = true } else if std.bytes.eq(a, b"--norc") { sh.norc = true } else if std.bytes.eq(a, b"--noprofile") { noprofile = true } else if std.bytes.eq(a, b"--noediting") { sh.plain = true } else if std.bytes.eq(a, b"--login") { sh.login = true } else if std.bytes.eq(a, b"--version") {
                     let _ = write_all(1, b"bsh 0.1, runs scripts for GNU bash 5.2\n")
                     return 0
                 } else if std.bytes.eq(a, b"--rcfile") || std.bytes.eq(a, b"--init-file") {
@@ -513,6 +513,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
         if !text && (k >= words.len() || input) && is_tty(0) && is_tty(2) { sh.interactive = true }
         if sh.interactive { sh.o.aliases = true }
         if sh.interactive || sh.o.monitor { control_on(mut sh) }
+        if sh.interactive && !text { history_defaults(mut sh) }
         if sh.login && !noprofile {
             let _ = read_file(mut sh, b"/etc/profile")
             for name in ["/.bash_profile", "/.bash_login", "/.profile"] { if read_home(mut sh, name) { break } }
