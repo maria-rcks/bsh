@@ -39,4 +39,4 @@ The measure is the bash that is installed. `test/compare.py` runs cases in both 
 
 ## What Blood can't say
 
-`src/glue.c`, 170 lines: system calls that answer `-errno`, `vfork`, signal handlers that only count, and libc's regular expressions, floating-point formatting, time zones and user names. The rest is Blood.
+`src/glue.c`, 290 lines: system calls that answer `-errno`, `vfork` and `clone`, signal handlers that only count, and libc's regular expressions, floating-point formatting, time zones and user names. The rest is Blood.

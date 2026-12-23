@@ -26,4 +26,4 @@ The last two are from a machine with 8 processors, old and new in turn, medians 
 - **BusyBox ash with small tools.** `basename`, `grep` and others are part of its own program and start no process. bsh needs the same: tools it can run itself, with the output of the GNU ones.
 - **Parsing and holding files of functions.** dash keeps a function as a tree without its text. bsh keeps the text too, because `declare -f` and exported functions need it.
 - **Patterns for file names** that go through several folders.
-- **Size.** 1.1 MB against dash's 127 KB. Two thirds are the shell itself, the rest is Blood's runtime and the C library.
+- **Size.** 1.4 MB against dash's 127 KB. Two thirds are the shell itself, the rest is Blood's runtime and the C library.

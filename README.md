@@ -29,7 +29,7 @@ Best of twelve shells in 47 of 69 tests, tied in 9, behind in 13. bsh is behind 
 ./bsh script.sh
 ```
 
-Needs [Blood 0.0.19](https://blood-lang.org), clang, lld and musl (`apt-get install clang lld musl-tools`) on Linux. With [blibc](https://github.com/maria-rcks/blibc) it is Blood down to the C library: see [STATUS.md](STATUS.md#build).
+Needs [Blood 0.0.20](https://blood-lang.org), clang, lld and musl (`apt-get install clang lld musl-tools`) on Linux. With [blibc](https://github.com/maria-rcks/blibc) it is Blood down to the C library: see [STATUS.md](STATUS.md#build).
 
 ## License
 
