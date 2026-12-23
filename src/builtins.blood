@@ -742,8 +742,7 @@ pub fn subscript_text(mut sh: Sh, k: [u8]) -> std.bytes.Bytes needs { Sys } {
     let b = bytes_of(sh.tmp.view_of()[at..])
     sh.tmp.truncate(at)
     if !sh.keep_code {
-        sh.c.ops.truncate(ops)
-        sh.c.text.truncate(lits)
+        sh.c.back(ops, lits)
     }
     b
 }
@@ -1177,12 +1176,12 @@ pub fn list_functions(mut sh: Sh, names_only: bool) -> i32 needs { Sys } {
     0
 }
 
-pub fn exported_function(mut sh: Sh, f: Func) {
+pub fn exported_function(mut sh: Sh, f: Func, at: u32) {
     // The text from the body on: everything after `name ()` or `function name`.
     let b = bytes_of(function_source(sh, f))
     let i: u64 = 0
     let id = NONE
-    for k in 0..sh.c.names.len() { if sh.c.names[k].func != NONE && sh.funcs[sh.c.names[k].func.to_u64()].node == f.node { id = k.to_u32() } }
+    for k in 0..sh.c.names.len() { if sh.c.names[k].func == at { id = k.to_u32() } }
     if id == NONE { return }
     let t = b.view_of()
     if t.starts_with(b"function") && t.len() > 8 && is_blank(t[8]) {

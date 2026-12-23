@@ -98,6 +98,20 @@ priv fn token_text(mut m: std.bytes.Bytes, p: Parse, s: [u8]) {
     }
 }
 
+const MANY: u64 = 32768
+
+/// In a script with a lot of functions most are never called. Such a function has been read and its syntax is right; from
+/// here on only its place in the script is known, and the first call reads it again.
+priv fn put_off(mut sh: Sh, n: u32) {
+    let k = sh.c.names[sh.c.at(n + 2).to_u64()].func
+    if k == NONE || sh.funcs[k.to_u64()].node != sh.c.at(n + 3) { return }
+    let f = sh.funcs[k.to_u64()]
+    if (f.flags & 8) == 0 || sh.texts[0].byte((f.at + f.len).to_u64() - 1) != '}' { return }
+    sh.funcs[k.to_u64()].node = NONE
+    sh.funcs[k.to_u64()].flags |= (if sh.o.extglob { 16 } else { 0 }) | (if sh.o.braces { 32 } else { 0 }) | (if sh.o.posix { 64 } else { 0 })
+    sh.keep_code = false
+}
+
 /// Runs text from a script, `eval`, `source` or a trap, line by line: a mistake in a later line doesn't stop the earlier
 /// ones. The code of a line is forgotten again unless it defined a function.
 pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) needs { Sys } {
@@ -143,8 +157,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             let e = p.ato
             let inside = false
             for t in taken { if t.0 == id && a >= t.1 && a < t.2 { inside = true } }
-            sh.c.ops.truncate(ops)
-            sh.c.text.truncate(lits)
+            sh.c.back(ops, lits)
             sh.c.kids.clear()
             if inside {
                 // Its own name inside an alias is an ordinary word: hide the alias for this line.
@@ -188,8 +201,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
                 let line = at_line
                 for i in from..to { if all.byte(i) == '\n' { line += 1 } }
                 p = fresh_parse(if to < all.len() { to + 1 } else { to }, all.len(), line + 1)
-                sh.c.ops.truncate(ops)
-                sh.c.text.truncate(lits)
+                sh.c.back(ops, lits)
                 sh.c.kids.clear()
                 continue
             }
@@ -207,6 +219,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
                 run(mut sh, n, true)
             } else { run(mut sh, n, false) }
         }
+        if stays && ops > MANY && sh.keep_code && taken.len() == 0 && (sh.c.at(n) & 0xff) == C_FUNC { put_off(mut sh, n) }
         if sh.jump == J_LINE {
             // An error in the middle of a word leaves its marks behind, and what there was of the text.
             sh.mk.truncate(marks)
@@ -236,8 +249,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             any = true
             sh.keep_code = false
         } else {
-            sh.c.ops.truncate(ops)
-            sh.c.text.truncate(lits)
+            sh.c.back(ops, lits)
         }
         if sh.o.onecmd { break }
     }
@@ -288,8 +300,7 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
                     }
                 }
             }
-            sh.c.ops.truncate(ops)
-            sh.c.text.truncate(lits)
+            sh.c.back(ops, lits)
             sh.c.kids.clear()
             let p = Parse.new(0, b.len(), line)
             p.last = ended
@@ -321,8 +332,7 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
         sync_in(mut sh)
         if sh.jump == J_LINE { sh.jump = 0 }
         if sh.keep_code { sh.keep_code = false } else {
-            sh.c.ops.truncate(ops)
-            sh.c.text.truncate(lits)
+            sh.c.back(ops, lits)
         }
     }
 }

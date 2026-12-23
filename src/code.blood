@@ -144,11 +144,13 @@ pub struct Code {
     kids: Vec<u32>
     track: bool // job control: keep the text of pipelines and subshells
     tracks: Vec<(u32, u32, u32)> // node, text, length
+    low_ops: u64 // what lies below stays, whoever forgets the code of a line: a function was built there
+    low_text: u64
     raw: Vec<(u32, u32, u32)> // node, from, to: only while a command is read to be printed
 }
 
 pub fn Code.new() -> Code {
-    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], track: false, tracks: [], raw: [] }
+    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], track: false, tracks: [], low_ops: 0, low_text: 0, raw: [] }
 }
 
 @overflow(wrap)
@@ -223,6 +225,13 @@ pub fn Code.at(c: Code, i: u32) -> u32 { c.ops[i.to_u64()] }
 
 @inline
 pub fn Code.here(c: Code) -> u32 { c.ops.len().to_u32() }
+
+/// Forgets the code since a mark. A `lits` that is too large leaves the text alone.
+pub fn Code.back(mut c: Code, ops: u64, lits: u64) {
+    c.ops.truncate(if ops > c.low_ops { ops } else { c.low_ops })
+    let t = if lits > c.low_text { lits } else { c.low_text }
+    if t < c.text.len() { c.text.truncate(t) }
+}
 
 pub fn Code.put1(mut c: Code, a: u32) -> u32 {
     let i = c.here()

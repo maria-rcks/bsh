@@ -754,7 +754,7 @@ priv fn make_env(mut sh: Sh) needs { Sys } {
         let f = sh.funcs[i]
         if (f.flags & 1) == 0 { continue }
         starts.push(sh.envp.len())
-        exported_function(mut sh, f)
+        exported_function(mut sh, f, i.to_u32())
         sh.envp.push_byte(0)
     }
     sh.envp.push_byte(0)
@@ -1535,8 +1535,34 @@ pub fn define(mut sh: Sh, id: u32, n: u32) needs { Sys } {
 }
 
 /// Runs a function with the words since `am` as its name and arguments.
+/// Builds the code of a function that was put off.
+@cold
+priv fn build(mut sh: Sh, k: u64) needs { Sys } {
+    let f = sh.funcs[k]
+    let p = Parse.new(f.at.to_u64(), (f.at + f.len).to_u64(), f.line)
+    p.last = true
+    p.stays = true
+    p.extglob = (f.flags & 16) != 0
+    p.brace = (f.flags & 32) != 0
+    p.posix = (f.flags & 64) != 0
+    let n = line_of(mut sh.c, mut p, sh.texts[0].view_of())
+    grow_vars(mut sh)
+    if p.err != 0 || n == NONE || (sh.c.at(n) & 0xff) != C_FUNC {
+        let _ = refuse(mut sh, "reading this function a second time")
+        return
+    }
+    sh.funcs[k].node = sh.c.at(n + 3)
+    sh.c.low_ops = sh.c.ops.len()
+    sh.c.low_text = sh.c.text.len()
+}
+
 pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     let f = sh.funcs[sh.c.names[id.to_u64()].func.to_u64()]
+    if f.node == NONE {
+        build(mut sh, sh.c.names[id.to_u64()].func.to_u64())
+        if sh.jump != 0 { return }
+        f = sh.funcs[sh.c.names[id.to_u64()].func.to_u64()]
+    }
     let nest = sh.vars[V_FUNCNEST.to_u64()].val
     if nest.tag == TAG_INT || nest.tag >= TAG_TEXT {
         let most = var_int(sh, nest)

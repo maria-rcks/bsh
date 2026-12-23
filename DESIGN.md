@@ -6,7 +6,7 @@ bsh runs bash scripts with bash's output, faster than any other shell. This page
 
 **Parser** (`src/parse.blood`). Recursive descent, one pass, one line of the script at a time, because a mistake in line 90 must not keep lines 1 to 89 from running. When the text ends inside a command, the parser asks for more and starts that command again. An alias goes into the text and the command is read again too.
 
-**Compact form** (`src/code.blood`). Every command, word and expression becomes a run of `u32` in one list. Literal text lies in one buffer, names are numbers. A loop or function runs from there and is never parsed again. The code of a line is dropped after it ran, unless it defined a function. Arithmetic is parsed with the script; only an expression whose `$x` turns out not to be a number is read again as text, as bash would.
+**Compact form** (`src/code.blood`). Every command, word and expression becomes a run of `u32` in one list. Literal text lies in one buffer, names are numbers. A loop or function runs from there and is never parsed again. The code of a line is dropped after it ran, unless it defined a function. In a large script even that is dropped: the function's syntax has been checked, and its first call reads it again. Arithmetic is parsed with the script; only an expression whose `$x` turns out not to be a number is read again as text, as bash would.
 
 **Names.** A variable, function, builtin and program of the same name share one number, so finding any of them is one step.
 

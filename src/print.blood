@@ -23,8 +23,7 @@ pub fn layout(mut sh: Sh, s: [u8], body: bool) -> std.bytes.Bytes {
     if p.err == 0 && n != NONE {
         if body && (sh.c.at(n) & 0xff) == C_FUNC { function_text(sh.c, mut t, sh.c.at(n + 3)) } else { command_text(sh.c, mut t, n) }
     }
-    sh.c.ops.truncate(ops)
-    sh.c.text.truncate(lits)
+    sh.c.back(ops, lits)
     sh.c.raw.truncate(raw)
     t.o
 }

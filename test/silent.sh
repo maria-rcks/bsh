@@ -488,3 +488,39 @@ ulimit -c 0; kill -3 $$; echo alive; { kill -3 $BASHPID; echo alive; } & wait $!
 
 ### patterns are worked out once for a whole list
 a=(a b c); i=0; echo ${a[@]/$((i++))/b} $i; echo ${a[@]#$((i++))} $i; echo ${a[@]/a/$((i++))} $i; echo "${a[@]%$(echo run >&2)}"; echo ${a[@]/$(echo r1 >&2)/$(echo r2 >&2)}; set -- a b; echo ${@^^$(echo r3 >&2)}; echo ${*//b/$((i++))} $i; echo ${a[@]/${u:=b}/${v:=x}} $u $v; echo ${a[@]/[ab]/<&>} "${a[@]/#/${a[@]/b/q}-}" ${a[@]/%/"&"} ${a[@]//?/&&}
+
+### keys with blanks in @K, and set -a with arrays
+declare -A m=([k]=v); m["a b"]=-x; m['q"']=1; echo "${m[@]@K}"; a=(1 "2 3"); echo "${a[@]@K}"; set -a; m+=foo; declare -p m; a[1]=2; declare -p a; b=(1); declare -p b; c[2]=1; declare -p c
+
+### functions of a large file are built when they are called
+{ for i in {1..900}; do echo "f$i() {"; echo '  local a="$1" b=${2:-none}'; echo '  if [ -n "$a" ] && [ "$b" != none ]; then echo "$FUNCNAME: $a" "$LINENO"; for x in one two; do case $x in one) echo 1;; *) : $((v+=1));; esac; done; else return 3; fi'; echo '}'; done
+cat <<'END'
+g() { cat <<Y
+here $1
+Y
+}
+f1; echo $?; f2 a b; f900 c d; echo $v; f900 c d; x=$(f450 q r); echo "$x"; (f451 s t); echo $((v + $(f452 a b | wc -l) )); echo $((v + $(f452 a b | wc -l) )); type f3; declare -f f4 | head -3; g x; g y
+f5() { echo new; }; f5; unset -f f6; f6; export -f f7; bash -c 'f7 x y'; eval 'f8 1 2'; f9 1 2 | cat; f10 1 2 & wait; trap 'f11 a b' USR1; kill -USR1 $$; f8 3 4
+shopt -s extglob
+h() { case $1 in @(a|b)) echo ab;; esac; }
+shopt -u extglob; h a; h b
+k() { k2() { echo inner; }; k2; }
+k; k2
+l() { caller; echo $LINENO; }
+l
+alias z='echo Z'; shopt -s expand_aliases
+z1() { z 1; }
+z2() { echo z; }
+unalias z; z1; alias z=nope echo=nope; z2; unalias -a
+f12 "$(f13 a b)" b
+f14() { return 7; }
+f14; echo $?; f15 a b >o; cat o
+f16() { echo "$@"; } >o2
+f16 r; cat o2
+n() (echo sub)
+n; r() { [ $1 -gt 0 ] && { echo $1; r $(($1-1)); }; }
+r 3; readonly -f r; r() { :; }
+r 1; declare -F f20; f21 1 2; set -x; f22 1; set +x; ${x+f23} a b; f24 $(f25 1 2; f24 5 6) 1
+trap 'echo bye; f26 1 2' EXIT; set -e; f27; echo no
+END
+} >big; /proc/$$/exe ./big; echo $?

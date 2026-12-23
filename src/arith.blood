@@ -62,7 +62,7 @@ pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
     let e = arith_parse(mut sh.c, mut a, t)
     grow_vars(mut sh)
     if a.bad != 0 {
-        sh.c.ops.truncate(mark)
+        sh.c.back(mark, 0xffff_ffff_ffff)
         let tok = a.tok
         let why = match a.bad {
             AE_OPERAND => "syntax error: operand expected", AE_TOKEN => "syntax error: invalid arithmetic operator", AE_EXPR => "syntax error in expression", AE_LVALUE => "attempted assignment to non-variable",
@@ -87,8 +87,7 @@ pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
     sh.adepth += 1
     let v = eval(mut sh, e, top)
     sh.adepth -= 1
-    sh.c.ops.truncate(mark)
-    sh.c.text.truncate(at)
+    sh.c.back(mark, at)
     if sh.aerr { 0 } else { v }
 }
 

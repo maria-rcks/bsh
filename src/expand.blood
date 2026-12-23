@@ -765,7 +765,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             }
             push_list(mut sh, l, !star, quoted, f, if op == O_NONE || op == O_CUT { NONE } else { n })
             if sh.aerr { fail_line(mut sh) }
-            sh.c.ops.truncate(ops)
+            sh.c.back(ops, 0xffff_ffff_ffff)
             return
         }
         if op == O_MINUS || op == O_ERR || op == O_ASSIGN {
@@ -861,7 +861,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             if sh.jump != 0 { return }
         }
     }
-    sh.c.ops.truncate(ops)
+    sh.c.back(ops, 0xffff_ffff_ffff)
     if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
     marks(mut sh, f, kind)
 }

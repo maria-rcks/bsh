@@ -234,6 +234,7 @@ priv fn set_slow(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
             touch(mut sh, id, true)
             arr_set(mut sh, id, 0, n)
         }
+        if sh.o.allexport { sh.vars[id.to_u64()].flags |= F_EXPORT }
         return true
     }
     touch(mut sh, id, false)

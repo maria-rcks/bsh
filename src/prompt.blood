@@ -310,8 +310,7 @@ priv fn whole(mut sh: Sh, t: std.bytes.Bytes) -> bool {
         if p.pos >= t.len() { break }
     }
     grow_vars(mut sh)
-    sh.c.ops.truncate(ops)
-    sh.c.text.truncate(lits)
+    sh.c.back(ops, lits)
     sh.c.kids.clear()
     // Running out of text between two commands isn't the same as in the middle of one.
     p.err != PE_MORE || p.fresh

@@ -283,7 +283,7 @@ pub fn pairs_text(mut sh: Sh, id: u32) needs { Sys } {
         if l.kind != L_VALS { continue }
         let b = std.bytes.Bytes.new()
         push_val(mut b, sh.heap, place_key(sh, l.arr, l.places[i]))
-        sh.tmp.push_bytes(b)
+        if l.kind == L_VALS && sh.arrs[l.arr.to_u64()].heads.len() > 0 && (needs_quotes(b) || b.len() == 0) { quote_double(mut sh.tmp, b) } else { sh.tmp.push_bytes(b) }
         sh.tmp.push_byte(' ')
         b.clear()
         push_val(mut b, sh.heap, sh.arrs[l.arr.to_u64()].vals[l.places[i].to_u64()])
@@ -374,8 +374,7 @@ pub fn text_words(mut sh: Sh, p: [u8], mut o: std.bytes.Bytes, mode: u32) needs 
         o.push_bytes(sh.tmp.view_of()[at..])
         sh.tmp.truncate(at)
     }
-    sh.c.ops.truncate(mark)
-    sh.c.text.truncate(text)
+    sh.c.back(mark, text)
 }
 
 /// ${x@P}
