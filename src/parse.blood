@@ -107,6 +107,7 @@ pub struct Parse {
     posix: bool = false
     why: str = ""
     cwhy: u32 = 0 // what [[ ]] expected
+    stays: bool = false // the text outlives what is read from it
     fresh: bool = false // the text ended before another command began
     keep: bool = false // note in Code.raw where words came from
     other: bool = false // the text is not the script's own, so commands can't be found in it later
@@ -1991,8 +1992,8 @@ priv fn function_body(mut c: Code, mut p: Parse, s: [u8], id: u32, from: u64, li
     // The next token has been looked at, so the text ends where that one starts.
     let to = if p.have { p.from } else { p.pos }
     while to > from && (is_blank(s[to - 1]) || s[to - 1] == '\n') { to -= 1 }
-    let at = c.keep(s[from..to])
-    let node = c.put6(C_FUNC, line, id, body, at, (to - from).to_u32())
+    let at = if p.stays { from.to_u32() } else { c.keep(s[from..to]) }
+    let node = c.put6(C_FUNC | (if p.stays { 0x100 } else { 0 }), line, id, body, at, (to - from).to_u32())
     c.ops.push(if p.other { NONE } else { from.to_u32() })
     node
 }

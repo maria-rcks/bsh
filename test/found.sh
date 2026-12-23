@@ -49,3 +49,7 @@ declare -A A=([K]=v); declare -n r='A["K"]'; echo $r; r=w; echo ${A[K]}; key=K; 
 declare -A a; a=([j]=1 2 3); echo $? ${#a[@]} ${a[j]}; a=(x 1 y 2); echo ${a[x]}${a[y]}
 ### a descriptor that looks like a pattern
 touch 10; exec 10>&1; echo out >& 1*; echo $?; cat 10
+### functions for other shells
+f() { echo "f $1"; }; g() ( echo g; exit 3 ); function h
+{ echo h; }
+export -f f g h; bash -c 'f x; g; echo $?; h'; env | grep -c '^BASH_FUNC_'; export -nf f; bash -c 'f y' 2>/dev/null; echo $?

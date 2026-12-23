@@ -1374,7 +1374,7 @@ pub fn define(mut sh: Sh, id: u32, n: u32) needs { Sys } {
         v.flags = old
         sh.saves.push(Save { kind: SV_FUNC, id, var: v })
     }
-    let f = Func { from: sh.c.at(n + 6), node: sh.c.at(n + 3), at: sh.c.at(n + 4), len: sh.c.at(n + 5), line: sh.c.at(n + 1), source: sh.source, flags: if old != NONE { sh.funcs[old.to_u64()].flags & 1 } else { 0 } }
+    let f = Func { from: sh.c.at(n + 6), node: sh.c.at(n + 3), at: sh.c.at(n + 4), len: sh.c.at(n + 5), line: sh.c.at(n + 1), source: sh.source, flags: (if old != NONE { sh.funcs[old.to_u64()].flags & 1 } else { 0 }) | (if (sh.c.at(n) & 0x100) != 0 { 8 } else { 0 }) }
     sh.keep_code = true
     if old != NONE && sh.virt == 0 { sh.funcs[old.to_u64()] = f } else {
         sh.funcs.push(f)

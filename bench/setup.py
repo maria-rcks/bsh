@@ -25,8 +25,6 @@ def fetch(name):
     if want and got != want: sys.exit(f'{url} has changed: {got}')
     os.makedirs(f'{S}/{name}.part', exist_ok=True)
     subprocess.run(['tar', '-x', '-J' if url.endswith('xz') else '-z', '--strip-components=1', '-C', f'{S}/{name}.part'], input=data, check=True)
-    if name == 'git':  # its tests want a built git
-        subprocess.run('make -j$(nproc) NO_GETTEXT=1 NO_TCLTK=1 NO_PYTHON=1 NO_CURL=1 NO_EXPAT=1 all', shell=True, cwd=f'{S}/{name}.part', check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.rename(f'{S}/{name}.part', f'{S}/{name}')
     print('fetched', name, got)
 
@@ -81,6 +79,8 @@ def data():
 def main():
     data()
     with ThreadPoolExecutor(6) as p: list(p.map(fetch, FETCH))
+    if not os.path.exists(S + '/git/built'):  # its tests want a built git, built where it stays: the path goes into its wrappers
+        subprocess.run('make -j$(nproc) NO_GETTEXT=1 NO_TCLTK=1 NO_PYTHON=1 NO_CURL=1 NO_EXPAT=1 all && touch built', shell=True, cwd=S + '/git', check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if not os.path.exists(S + '/hello.cache'):
         os.makedirs(W + '/work/prime', exist_ok=True)
         subprocess.run([S + '/hello/configure', '-q', f'--cache-file={S}/hello.cache'], cwd=W + '/work/prime', check=True, stdout=subprocess.DEVNULL)

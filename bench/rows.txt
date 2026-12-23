@@ -124,7 +124,7 @@ i=0; while [ $i -lt 100000 ]; do a=x$i; b=${a#x}; i=$((i+1)); done
 === memory (KB) | with a 1 MB variable | mem
 x=$(cat $D/1mb.txt)
 === real scripts | autoconf's config.sub, 60 systems | real
-cd $S/autoconf; for t in x86_64-linux arm-linux-gnueabihf i386-freebsd aarch64-apple-darwin mips-sgi-irix6.5 sparc-sun-solaris2.10 powerpc-ibm-aix riscv64-linux-musl s390x-linux m68k-atari; do for v in 1 2 3 4 5 6; do $SH build-aux/config.sub $t; done; done
+cd $S/autoconf; for t in x86_64-linux arm-linux-gnueabihf i386-freebsd aarch64-apple-darwin mips-sgi-irix6.5 sparc-sun-solaris2.10 powerpc-ibm-aix riscv64-linux-musl s390x-linux m68k-atari; do for v in 1 2 3 4 5 6; do $SH build-aux/config.sub $t; done; done; echo done
 === real scripts | GNU hello: configure --help | real
 cd $S/hello; $SH ./configure --help
 === real scripts | GNU hello: configure, answers cached | real
@@ -133,11 +133,11 @@ rm -rf $W/h; mkdir $W/h; cd $W/h; cp $S/hello.cache config.cache; CONFIG_SHELL=$
 rm -rf $W/z; mkdir $W/z; cd $W/z; $SH $S/zlib/configure >/dev/null 2>&1; echo $?; grep -c = Makefile
 === real scripts | ffmpeg: configure --list-decoders | real
 cd $S/ffmpeg; $SH ./configure --list-decoders
-=== real scripts | git's tests: t0000-basic | real
-cd $S/git/t; TEST_SHELL_PATH=$SHPATH $SH ./t0000-basic.sh --root=$W/t0 2>&1 | grep -v '^#'
-=== real scripts | git's tests: t3070-wildmatch, 40 of them | real
-cd $S/git/t; TEST_SHELL_PATH=$SHPATH $SH ./t3070-wildmatch.sh --run=1-40 --root=$W/t1 2>&1 | grep -c '^ok'
+=== real scripts | git's tests: t0000-basic, 92 checks | real
+cd $S/git/t; TEST_SHELL_PATH=$SHPATH $SH ./t0000-basic.sh --root=$W/t0 2>&1 | cut -d' ' -f1,2 | sort | uniq -c
+=== real scripts | git's tests: t3070-wildmatch, 1,891 checks | real
+cd $S/git/t; TEST_SHELL_PATH=$SHPATH $SH ./t3070-wildmatch.sh --root=$W/t1 2>&1 | cut -d' ' -f1 | sort | uniq -c
 === real scripts | testssl.sh, 25,000 lines of bash: --help | real
 cd $S/testssl; $SH ./testssl.sh --help
-=== real scripts | 220 one-liners any shell runs | lines:posix
-=== real scripts | 110 one-liners for bash | lines:bash
+=== real scripts | 226 one-liners any shell runs | lines:posix
+=== real scripts | 113 one-liners for bash | lines:bash

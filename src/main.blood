@@ -99,17 +99,25 @@ priv fn token_text(mut m: std.bytes.Bytes, p: Parse, s: [u8]) {
 
 /// Runs text from a script, `eval`, `source` or a trap, line by line: a mistake in a later line doesn't stop the earlier
 /// ones. The code of a line is forgotten again unless it defined a function.
-pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs { Sys } {
+pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) needs { Sys } {
     let kept = sh.keep_code
     sh.keep_code = false
     let unit = sh.unit
-    sh.texts.push(text.clone())
-    sh.unit = (sh.texts.len() - 1).to_u32()
+    let size = text.len()
+    if size > 65536 {
+        // Room for the compact form of a large script at once. What isn't used costs nothing.
+        sh.c.ops.reserve(size)
+        sh.c.text.reserve(size)
+    }
+    sh.texts.push(move text)
+    let own = sh.texts.len() - 1
+    sh.unit = own.to_u32()
     let any = false
-    let b = text.clone()
-    let p = Parse.new(0, b.len(), line)
+    let p = Parse.new(0, size, line)
     p.last = true
     let top = what.len() == 0 && sh.source == 0 && sh.how != 's'
+    // The script itself stays until the end, so its functions needn't keep their text.
+    let stays = top && own == 0
     let taken: Vec<(u32, u64, u64)> = [] // aliases that were put in, and where
     let ends: Vec<u64> = []
     while sh.jump == 0 {
@@ -119,9 +127,10 @@ pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs {
         p.extglob = sh.o.extglob
         p.brace = sh.o.braces
         p.posix = sh.o.posix
+        p.stays = stays
         let from = p.pos
         let at_line = p.line
-        let n = line_of(mut sh.c, mut p, b.view_of())
+        let n = line_of(mut sh.c, mut p, sh.texts[own].view_of())
         grow_vars(mut sh)
         if p.err == PE_ALIAS {
             // Put the alias's text where its name stood and read the line again.
@@ -137,47 +146,47 @@ pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs {
                 // Its own name inside an alias is an ordinary word: hide the alias for this line.
                 let was = sh.c.names[id.to_u64()].alias
                 sh.c.names[id.to_u64()].alias = NONE
-                p = fresh_parse(from, b.len(), at_line)
+                p = fresh_parse(from, sh.texts[own].len(), at_line)
                 p.aliases = true
                 p.extglob = sh.o.extglob
-                n = line_of(mut sh.c, mut p, b.view_of())
+                p.stays = stays
+                n = line_of(mut sh.c, mut p, sh.texts[own].view_of())
                 grow_vars(mut sh)
                 sh.c.names[id.to_u64()].alias = was
                 if p.err == PE_ALIAS { p.err = PE_REFUSE }
             } else {
                 let v = sh.aliases[sh.c.names[id.to_u64()].alias.to_u64()].clone()
-                let c = bytes_of(b.view_of()[0..a])
+                let c = bytes_of(sh.texts[own].view_of()[0..a])
                 c.push_bytes(v)
-                c.push_bytes(b.view_of()[e..])
+                c.push_bytes(sh.texts[own].view_of()[e..])
                 for k in 0..taken.len() {
                     if taken[k].2 > a { taken[k] = (taken[k].0, taken[k].1, taken[k].2 + v.len() - (e - a)) }
                 }
                 taken.push((id, a, a + v.len()))
                 let blank = v.len() > 0 && is_blank(v.byte(v.len() - 1))
-                b = move c
+                sh.texts[own] = move c
                 let moved: Vec<u64> = []
                 for x in ends { moved.push(if x > a { x + v.len() - (e - a) } else { x }) }
                 if blank { moved.push(a + v.len()) }
                 ends = move moved
-                let own = sh.texts.len() - 1
-                sh.texts[own] = b.clone()
-                p = fresh_parse(from, b.len(), at_line)
+                p = fresh_parse(from, sh.texts[own].len(), at_line)
                 p.ends = ends.clone()
                 continue
             }
         }
         if p.err != 0 {
-            syntax_error(mut sh, p, b.view_of(), what)
+            let all = sh.texts[own].clone()
+            syntax_error(mut sh, p, all, what)
             if top && sh.jump == 0 { sh.jump = J_EXIT }
             break
         }
         if n == NONE { break }
         if sh.o.verbose {
-            let t = bytes_of(b.view_of()[from..p.pos])
+            let t = bytes_of(sh.texts[own].view_of()[from..p.pos])
             err_text(mut sh, t)
         }
         if !sh.o.noexec {
-            if top && sh.how == 'c' && only_blank(b.view_of(), p.pos) {
+            if top && sh.how == 'c' && only_blank(sh.texts[own].view_of(), p.pos) {
                 sh.fork_ok = true
                 run(mut sh, n, true)
             } else { run(mut sh, n, false) }
@@ -310,7 +319,7 @@ priv fn import(mut sh: Sh) needs { Sys } {
             let t = bytes_of(name[10..name.len() - 2])
             t.push_byte(' ')
             t.push_bytes(s[eq + 1..])
-            run_text(mut sh, t, 0, "environment")
+            run_text(mut sh, move t, 0, "environment")
             let id = sh.c.find(name[10..name.len() - 2])
             if id != NONE && sh.c.names[id.to_u64()].func != NONE { sh.funcs[sh.c.names[id.to_u64()].func.to_u64()].flags |= 1 }
             continue
@@ -529,7 +538,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             for j in k..words.len() { sh.pos.push(sh.heap.make(words[j])) }
             sh.pos_n = sh.pos.len()
             start_file(mut sh)
-            run_text(mut sh, t, 1, "")
+            run_text(mut sh, move t, 1, "")
         } else if k < words.len() && !input {
             sh.how = 'f'
             let path = words[k].clone()
@@ -553,8 +562,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
                 err_text(mut sh, m)
                 return if fd == -2 { 127 } else { 126 }
             }
-            let t = std.bytes.Bytes.new()
-            while read_more(fd, mut t, 65536) > 0 {}
+            let t = whole_file(fd)
             close_fd(fd)
             let nl = std.bytes.find_byte(t, 0, if t.len() < 80 { t.len() } else { 80 }, '\n')
             if std.bytes.find_byte(t, 0, nl, 0) < nl {
@@ -571,7 +579,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             for j in k..words.len() { sh.pos.push(sh.heap.make(words[j])) }
             sh.pos_n = sh.pos.len()
             start_file(mut sh)
-            run_text(mut sh, t, 1, "")
+            run_text(mut sh, move t, 1, "")
         } else {
             for j in k..words.len() { sh.pos.push(sh.heap.make(words[j])) }
             sh.pos_n = sh.pos.len()
@@ -588,6 +596,16 @@ priv fn start_file(mut sh: Sh) needs { Sys } {
     if !sh.o.posix && !sh.interactive { start_with(mut sh, b"BASH_ENV") }
 }
 
+/// Everything that can be read from a descriptor, in one piece if its size is known.
+pub fn whole_file(fd: i64) -> std.bytes.Bytes needs { Sys } {
+    let st = stat_fd(fd)
+    let size: u64 = if st.kind() == 0x8000 && st.size > 0 { st.size.to_u64() } else { 0 }
+    let t = std.bytes.Bytes.with_capacity(size + 4097)
+    if size > 0 && read_more(fd, mut t, size) <= 0 { return t }
+    while read_more(fd, mut t, 4096) > 0 {}
+    t
+}
+
 /// Reads the file `~name`, if there is one.
 priv fn read_home(mut sh: Sh, name: str) -> bool needs { Sys } {
     let p = std.bytes.Bytes.new()
@@ -599,13 +617,12 @@ priv fn read_home(mut sh: Sh, name: str) -> bool needs { Sys } {
 priv fn read_file(mut sh: Sh, path: [u8]) -> bool needs { Sys } {
     let fd = open_at(path, 0)
     if fd < 0 { return false }
-    let t = std.bytes.Bytes.new()
-    while read_more(fd, mut t, 65536) > 0 {}
+    let t = whole_file(fd)
     close_fd(fd)
     sh.sources.push(bytes_of(path))
     sh.source = (sh.sources.len() - 1).to_u32()
     sh.sourced += 1
-    run_text(mut sh, t, 1, "")
+    run_text(mut sh, move t, 1, "")
     sh.sourced -= 1
     sh.source = 0
     if sh.jump == J_RETURN { sh.jump = 0 }
@@ -621,12 +638,11 @@ priv fn start_with(mut sh: Sh, name: [u8]) needs { Sys } {
     prompt_words(mut sh, v, mut o)
     let fd = open_at(o, 0)
     if fd < 0 { return }
-    let t = std.bytes.Bytes.new()
-    while read_more(fd, mut t, 65536) > 0 {}
+    let t = whole_file(fd)
     close_fd(fd)
     sh.sources.push(o.clone())
     sh.source = (sh.sources.len() - 1).to_u32()
-    run_text(mut sh, t, 1, "")
+    run_text(mut sh, move t, 1, "")
     sh.source = 0
     if sh.jump == J_RETURN || sh.jump == J_LINE { sh.jump = 0 }
 }

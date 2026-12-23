@@ -1053,7 +1053,7 @@ pub fn list_functions(mut sh: Sh, names_only: bool) -> i32 needs { Sys } {
 
 pub fn exported_function(mut sh: Sh, f: Func) {
     // The text from the body on: everything after `name ()` or `function name`.
-    let b = bytes_of(sh.c.lit(f.at, f.len))
+    let b = bytes_of(function_source(sh, f))
     let i: u64 = 0
     let id = NONE
     for k in 0..sh.c.names.len() { if sh.c.names[k].func != NONE && sh.funcs[sh.c.names[k].func.to_u64()].node == f.node { id = k.to_u32() } }
@@ -1072,8 +1072,12 @@ pub fn exported_function(mut sh: Sh, f: Func) {
     }
     sh.envp.push_str("BASH_FUNC_")
     sh.envp.push_bytes(sh.c.name(id))
-    sh.envp.push_str("%%=() ")
+    while i < t.len() && (is_blank(t[i]) || t[i] == '\n') { i += 1 }
+    // A shell takes a function from the environment only if it begins with exactly `() {`.
+    let group = i + 1 < t.len() && t[i] == '{' && (is_blank(t[i + 1]) || t[i + 1] == '\n')
+    sh.envp.push_str(if group { "%%=() " } else { "%%=() { " })
     sh.envp.push_bytes(t[i..])
+    if !group { sh.envp.push_str("\n}") }
 }
 
 priv fn let_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -1208,7 +1212,7 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     let line = sh.line
     sh.status = 0
-    run_text(mut sh, t, line, "eval")
+    run_text(mut sh, move t, line, "eval")
     if sh.jump == 0 { sh.line = line }
     sh.status
 }
@@ -1236,8 +1240,7 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if sh.o.posix { sh.jump = J_EXIT }
         return 1
     }
-    let t = std.bytes.Bytes.new()
-    while read_more(fd, mut t, 65536) > 0 {}
+    let t = whole_file(fd)
     close_fd(fd)
     let at = sh.pos_at
     let n = sh.pos_n
@@ -1257,7 +1260,7 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.source = (sh.sources.len() - 1).to_u32()
     sh.sourced += 1
     sh.status = 0
-    run_text(mut sh, t, 1, "")
+    run_text(mut sh, move t, 1, "")
     sh.sourced -= 1
     if sh.jump == J_RETURN { sh.jump = 0 }
     if sh.traps.len() > 66 && sh.traps[66] != NONE && sh.jump == 0 { special_trap(mut sh, 66) }

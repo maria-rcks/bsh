@@ -191,7 +191,7 @@ pub fn run_prompt(mut sh: Sh) needs { Sys } {
             return
         }
         sh.typed += 1
-        run_text(mut sh, text, 1, "")
+        run_text(mut sh, text.clone(), 1, "")
         settle(mut sh)
         if sh.jump == J_EXIT { return }
         if Sys.g_pending() != 0 { run_traps(mut sh) }

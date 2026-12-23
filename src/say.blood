@@ -173,6 +173,11 @@ pub fn quote_back(mut o: std.bytes.Bytes, b: [u8]) {
     }
 }
 
+/// A function as it was written.
+pub fn function_source(sh: Sh, f: Func) -> [u8] {
+    if (f.flags & 8) != 0 { sh.texts[0].view_of()[f.at.to_u64()..f.at.to_u64() + f.len.to_u64()] } else { sh.c.lit(f.at, f.len) }
+}
+
 /// The text of the command that runs, or ran when a trap began.
 pub fn command_source(mut sh: Sh) -> std.bytes.Bytes {
     let at = sh.cmd_at.to_u64()
@@ -181,8 +186,8 @@ pub fn command_source(mut sh: Sh) -> std.bytes.Bytes {
     if (sh.cmd_unit & 0x8000_0000) != 0 {
         let f = sh.funcs[(sh.cmd_unit & 0x7fff_ffff).to_u64()]
         if f.from == NONE || at < f.from.to_u64() || at - f.from.to_u64() + len > f.len.to_u64() { return std.bytes.Bytes.new() }
-        let a = f.at.to_u64() + at - f.from.to_u64()
-        return bytes_of(sh.c.text.view_of()[a..a + len])
+        let a = at - f.from.to_u64()
+        return bytes_of(function_source(sh, f)[a..a + len])
     }
     if sh.cmd_unit.to_u64() >= sh.texts.len() || at + len > sh.texts[sh.cmd_unit.to_u64()].len() { return std.bytes.Bytes.new() }
     bytes_of(sh.texts[sh.cmd_unit.to_u64()].view_of()[at..at + len])

@@ -180,7 +180,7 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     if i == TR_DEBUG { sh.debug = false }
     sh.hold = true
     sh.quiet = 0
-    run_text(mut sh, text, if i >= 65 { line } else { 1 }, "trap")
+    run_text(mut sh, move text, if i >= 65 { line } else { 1 }, "trap")
     sh.in_trap = inside
     sh.hold = hold
     sh.quiet = quiet
@@ -227,7 +227,7 @@ pub fn leave_shell(mut sh: Sh, code: i32) needs { Sys } {
             sh.exit_code = code
             sh.in_exit = true
             sh.hold = true
-            run_text(mut sh, text, 1, "exit trap")
+            run_text(mut sh, move text, 1, "exit trap")
             if sh.jump != J_EXIT { sh.status = code }
         }
     }
