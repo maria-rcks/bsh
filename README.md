@@ -10,10 +10,10 @@ A shell that runs bash scripts, written in [Blood](https://blood-lang.org). The 
 <!-- numbers -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Start and print a word: BusyBox 0.5 ms, bsh 0.6 ms, dash 0.6 ms, mksh 0.8 ms, yash 0.9 ms, ksh93 0.9 ms, fish 1.0 ms, bash 1.3 ms. Count to 30,000: bsh 6.9 ms, BusyBox 29 ms, dash 35 ms, ksh93 39 ms, Oils 49 ms, mksh 56 ms, zsh 63 ms, bash 73 ms. Read 20,000 lines: bsh 11 ms, ksh93 27 ms, bash 68 ms, yash 87 ms, dash 179 ms, mksh 199 ms, zsh 228 ms, Oils 285 ms. List decoders with ffmpeg&#x27;s configure: bsh 47 ms, BusyBox 91 ms, ksh93 92 ms, dash 94 ms, yash 114 ms, bash 121 ms, zsh 141 ms, mksh 165 ms. Run 500 programs: bsh 220 ms, ksh93 226 ms, dash 243 ms, BusyBox 289 ms, mksh 303 ms, yash 312 ms, bash 332 ms, zsh 377 ms. Call cat, grep, sed and others: BusyBox 59 ms, dash 97 ms, ksh93 113 ms, bsh 114 ms, yash 137 ms, bash 142 ms, mksh 142 ms, zsh 149 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="Start and print a word: bsh 0.3 ms, BusyBox 0.4 ms, dash 0.4 ms, mksh 0.6 ms, ksh93 0.7 ms, yash 0.7 ms, bash 0.8 ms, zsh 0.9 ms. Count to 30,000: bsh 5.6 ms, dash 20 ms, ksh93 25 ms, BusyBox 29 ms, mksh 42 ms, zsh 49 ms, bash 59 ms, yash 78 ms. Read 20,000 lines: bsh 6.4 ms, ksh93 19 ms, bash 59 ms, yash 70 ms, dash 132 ms, mksh 152 ms, zsh 154 ms, BusyBox 252 ms. List decoders with ffmpeg&#x27;s configure: bsh 24 ms, BusyBox 35 ms, ksh93 36 ms, dash 38 ms, yash 46 ms, bash 57 ms, zsh 60 ms, mksh 74 ms. Run 500 programs: bsh 150 ms, dash 155 ms, ksh93 159 ms, BusyBox 186 ms, yash 213 ms, bash 230 ms, mksh 234 ms, zsh 279 ms. Call cat, grep, sed and others: BusyBox 38 ms, bsh 74 ms, dash 74 ms, ksh93 82 ms, yash 89 ms, mksh 93 ms, bash 101 ms, zsh 103 ms." width="760">
 </picture>
 
-Best of twelve shells in 48 of 69 tests, tied in 10, behind in 11. bsh is behind where scripts call many small tools, which BusyBox has built in, in loading large files of functions, and in size, for example. A shell only counts in a test if it prints exactly what bash prints.
+Best of twelve shells in 52 of 69 tests, tied in 6, behind in 11. bsh is behind where scripts call many small tools, which BusyBox has built in, in loading large files of functions, and in size, for example. A shell only counts in a test if it prints exactly what bash prints.
 <!-- /numbers -->
 
 [All tests](docs/numbers.md)

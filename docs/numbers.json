@@ -1,116 +1,102 @@
 {
  "count": {
-  "won": 48,
-  "level": 10,
+  "won": 52,
+  "level": 6,
   "lost": 11
  },
  "tests": [
   {
    "test": "Start and print a word",
    "values": {
-    "bash": 1.2980829333333332,
-    "bsh": 0.6018081333333333,
-    "dash": 0.6260799333333333,
-    "ash": 0.5242403999999999,
-    "mksh": 0.7863102666666665,
-    "ksh93": 0.9493412,
-    "zsh": 1.2785611999999997,
-    "yash": 0.9460370666666668,
-    "osh": 2.3055197333333326,
-    "brush": 1.4065623999999999,
-    "fish": 1.0467937333333335,
-    "nu": 8.64413
+    "bash": 0.7839834666666664,
+    "bsh": 0.31612426666666665,
+    "dash": 0.4296339333333335,
+    "ash": 0.4093604666666667,
+    "mksh": 0.5686088,
+    "ksh93": 0.6786566,
+    "zsh": 0.8671063333333332,
+    "yash": 0.6919017333333333
    },
-   "against": "1.15x slower than BusyBox ash",
-   "verdict": "lost"
+   "against": "1.29x faster than BusyBox ash",
+   "verdict": "won"
   },
   {
    "test": "Count to 30,000",
    "values": {
-    "bash": 73.259194,
-    "bsh": 6.940774,
-    "dash": 35.422293,
-    "ash": 28.945671,
-    "mksh": 55.710493,
-    "ksh93": 39.011706,
-    "zsh": 62.585226999999996,
-    "yash": 88.357246,
-    "osh": 48.625259,
-    "brush": 566.7094860000001
+    "bash": 58.730571000000005,
+    "bsh": 5.649026,
+    "dash": 20.497636,
+    "ash": 28.763628999999998,
+    "mksh": 42.361976000000006,
+    "ksh93": 24.644638,
+    "zsh": 48.964794,
+    "yash": 78.195734
    },
-   "against": "4.2x faster than BusyBox ash",
+   "against": "3.6x faster than dash",
    "verdict": "won"
   },
   {
    "test": "Read 20,000 lines",
    "values": {
-    "bash": 68.347795,
-    "bsh": 10.546062000000001,
-    "dash": 178.741429,
-    "ash": 326.777316,
-    "mksh": 199.17512000000002,
-    "ksh93": 26.807648,
-    "zsh": 228.348649,
-    "yash": 86.91315900000001,
-    "osh": 285.301838,
-    "brush": 514.566821
+    "bash": 58.647268000000004,
+    "bsh": 6.368688,
+    "dash": 131.652888,
+    "ash": 252.375695,
+    "mksh": 152.108857,
+    "ksh93": 18.928544,
+    "zsh": 154.051582,
+    "yash": 70.096272
    },
-   "against": "2.5x faster than ksh93",
+   "against": "3.0x faster than ksh93",
    "verdict": "won"
   },
   {
    "test": "List decoders with ffmpeg's configure",
    "values": {
-    "bash": 121.104629,
-    "bsh": 47.44789,
-    "dash": 93.857804,
-    "ash": 91.27495400000001,
-    "mksh": 165.42685500000002,
-    "ksh93": 91.90187599999999,
-    "zsh": 141.341254,
-    "yash": 113.655187,
-    "osh": 173.438109,
-    "brush": 388.988175
+    "bash": 56.768496,
+    "bsh": 24.371641999999998,
+    "dash": 37.856210000000004,
+    "ash": 34.557541,
+    "mksh": 73.873736,
+    "ksh93": 35.798035,
+    "zsh": 60.459867,
+    "yash": 46.320855
    },
-   "against": "1.92x faster than BusyBox ash",
+   "against": "1.42x faster than BusyBox ash",
    "verdict": "won"
   },
   {
    "test": "Run 500 programs",
    "values": {
-    "bash": 332.361657,
-    "bsh": 219.963923,
-    "dash": 242.831116,
-    "ash": 289.358194,
-    "mksh": 303.029069,
-    "ksh93": 225.883727,
-    "zsh": 377.15573,
-    "yash": 311.925815,
-    "osh": 449.130402,
-    "brush": 451.05726000000004
+    "bash": 230.091662,
+    "bsh": 149.86554099999998,
+    "dash": 154.698946,
+    "ash": 186.17945699999999,
+    "mksh": 234.410036,
+    "ksh93": 159.074098,
+    "zsh": 279.399434,
+    "yash": 213.226004
    },
-   "against": "tied with ksh93",
-   "verdict": "level"
+   "against": "1.03x faster than dash",
+   "verdict": "won"
   },
   {
    "test": "Call cat, grep, sed and others",
    "values": {
-    "bash": 141.841228,
-    "bsh": 113.627823,
-    "dash": 97.27314700000001,
-    "ash": 59.302702,
-    "mksh": 142.457181,
-    "ksh93": 112.67455899999999,
-    "zsh": 148.67379499999998,
-    "yash": 136.892119,
-    "osh": 160.650405,
-    "brush": 155.850336
+    "bash": 100.56376999999999,
+    "bsh": 74.233275,
+    "dash": 74.481425,
+    "ash": 38.495310999999994,
+    "mksh": 93.146949,
+    "ksh93": 81.551226,
+    "zsh": 102.910688,
+    "yash": 88.948627
    },
-   "against": "1.92x slower than BusyBox ash",
+   "against": "1.93x slower than BusyBox ash",
    "verdict": "lost"
   }
  ],
  "machine": "8 processors, AMD EPYC, Linux 7.0.0",
  "date": "2026-12-23",
- "commit": "c11e557"
+ "commit": "ac1a835"
 }
