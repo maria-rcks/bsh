@@ -37,9 +37,10 @@ earlier = {(r['group'], r['name']): right(r) for r in B['rows']}
 rows, count = [], {'won': 0, 'level': 0, 'lost': 0}
 for r in A['rows']:
     now, old = right(r), earlier.get((r['group'], r['name']), {})
-    moved = [abs(now[k] / old[k] - 1) for k in now if k in old and k != 'bsh' and old[k]]
-    # Half of the other shells moved less than this between the two runs.
-    noise = max(st.median(moved) if moved else 0.05, 0.02)
+    # All shells take turns, so a slower machine slows them all. What counts is how far they moved against each other:
+    # half of the others moved less than this between the two runs.
+    moved = [now[k] / old[k] for k in now if k in old and k != 'bsh' and old[k]]
+    noise = max(st.median([abs(m / st.median(moved) - 1) for m in moved]) if len(moved) > 2 else 0.05, 0.02)
     others = {k: v for k, v in now.items() if k != 'bsh'}
     best = min(others, key=others.get) if others else None
     if 'bsh' not in now: verdict, against = 'lost', "bsh doesn't give bash's answer"
@@ -70,7 +71,7 @@ out = [f"""# The numbers
 
 {line} Only shells that print exactly what bash prints count, and a dash means that one doesn't, or can't run the row at all.
 
-{A['machine']}, {A['date']}, bsh at commit {A['commit']}. Medians of {A['rounds']} rounds, three for scripts of several seconds, with all shells in turn. Milliseconds, or KB where it says so; less is better, the best is bold. Everything ran twice: "noise" is how far half of the other shells moved between the two runs, 2% at least, and rows closer than that are level.
+{A['machine']}, {A['date']}, bsh at commit {A['commit']}. Medians of {A['rounds']} rounds, three for scripts of several seconds, with all shells in turn. Milliseconds, or KB where it says so; less is better, the best is bold. Everything ran twice: "noise" is how far half of the other shells moved against each other between the two runs, 2% at least, and rows closer than that are level.
 """]
 g = None
 for r in rows:
