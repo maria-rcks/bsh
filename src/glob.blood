@@ -1,0 +1,144 @@
+/// File names that match a pattern.
+namespace bsh
+
+pub struct Glob { out: std.bytes.Bytes, at: Vec<Span>, utf8: bool, nocase: bool, ext: bool, dots: bool, star: bool }
+
+pub fn glob(mut g: Glob, p: [u8]) needs { Sys } {
+    let from: u64 = 0
+    let dir = std.bytes.Bytes.new()
+    while from < p.len() && p[from] == '/' {
+        dir.push_byte('/')
+        from += 1
+    }
+    walk(mut g, dir, p, from)
+}
+
+pub fn glob_sort(mut g: Glob) {
+    let at = std.mem.replace(mut g.at, [])
+    at.sort_unstable_by { a, b => std.bytes.cmp(g.out.view_range(a.at, a.at + a.len), g.out.view_range(b.at, b.at + b.len)) }
+    g.at = move at
+}
+
+pub fn glob_ignore(mut g: Glob, list: [u8]) {
+    let keep: Vec<Span> = []
+    for s in g.at {
+        let name = g.out.view_range(s.at, s.at + s.len)
+        let hit = false
+        let i: u64 = 0
+        while i <= list.len() {
+            let e = std.bytes.find_byte(list, i, list.len(), ':')
+            if e > i && matches(list[i..e], name, Match { utf8: g.utf8, nocase: g.nocase, ext: g.ext, path: true }) { hit = true }
+            i = e + 1
+        }
+        if !hit { keep.push(s) }
+    }
+    g.at = move keep
+}
+
+priv fn found(mut g: Glob, a: [u8], b: [u8]) {
+    let at = g.out.len()
+    g.out.push_bytes(a)
+    g.out.push_bytes(b)
+    g.at.push(Span { at, len: g.out.len() - at })
+}
+
+/// Everything below `dir` (which ends in a slash or is empty) that matches `p[from..]`.
+priv fn walk(mut g: Glob, dir: std.bytes.Bytes, p: [u8], from: u64) needs { Sys } {
+    let to = from
+    let depth: u64 = 0
+    while to < p.len() && (p[to] != '/' || depth > 0) {
+        if p[to] == '\\' && to + 1 < p.len() { to += 1 } else if g.ext && p[to] == '(' { depth += 1 } else if g.ext && p[to] == ')' && depth > 0 { depth -= 1 }
+        to += 1
+    }
+    let part = p[from..to]
+    let next = to
+    while next < p.len() && p[next] == '/' { next += 1 }
+    let last = to >= p.len()
+    if !has_glob(part, g.ext) {
+        let d = dir.clone()
+        plain_text(mut d, part)
+        if last {
+            if stat_path(d, false).ok { found(mut g, d, b"") }
+            return
+        }
+        d.push_bytes(p[to..next])
+        if next >= p.len() {
+            if stat_path(d, true).kind() == 0x4000 { found(mut g, d, b"") }
+            return
+        }
+        walk(mut g, d, p, next)
+        return
+    }
+    let deep = g.star && std.bytes.eq(part, b"**")
+    let m = Match { utf8: g.utf8, nocase: g.nocase, ext: g.ext, path: true }
+    if deep {
+        // The folder itself, then everything below it.
+        if last {
+            if dir.len() > 0 { found(mut g, dir, b"") }
+        } else if next >= p.len() {
+            if dir.len() > 0 { found(mut g, dir, b"") }
+        } else { walk(mut g, dir, p, next) }
+    }
+    let fd = if dir.len() == 0 { open_at(b".", O_DIRECTORY) } else { open_at(dir, O_DIRECTORY) }
+    if fd < 0 { return }
+    let names = std.bytes.Bytes.new()
+    let kinds: Vec<(u64, u64, u8)> = []
+    let b = std.bytes.Bytes.zeroed(32768)
+    while true {
+        let n = Sys.sc_read(SYS_GETDENTS, fd, mut b.slice_mut(0, 32768))
+        if n <= 0 { break }
+        let i: u64 = 0
+        while i < n.to_u64() {
+            let size = std.bytes.load_u16_le(b, i + 16).to_u64()
+            let kind = b.byte(i + 18)
+            let e = std.bytes.find_byte(b, i + 19, i + size, 0)
+            let name = b.view_of()[i + 19..e]
+            i += size
+            if name[0] == '.' {
+                if name.len() == 1 || (name.len() == 2 && name[1] == '.') { continue }
+                if deep { if !g.dots { continue } } else if part[0] != '.' && !(part.len() > 1 && part[0] == '\\' && part[1] == '.') && !g.dots { continue }
+            }
+            if !deep && !matches(part, name, m) { continue }
+            if last && !deep {
+                found(mut g, dir, name)
+                continue
+            }
+            let at = names.len()
+            names.push_bytes(name)
+            kinds.push((at, names.len(), kind))
+        }
+    }
+    close_fd(fd)
+    for k in kinds {
+        let name = names.view_of()[k.0..k.1]
+        let d = dir.clone()
+        d.push_bytes(name)
+        if deep {
+            if last { found(mut g, d, b"") }
+            let is_dir = k.2 == 4 || (k.2 == 0 && stat_path(d, false).kind() == 0x4000)
+            if !is_dir { continue }
+            if last {
+                let e = d.clone()
+                e.push_byte('/')
+                deeper(mut g, e, p, from, true)
+            } else {
+                d.push_byte('/')
+                walk(mut g, d, p, from)
+            }
+            continue
+        }
+        // Only folders lead on; a link is followed.
+        if k.2 != 4 && k.2 != 10 && k.2 != 0 { continue }
+        if k.2 != 4 && stat_path(d, true).kind() != 0x4000 { continue }
+        d.push_bytes(p[to..next])
+        if next >= p.len() { found(mut g, d, b"") } else { walk(mut g, d, p, next) }
+    }
+}
+
+/// `**` at the end: what lies below a folder, without naming the folder again.
+priv fn deeper(mut g: Glob, dir: std.bytes.Bytes, p: [u8], from: u64, top: bool) needs { Sys } {
+    let _ = top
+    let before = g.at.len()
+    walk(mut g, dir, p, from)
+    if g.at.len() > before && g.at[before].len == dir.len() { let _ = try g.at.remove(before) }
+}

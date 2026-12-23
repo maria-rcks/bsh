@@ -1,0 +1,450 @@
+/// `printf` and `echo`.
+namespace bsh
+
+pub fn echo(mut sh: Sh, am: u64) -> i32 {
+    let i = am + 1
+    let end = sh.args.len()
+    let newline = true
+    let escapes = sh.o.xpg_echo
+    while i < end && !(sh.o.posix && sh.o.xpg_echo) {
+        let a = arg(sh, i)
+        if a.len() < 2 || a[0] != '-' { break }
+        let ok = true
+        for k in 1..a.len() { if a[k] != 'n' && a[k] != 'e' && a[k] != 'E' { ok = false } }
+        if !ok { break }
+        for k in 1..a.len() { if a[k] == 'n' { newline = false } else { escapes = a[k] == 'e' } }
+        i += 1
+    }
+    let first = i
+    while i < end {
+        if i > first { sh.out.push_byte(' ') }
+        let s = sh.args[i]
+        if escapes {
+            let stop = false
+            echo_text(mut sh.out, sh.tmp.view_of()[s.at..s.at + s.len], mut stop)
+            if stop { return 0 }
+        } else { sh.out.push_bytes(sh.tmp.view_of()[s.at..s.at + s.len]) }
+        i += 1
+    }
+    if newline { sh.out.push_byte('\n') }
+    0
+}
+
+/// The escapes of echo -e and printf %b. \c stops all output.
+pub fn echo_text(mut o: std.bytes.Bytes, s: [u8], mut stop: bool) {
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s[i]
+        if ch != '\\' || i + 1 >= s.len() {
+            o.push_byte(ch)
+            i += 1
+            continue
+        }
+        let d = s[i + 1]
+        if d == 'c' {
+            stop = true
+            return
+        }
+        if d == '0' {
+            let v: u32 = 0
+            i += 2
+            let n: u64 = 0
+            while n < 3 && i < s.len() && s[i] >= '0' && s[i] <= '7' {
+                v = v * 8 + (s[i] - '0').to_u32()
+                i += 1
+                n += 1
+            }
+            o.push_byte(v.to_u8())
+            continue
+        }
+        if d == '\'' || d == '"' || d == '?' || (d >= '1' && d <= '7') {
+            o.push_byte('\\')
+            o.push_byte(d)
+            i += 2
+            continue
+        }
+        // One escape at a time, by the reader $'..' uses.
+        let e = i + 2
+        if d == 'x' || d == 'u' || d == 'U' {
+            let (_, n) = hex(s, i + 2, s.len(), if d == 'x' { 2 } else if d == 'u' { 4 } else { 8 })
+            e = i + 2 + n
+        }
+        let line: u32 = 0
+        let _ = ansi_text(mut o, s, i, e, false, mut line)
+        i = e
+    }
+}
+
+/// Where a `printf` stands in its arguments.
+struct Printer { next: u64, end: u64, bad: bool, stop: bool }
+
+priv fn next_text(sh: Sh, mut p: Printer) -> std.bytes.Bytes {
+    if p.next >= p.end { return std.bytes.Bytes.new() }
+    p.next += 1
+    bytes_of(arg(sh, p.next - 1))
+}
+
+@overflow(wrap)
+priv fn next_number(mut sh: Sh, mut p: Printer) -> i64 needs { Sys } {
+    if p.next >= p.end { return 0 }
+    if plain_int(arg(sh, p.next)) is .Some(v) {
+        p.next += 1
+        return v
+    }
+    let t = next_text(sh, mut p)
+    let b = t.view_of()
+    if b.len() > 0 && (b[0] == '\'' || b[0] == '"') {
+        if b.len() == 1 { return 0 }
+        let n = char_len(b, 1, sh.utf8)
+        return char_at(b, 1, n).to_i64()
+    }
+    let i: u64 = 0
+    while i < b.len() && (is_blank(b[i]) || b[i] == '\n') { i += 1 }
+    let minus = i < b.len() && b[i] == '-'
+    if i < b.len() && (b[i] == '-' || b[i] == '+') { i += 1 }
+    let base: u64 = 10
+    if i + 1 < b.len() && b[i] == '0' {
+        if b[i + 1] == 'x' || b[i + 1] == 'X' {
+            base = 16
+            i += 2
+        } else {
+            base = 8
+            i += 1
+        }
+    }
+    let from = i
+    let v: u64 = 0
+    let over = false
+    while i < b.len() {
+        let (d, n) = hex(b, i, i + 1, 1)
+        if n == 0 || d.to_u64() >= base { break }
+        if v > (std.u64.MAX - d.to_u64()) / base { over = true }
+        v = v * base + d.to_u64()
+        i += 1
+    }
+    if (i == from && base != 8) || i < b.len() {
+        complain_at(mut sh, "printf", b, if base == 8 && i < b.len() && is_digit(b[i]) { ": invalid octal number" } else if base == 16 { ": invalid hex number" } else { ": invalid number" })
+        p.bad = true
+    }
+    if over || (v > 0x7fff_ffff_ffff_ffff && minus && v != 0x8000_0000_0000_0000) {
+        complain_at(mut sh, "printf", b, ": Numerical result out of range")
+        v = if minus { 0x8000_0000_0000_0000 } else { std.u64.MAX }
+        return v.to_i64()
+    }
+    let r = v.to_i64()
+    if minus { 0 - r } else { r }
+}
+
+/// One conversion's flags.
+@derive(Copy)
+struct Spec { left: bool, plus: bool, space: bool, alt: bool, zero: bool, width: i64, prec: i64, group: bool }
+
+priv fn pad(mut o: std.bytes.Bytes, n: u64, ch: u8) { for _ in 0..n { o.push_byte(ch) } }
+
+/// Text with width and precision, counted in bytes as printf(3) does.
+priv fn put_text(mut o: std.bytes.Bytes, f: Spec, t: [u8]) {
+    let s = if f.prec >= 0 && f.prec.to_u64() < t.len() { t[0..f.prec.to_u64()] } else { t }
+    let w = if f.width > 0 { f.width.to_u64() } else { 0 }
+    let gap = if w > s.len() { w - s.len() } else { 0 }
+    if !f.left { pad(mut o, gap, ' ') }
+    o.push_bytes(s)
+    if f.left { pad(mut o, gap, ' ') }
+}
+
+@overflow(wrap)
+priv fn put_number(mut o: std.bytes.Bytes, f: Spec, v: i64, conv: u8) {
+    let d = std.bytes.Bytes.new()
+    let signed = conv == 'd' || conv == 'i'
+    let minus = signed && v < 0
+    let u = if minus { (0 - v).to_u64() } else { v.to_u64() }
+    if conv == 'x' || conv == 'X' || conv == 'o' {
+        let shift: u64 = if conv == 'o' { 3 } else { 4 }
+        let digits: Vec<u8> = []
+        let r = u
+        while r > 0 {
+            let k = (r & ((1u64 << shift) - 1)).to_u8()
+            digits.push(if k < 10 { '0' + k } else if conv == 'x' { 'a' + k - 10 } else { 'A' + k - 10 })
+            r = r >> shift
+        }
+        let i = digits.len()
+        while i > 0 {
+            i -= 1
+            d.push_byte(digits[i])
+        }
+        if u == 0 { d.push_byte('0') }
+    } else { d.push_u64(u) }
+    if f.prec == 0 && u == 0 { d.clear() }
+    let head = std.bytes.Bytes.new()
+    if minus { head.push_byte('-') } else if signed && f.plus { head.push_byte('+') } else if signed && f.space { head.push_byte(' ') }
+    if f.alt && u != 0 && conv == 'x' { head.push_str("0x") }
+    if f.alt && u != 0 && conv == 'X' { head.push_str("0X") }
+    let zeros: u64 = if f.prec > 0 && f.prec.to_u64() > d.len() { f.prec.to_u64() - d.len() } else { 0 }
+    if f.alt && conv == 'o' && zeros == 0 && (d.len() == 0 || d.byte(0) != '0') { zeros = 1 }
+    let used = head.len() + zeros + d.len()
+    let w = if f.width > 0 { f.width.to_u64() } else { 0 }
+    let gap = if w > used { w - used } else { 0 }
+    if f.zero && !f.left && f.prec < 0 {
+        zeros += gap
+        gap = 0
+    }
+    if !f.left { pad(mut o, gap, ' ') }
+    o.push_bytes(head)
+    pad(mut o, zeros, '0')
+    o.push_bytes(d)
+    if f.left { pad(mut o, gap, ' ') }
+}
+
+/// `printf format args`, into `o`. Answers the status.
+pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sys } {
+    let fmt = bytes_of(arg(sh, at))
+    let b = fmt.view_of()
+    let p = Printer { next: at + 1, end: sh.args.len(), bad: false, stop: false }
+    while true {
+        let start = p.next
+        let i: u64 = 0
+        while i < b.len() && !p.stop {
+            let ch = b[i]
+            if ch == '\\' && i + 1 < b.len() {
+                let d = b[i + 1]
+                if d == 'c' && false { return 0 }
+                let e = i + 2
+                if d == 'x' || d == 'u' || d == 'U' {
+                    let (_, n) = hex(b, i + 2, b.len(), if d == 'x' { 2 } else if d == 'u' { 4 } else { 8 })
+                    if n == 0 {
+                        complain(mut sh, join_text("printf: missing hex digit for \\", if d == 'x' { "x" } else if d == 'u' { "u" } else { "U" }))
+                    }
+                    e = i + 2 + n
+                } else if d >= '0' && d <= '7' {
+                    while e < b.len() && e < i + 4 && b[e] >= '0' && b[e] <= '7' { e += 1 }
+                } else if d == 'c' || d == 'E' && false {
+                    o.push_str("\\c")
+                    i += 2
+                    continue
+                }
+                let line: u32 = 0
+                let _ = ansi_text(mut o, b, i, e, false, mut line)
+                i = e
+                continue
+            }
+            if ch != '%' {
+                let j = i + 1
+                while j < b.len() && b[j] != '%' && b[j] != '\\' { j += 1 }
+                o.push_bytes(b[i..j])
+                i = j
+                continue
+            }
+            i += 1
+            if i < b.len() && b[i] == '%' {
+                o.push_byte('%')
+                i += 1
+                continue
+            }
+            let f = Spec { left: false, plus: false, space: false, alt: false, zero: false, width: 0, prec: -1, group: false }
+            let from = i
+            while i < b.len() {
+                match b[i] { '-' => f.left = true, '+' => f.plus = true, ' ' => f.space = true, '#' => f.alt = true, '0' => f.zero = true, '\'' => f.group = true, _ => break }
+                i += 1
+            }
+            if i < b.len() && b[i] == '*' {
+                f.width = next_number(mut sh, mut p)
+                if f.width < 0 {
+                    f.left = true
+                    f.width = 0 - f.width
+                }
+                i += 1
+            } else {
+                while i < b.len() && is_digit(b[i]) {
+                    if f.width < 100000000 { f.width = f.width * 10 + (b[i] - '0').to_i64() }
+                    i += 1
+                }
+            }
+            if i < b.len() && b[i] == '.' {
+                i += 1
+                f.prec = 0
+                if i < b.len() && b[i] == '*' {
+                    f.prec = next_number(mut sh, mut p)
+                    if f.prec < 0 { f.prec = -1 }
+                    i += 1
+                } else {
+                    while i < b.len() && is_digit(b[i]) {
+                        if f.prec < 100000000 { f.prec = f.prec * 10 + (b[i] - '0').to_i64() }
+                        i += 1
+                    }
+                }
+            }
+            while i < b.len() && (b[i] == 'l' || b[i] == 'h' || b[i] == 'j' || b[i] == 'z' || b[i] == 't' || b[i] == 'L') { i += 1 }
+            if i >= b.len() {
+                complain_at(mut sh, "printf", b"`%", "': missing format character")
+                return 1
+            }
+            let conv = b[i]
+            match conv {
+                's' => {
+                    if p.next < p.end {
+                        // Straight from the argument, without a copy.
+                        let s = sh.args[p.next]
+                        p.next += 1
+                        put_text(mut o, f, sh.tmp.view_of()[s.at..s.at + s.len])
+                    } else { put_text(mut o, f, b"") }
+                }
+                'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
+                    let v = next_number(mut sh, mut p)
+                    put_number(mut o, f, v, conv)
+                }
+                'c' => {
+                    let t = next_text(sh, mut p)
+                    put_text(mut o, Spec { prec: -1, ..f }, t.view_of()[0..(if t.len() > 0 { 1u64 } else { 0u64 })])
+                }
+                'b' => {
+                    let t = next_text(sh, mut p)
+                    let x = std.bytes.Bytes.new()
+                    let stop = false
+                    echo_text(mut x, t, mut stop)
+                    put_text(mut o, f, x)
+                    p.stop = stop
+                }
+                'q' | 'Q' => {
+                    let t = next_text(sh, mut p)
+                    let x = std.bytes.Bytes.new()
+                    quote_back(mut x, t)
+                    put_text(mut o, f, x)
+                }
+                '(' => {
+                    let e = std.bytes.find(b, i, b.len(), b")T")
+                    if e >= b.len() {
+                        complain_at(mut sh, "printf", b"`(", "': invalid format character")
+                        return 1
+                    }
+                    let tf = bytes_of(b[i + 1..e])
+                    if tf.len() == 0 { tf.push_str("%X") }
+                    let v: i64 = -1
+                    if p.next < p.end { v = next_number(mut sh, mut p) }
+                    if v == -1 { v = now_us() / 1000000 } else if v == -2 { v = sh.born }
+                    tf.push_byte(0)
+                    let x = std.bytes.Bytes.zeroed(1024)
+                    use_tz(mut sh)
+                    let n = Sys.g_strftime(mut x.slice_mut(0, 1024), tf.view_of(), v)
+                    put_text(mut o, f, x.view_of()[0..n.to_u64()])
+                    i = e + 1
+                }
+                'e' | 'f' | 'g' | 'E' | 'F' | 'G' | 'a' | 'A' => put_float(mut sh, mut p, mut o, f, conv)
+                'n' => {
+                    let t = next_text(sh, mut p)
+                    let id = sh.c.intern(t)
+                    grow_vars(mut sh)
+                    let _ = set_int(mut sh, id, o.len().to_i64())
+                }
+                _ => {
+                    let m = std.bytes.Bytes.new()
+                    m.push_str("printf: `")
+                    m.push_byte(conv)
+                    m.push_str("': invalid format character")
+                    complain(mut sh, m)
+                    return 1
+                }
+            }
+            let _ = from
+            i += 1
+        }
+        if p.stop || p.next >= p.end || p.next == start { break }
+    }
+    if p.bad { 1 } else { 0 }
+}
+
+priv fn put_float(mut sh: Sh, mut p: Printer, mut o: std.bytes.Bytes, f: Spec, conv: u8) needs { Sys } {
+    let t = next_text(sh, mut p)
+    if t.len() > 1 && (t.byte(0) == '\'' || t.byte(0) == '"') {
+        let v = char_at(t, 1, char_len(t, 1, sh.utf8))
+        t.clear()
+        t.push_u64(v.to_u64())
+    }
+    if t.len() == 0 { t.push_byte('0') }
+    let c = std.bytes.Bytes.new()
+    c.push_byte('%')
+    if f.left { c.push_byte('-') }
+    if f.plus { c.push_byte('+') }
+    if f.space { c.push_byte(' ') }
+    if f.alt { c.push_byte('#') }
+    if f.zero { c.push_byte('0') }
+    c.push_str("*.*L")
+    c.push_byte(conv)
+    c.push_byte(0)
+    let bad: [i32; 1] = [0]
+    let z = cpath(t)
+    let x = std.bytes.Bytes.zeroed(512)
+    let n = Sys.g_float(mut x.slice_mut(0, 512), c.view_of(), z.view_of(), f.width.to_i32(), f.prec.to_i32(), mut bad)
+    if n > 512 {
+        x.resize(n.to_u64() + 1, 0)
+        n = Sys.g_float(mut x.slice_mut(0, n.to_u64() + 1), c.view_of(), z.view_of(), f.width.to_i32(), f.prec.to_i32(), mut bad)
+    }
+    if bad[0] == 1 || bad[0] == 2 {
+        complain_at(mut sh, "printf", t, ": invalid number")
+        p.bad = true
+    }
+    o.push_bytes(x.view_of()[0..n.to_u64()])
+}
+
+priv fn use_tz(mut sh: Sh) needs { Sys } {
+    let v = sh.vars[V_TZ.to_u64()].val
+    if v.tag == TAG_UNSET { Sys.g_tz(.None) } else {
+        let b = std.bytes.Bytes.new()
+        push_val(mut b, sh.heap, v)
+        b.push_byte(0)
+        Sys.g_tz(.Some(b.view_of()))
+    }
+}
+
+pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let at = am + 1
+    let end = sh.args.len()
+    let to = NONE
+    let key = UNSET
+    if at < end && arg(sh, at).starts_with(b"-v") {
+        let name = std.bytes.Bytes.new()
+        if arg(sh, at).len() > 2 { name.push_bytes(arg(sh, at)[2..]) } else {
+            at += 1
+            if at < end { name.push_bytes(arg(sh, at)) }
+        }
+        at += 1
+        let open = std.bytes.find_byte(name, 0, name.len(), '[')
+        if !is_name(name.view_of()[0..open]) || (open < name.len() && name.byte(name.len() - 1) != ']') {
+            complain_at(mut sh, "printf", bytes_of(join_bytes(b"`", name)), "': not a valid identifier")
+            return 2
+        }
+        to = sh.c.intern(name.view_of()[0..open])
+        grow_vars(mut sh)
+        if open < name.len() { key = sh.heap.make(name.view_of()[open + 1..name.len() - 1]) }
+    }
+    if at < end && std.bytes.eq(arg(sh, at), b"--") { at += 1 } else if at < end && arg(sh, at).len() > 1 && arg(sh, at)[0] == '-' {
+        let what = bytes_of(arg(sh, at)[0..2])
+        complain_at(mut sh, "printf", what, ": invalid option")
+        err_text(mut sh, b"printf: usage: printf [-v var] format [arguments]\n")
+        return 2
+    }
+    if at >= end {
+        err_text(mut sh, b"printf: usage: printf [-v var] format [arguments]\n")
+        return 2
+    }
+    if to == NONE {
+        // Messages go out before what was printed so far, so it needs a place of its own.
+        let o = std.mem.replace(mut sh.pbuf, std.bytes.Bytes.new())
+        o.clear()
+        let st = print_into(mut sh, at, mut o)
+        sh.out.push_bytes(o)
+        sh.pbuf = move o
+        return st
+    }
+    let o = std.bytes.Bytes.new()
+    let st = print_into(mut sh, at, mut o)
+    let v = sh.heap.make(o)
+    let id = target(mut sh, to)
+    if id == NONE { return 1 }
+    let ok = if key.tag != TAG_UNSET { arr_set_key(mut sh, id, key, v) } else { set_val(mut sh, to, v) }
+    if ok { st } else { 1 }
+}
+
+pub fn join_bytes(a: [u8], b: [u8]) -> std.bytes.Bytes {
+    let o = bytes_of(a)
+    o.push_bytes(b)
+    o
+}

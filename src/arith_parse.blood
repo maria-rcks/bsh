@@ -1,0 +1,428 @@
+/// Arithmetic: text to nodes. The same parser serves scripts and text that only exists at run time.
+namespace bsh
+
+pub const E_NUM: u32 = 1 // low, high
+pub const E_VAR: u32 = 2 // name
+pub const E_ELEM: u32 = 3 // name, subscript
+pub const E_BIN: u32 = 4 // flags: operator; a, b, offset of b in the text
+pub const E_SET: u32 = 5 // flags: operator or 0; target, value, offset
+pub const E_INC: u32 = 6 // flags: 1 minus, 2 after; target
+pub const E_NEG: u32 = 7
+pub const E_NOT: u32 = 8
+pub const E_INV: u32 = 9
+pub const E_AND: u32 = 10
+pub const E_OR: u32 = 11
+pub const E_COND: u32 = 12
+pub const E_COMMA: u32 = 13
+pub const E_DOL: u32 = 14 // part
+pub const E_PLUS: u32 = 15
+/// expression, word, text, length, n, the parts that must hold plain numbers
+pub const E_TOP: u32 = 16
+
+pub const B_ADD: u32 = 1
+pub const B_SUB: u32 = 2
+pub const B_MUL: u32 = 3
+pub const B_DIV: u32 = 4
+pub const B_MOD: u32 = 5
+pub const B_POW: u32 = 6
+pub const B_SHL: u32 = 7
+pub const B_SHR: u32 = 8
+pub const B_LT: u32 = 9
+pub const B_LE: u32 = 10
+pub const B_GT: u32 = 11
+pub const B_GE: u32 = 12
+pub const B_EQ: u32 = 13
+pub const B_NE: u32 = 14
+pub const B_AND: u32 = 15
+pub const B_XOR: u32 = 16
+pub const B_OR: u32 = 17
+pub const B_LAND: u32 = 18
+pub const B_LOR: u32 = 19
+
+/// Where the reader stands. `bad` is 0 or the kind of the first mistake, `tok` where its token began.
+pub struct Arith { pos: u64, end: u64, base: u64, bad: u32 = 0, tok: u64 = 0, dollars: Vec<u32>, dollar_ok: bool }
+
+pub const AE_OPERAND: u32 = 1
+pub const AE_TOKEN: u32 = 2 // invalid arithmetic operator
+pub const AE_EXPR: u32 = 3 // syntax error in expression
+pub const AE_LVALUE: u32 = 4 // attempted assignment to non-variable
+pub const AE_PAREN: u32 = 5 // missing `)'
+pub const AE_COLON: u32 = 6 // `:' expected
+pub const AE_BASE: u32 = 7 // value too great for base
+pub const AE_RADIX: u32 = 8 // invalid arithmetic base
+pub const AE_NUMBER: u32 = 9 // invalid number
+pub const AE_SUB: u32 = 10 // bad array subscript
+pub const AE_DYNAMIC: u32 = 11 // needs expanding first
+pub const AE_EXPR_EXPECTED: u32 = 12 // expression expected
+pub const AE_CONST: u32 = 13 // invalid integer constant
+
+pub fn is_name_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+pub fn is_name_char(c: u8) -> bool { is_name_start(c) || is_digit(c) }
+pub fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+priv fn a_skip(mut a: Arith, s: [u8]) {
+    while a.pos < a.end && (s[a.pos] == ' ' || s[a.pos] == '\t' || s[a.pos] == '\n') { a.pos += 1 }
+    a.tok = a.pos
+}
+
+priv fn a_fail(mut a: Arith, why: u32) -> u32 {
+    if a.bad == 0 { a.bad = why }
+    NONE
+}
+
+/// The binary operator at the cursor: its kind, length and strength. Strength 0 means there is none.
+priv fn a_binary(a: Arith, s: [u8]) -> (u32, u64, u32) {
+    if a.pos >= a.end { return (0, 0, 0) }
+    let c = s[a.pos]
+    let d: u8 = if a.pos + 1 < a.end { s[a.pos + 1] } else { 0 }
+    let e: u8 = if a.pos + 2 < a.end { s[a.pos + 2] } else { 0 }
+    match c {
+        '+' => if d == '=' || d == '+' { (0, 0, 0) } else { (B_ADD, 1, 11) },
+        '-' => if d == '=' || d == '-' { (0, 0, 0) } else { (B_SUB, 1, 11) },
+        '*' => if d == '*' { (B_POW, 2, 13) } else if d == '=' { (0, 0, 0) } else { (B_MUL, 1, 12) },
+        '/' => if d == '=' { (0, 0, 0) } else { (B_DIV, 1, 12) },
+        '%' => if d == '=' { (0, 0, 0) } else { (B_MOD, 1, 12) },
+        '<' => if d == '<' { if e == '=' { (0, 0, 0) } else { (B_SHL, 2, 10) } } else if d == '=' { (B_LE, 2, 9) } else { (B_LT, 1, 9) },
+        '>' => if d == '>' { if e == '=' { (0, 0, 0) } else { (B_SHR, 2, 10) } } else if d == '=' { (B_GE, 2, 9) } else { (B_GT, 1, 9) },
+        '=' => if d == '=' { (B_EQ, 2, 8) } else { (0, 0, 0) },
+        '!' => if d == '=' { (B_NE, 2, 8) } else { (0, 0, 0) },
+        '&' => if d == '&' { (B_LAND, 2, 4) } else if d == '=' { (0, 0, 0) } else { (B_AND, 1, 7) },
+        '^' => if d == '=' { (0, 0, 0) } else { (B_XOR, 1, 6) },
+        '|' => if d == '|' { (B_LOR, 2, 3) } else if d == '=' { (0, 0, 0) } else { (B_OR, 1, 5) },
+        _ => (0, 0, 0)
+    }
+}
+
+/// The assignment operator at the cursor: its length (0 for none) and the operation it includes.
+priv fn a_setter(a: Arith, s: [u8]) -> (u64, u32) {
+    if a.pos >= a.end { return (0, 0) }
+    let c = s[a.pos]
+    let d: u8 = if a.pos + 1 < a.end { s[a.pos + 1] } else { 0 }
+    let e: u8 = if a.pos + 2 < a.end { s[a.pos + 2] } else { 0 }
+    if c == '=' { return if d == '=' { (0, 0) } else { (1, 0) } }
+    if d == '=' {
+        return match c {
+            '+' => (2, B_ADD), '-' => (2, B_SUB), '*' => (2, B_MUL), '/' => (2, B_DIV), '%' => (2, B_MOD), '&' => (2, B_AND), '^' => (2, B_XOR), '|' => (2, B_OR), _ => (0, 0)
+        }
+    }
+    if e == '=' && c == '<' && d == '<' { return (3, B_SHL) }
+    if e == '=' && c == '>' && d == '>' { return (3, B_SHR) }
+    (0, 0)
+}
+
+/// Parses `s[from..to]`. Answers a node, or NONE with `a.bad` set; an empty text is the number 0.
+pub fn arith_parse(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
+    a_skip(mut a, s)
+    if a.pos >= a.end { return a_number(mut c, 0) }
+    let e = a_comma(mut c, mut a, s)
+    if a.bad != 0 { return NONE }
+    a_skip(mut a, s)
+    if a.pos < a.end {
+        let ch = s[a.pos]
+        let _ = a_fail(mut a, if ch == '=' || a_setter(a, s).0 > 0 { AE_LVALUE } else if is_name_char(ch) || ch == ')' || ch == '(' || ch == '!' || ch == '~' || ch == '+' || ch == '-' || ch == ':' { AE_EXPR } else { AE_TOKEN })
+        return NONE
+    }
+    e
+}
+
+priv fn a_number(mut c: Code, v: i64) -> u32 { c.put3(E_NUM, (v & 0xffff_ffff).to_u32(), ((v >> 32) & 0xffff_ffff).to_u32()) }
+
+priv fn a_comma(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
+    let l = a_assign(mut c, mut a, s)
+    loop {
+        if a.bad != 0 { return NONE }
+        a_skip(mut a, s)
+        if a.pos >= a.end || s[a.pos] != ',' { break l }
+        a.pos += 1
+        let r = a_assign(mut c, mut a, s)
+        l = c.put3(E_COMMA, l, r)
+        continue()
+    }
+}
+
+priv fn a_assign(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
+    let l = a_cond(mut c, mut a, s)
+    if a.bad != 0 { return NONE }
+    a_skip(mut a, s)
+    let (n, op) = a_setter(a, s)
+    if n == 0 { return l }
+    let k = c.at(l) & 0xff
+    if k != E_VAR && k != E_ELEM { return a_fail(mut a, AE_LVALUE) }
+    a.pos += n
+    a_skip(mut a, s)
+    let off = a.pos - a.base
+    let r = a_assign(mut c, mut a, s)
+    c.put4(E_SET | op << 8, l, r, off.to_u32())
+}
+
+priv fn a_cond(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
+    let q = a_climb(mut c, mut a, s, 1)
+    if a.bad != 0 { return NONE }
+    a_skip(mut a, s)
+    if a.pos >= a.end || s[a.pos] != '?' { return q }
+    a.pos += 1
+    a_skip(mut a, s)
+    if a.pos >= a.end || s[a.pos] == ':' { return a_fail(mut a, AE_EXPR_EXPECTED) }
+    let x = a_comma(mut c, mut a, s)
+    if a.bad != 0 { return NONE }
+    a_skip(mut a, s)
+    if a.pos >= a.end || s[a.pos] != ':' { return a_fail(mut a, AE_COLON) }
+    a.pos += 1
+    a_skip(mut a, s)
+    if a.pos >= a.end { return a_fail(mut a, AE_EXPR_EXPECTED) }
+    let y = a_cond(mut c, mut a, s)
+    c.put4(E_COND, q, x, y)
+}
+
+priv fn a_climb(mut c: Code, mut a: Arith, s: [u8], min: u32) -> u32 {
+    let l = a_unary(mut c, mut a, s)
+    loop {
+        if a.bad != 0 { return NONE }
+        a_skip(mut a, s)
+        let (op, n, power) = a_binary(a, s)
+        if power == 0 || power < min { break l }
+        a.pos += n
+        a_skip(mut a, s)
+        let off = a.pos - a.base
+        // ** groups to the right, everything else to the left.
+        let r = a_climb(mut c, mut a, s, if op == B_POW { power } else { power + 1 })
+        if a.bad != 0 { return NONE }
+        l = if op == B_LAND { c.put3(E_AND, l, r) } else if op == B_LOR { c.put3(E_OR, l, r) } else { c.put4(E_BIN | op << 8, l, r, off.to_u32()) }
+        continue()
+    }
+}
+
+priv fn a_unary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
+    a_skip(mut a, s)
+    if a.pos >= a.end { return a_fail(mut a, AE_OPERAND) }
+    let ch = s[a.pos]
+    let d: u8 = if a.pos + 1 < a.end { s[a.pos + 1] } else { 0 }
+    if (ch == '+' || ch == '-') && d == ch {
+        let at = a.pos
+        a.pos += 2
+        a_skip(mut a, s)
+        if a.pos < a.end && is_name_start(s[a.pos]) {
+            let t = a_primary(mut c, mut a, s)
+            if a.bad != 0 { return NONE }
+            return c.put2(E_INC | (if ch == '-' { 0x100 } else { 0 }), t)
+        }
+        // Two signs in a row before a number.
+        a.pos = at + 1
+        let x = a_unary(mut c, mut a, s)
+        return if ch == '-' { c.put2(E_NEG, x) } else { x }
+    }
+    if ch == '-' || ch == '+' || ch == '!' || ch == '~' {
+        a.pos += 1
+        let x = a_unary(mut c, mut a, s)
+        if a.bad != 0 { return NONE }
+        return match ch { '-' => c.put2(E_NEG, x), '!' => c.put2(E_NOT, x), '~' => c.put2(E_INV, x), _ => x }
+    }
+    let t = a_primary(mut c, mut a, s)
+    if a.bad != 0 { return NONE }
+    a_skip(mut a, s)
+    if a.pos + 1 < a.end && (s[a.pos] == '+' || s[a.pos] == '-') && s[a.pos + 1] == s[a.pos] {
+        let k = c.at(t) & 0xff
+        if k == E_VAR || k == E_ELEM {
+            let minus: u32 = if s[a.pos] == '-' { 0x100 } else { 0 }
+            a.pos += 2
+            return c.put2(E_INC | 0x200 | minus, t)
+        }
+        // `7--5`: the number, a minus and a negative number.
+        a.pos += 1
+        let off = a.pos - a.base
+        let op = if s[a.pos] == '-' { B_SUB } else { B_ADD }
+        let r = a_climb(mut c, mut a, s, 12)
+        return c.put4(E_BIN | op << 8, t, r, off.to_u32())
+    }
+    t
+}
+
+/// The digit a character stands for in a base; 99 for none.
+priv fn a_digit(ch: u8, base: i64) -> i64 {
+    if is_digit(ch) { return (ch - '0').to_i64() }
+    if ch >= 'a' && ch <= 'z' { return (ch - 'a').to_i64() + 10 }
+    if ch >= 'A' && ch <= 'Z' { return (ch - 'A').to_i64() + (if base <= 36 { 10 } else { 36 }) }
+    if ch == '@' { return 62 }
+    if ch == '_' { return 63 }
+    99
+}
+
+@overflow(wrap)
+priv fn a_primary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
+    a_skip(mut a, s)
+    if a.pos >= a.end { return a_fail(mut a, AE_OPERAND) }
+    let ch = s[a.pos]
+    if is_digit(ch) {
+        let from = a.pos
+        while a.pos < a.end && (a_digit(s[a.pos], 64) != 99 || s[a.pos] == '#') { a.pos += 1 }
+        let t = s[from..a.pos]
+        let base: i64 = 10
+        let i: u64 = 0
+        if t[0] == '0' && t.len() > 1 {
+            if t[1] == 'x' || t[1] == 'X' {
+                base = 16
+                i = 2
+            } else {
+                base = 8
+                i = 1
+            }
+        }
+        let v: i64 = 0
+        let based = false
+        while i < t.len() {
+            if t[i] == '#' {
+                if based || (t[0] == '0' && base != 10) { return a_fail(mut a, AE_NUMBER) }
+                if v < 2 || v > 64 { return a_fail(mut a, AE_RADIX) }
+                base = v
+                v = 0
+                based = true
+                i += 1
+                if i >= t.len() { return a_fail(mut a, AE_CONST) }
+                continue
+            }
+            let d = a_digit(t[i], base)
+            if d >= base { return a_fail(mut a, AE_BASE) }
+            v = v * base + d
+            i += 1
+        }
+        return a_number(mut c, v)
+    }
+    if is_name_start(ch) {
+        let from = a.pos
+        while a.pos < a.end && is_name_char(s[a.pos]) { a.pos += 1 }
+        let id = c.intern(s[from..a.pos])
+        if a.pos < a.end && s[a.pos] == '[' {
+            let close = match_bracket(s, a.pos, a.end)
+            if close == 0 { return a_fail(mut a, AE_SUB) }
+            let sub = subscript(mut c, s, a.pos + 1, close)
+            a.pos = close + 1
+            return c.put3(E_ELEM, id, sub)
+        }
+        return c.put2(E_VAR, id)
+    }
+    if ch == '(' {
+        a.pos += 1
+        let e = a_comma(mut c, mut a, s)
+        if a.bad != 0 { return NONE }
+        a_skip(mut a, s)
+        if a.pos >= a.end || s[a.pos] != ')' { return a_fail(mut a, AE_PAREN) }
+        a.pos += 1
+        return e
+    }
+    if ch == '$' && a.dollar_ok {
+        // $name, ${name}, $1, $# and $? stand for a number when their value is one; that is checked before use.
+        let i = a.pos + 1
+        let brace = i < a.end && s[i] == '{'
+        if brace { i += 1 }
+        let from = i
+        let part = NONE
+        if i < a.end && is_name_start(s[i]) {
+            while i < a.end && is_name_char(s[i]) { i += 1 }
+            part = c.put2(P_VAR, c.intern(s[from..i]))
+        } else if i < a.end && is_digit(s[i]) {
+            part = c.put2(P_POS, (s[i] - '0').to_u32())
+            i += 1
+        } else if i < a.end && (s[i] == '#' || s[i] == '?') {
+            part = c.put2(P_SPEC, s[i].to_u32())
+            i += 1
+        }
+        if part != NONE && brace {
+            if i < a.end && s[i] == '}' { i += 1 } else { part = NONE }
+        }
+        if part == NONE || (i < a.end && (is_name_char(s[i]) || s[i] == '$' || s[i] == '#' || s[i] == '[' || s[i] == '`')) || (a.pos > a.base && is_name_char(s[a.pos - 1])) { return a_fail(mut a, AE_DYNAMIC) }
+        a.pos = i
+        a.dollars.push(part)
+        return c.put2(E_DOL, part)
+    }
+    if ch == '$' || ch == '`' || ch == '"' || ch == '\'' || ch == '\\' { if a.dollar_ok { return a_fail(mut a, AE_DYNAMIC) } }
+    a_fail(mut a, AE_OPERAND)
+}
+
+/// The bracket that closes the one at `at`, or 0.
+pub fn match_bracket(s: [u8], at: u64, end: u64) -> u64 {
+    let depth: u64 = 0
+    let i = at
+    while i < end {
+        let ch = s[i]
+        if ch == '\\' { i += 1 } else if ch == '\'' || ch == '"' {
+            let j = i + 1
+            while j < end && s[j] != ch {
+                if s[j] == '\\' && ch == '"' { j += 1 }
+                j += 1
+            }
+            if j >= end { return 0 }
+            i = j
+        } else if ch == '[' { depth += 1 } else if ch == ']' {
+            depth -= 1
+            if depth == 0 { return i }
+        } else if ch == '$' && i + 1 < end && (s[i + 1] == '(' || s[i + 1] == '{') {
+            let j = skip_nested(s, i + 1, end)
+            if j == 0 { return 0 }
+            i = j
+        }
+        i += 1
+    }
+    0
+}
+
+/// The end of the `( )` or `{ }` that opens at `at`, minding quotes, or 0.
+pub fn skip_nested(s: [u8], at: u64, end: u64) -> u64 {
+    let open = s[at]
+    let shut: u8 = if open == '(' { ')' } else { '}' }
+    let depth: u64 = 0
+    let i = at
+    while i < end {
+        let ch = s[i]
+        if ch == '\\' { i += 1 } else if ch == '\'' || ch == '"' || ch == '`' {
+            let j = i + 1
+            while j < end && s[j] != ch {
+                if s[j] == '\\' && ch != '\'' { j += 1 } else if ch == '"' && s[j] == '$' && j + 1 < end && (s[j + 1] == '(' || s[j + 1] == '{') {
+                    let k = skip_nested(s, j + 1, end)
+                    if k == 0 { return 0 }
+                    j = k
+                }
+                j += 1
+            }
+            if j >= end { return 0 }
+            i = j
+        } else if ch == open { depth += 1 } else if ch == shut {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    0
+}
+
+/// `s[from..to]` as an expression node of kind E_TOP: worked out now if it can be, expanded first at run time if it must be.
+pub fn arith_node(mut c: Code, s: [u8], from: u64, to: u64) -> u32 {
+    let a = Arith { pos: from, end: to, base: from, dollars: [], dollar_ok: true }
+    let mark = c.here().to_u64()
+    let e = arith_parse(mut c, mut a, s)
+    let word = NONE
+    if a.bad != 0 || a.dollars.len() > 0 {
+        if a.bad != 0 {
+            c.ops.truncate(mark)
+            e = NONE
+            a.dollars.clear()
+        }
+        let p = Parse.new(from, to, 0)
+        word = text_word(mut c, mut p, s, M_ARITH)
+        if p.err != 0 { return NONE }
+    }
+    let at = c.keep(s[from..to])
+    let node = c.put6(E_TOP, e, word, at, (to - from).to_u32(), a.dollars.len().to_u32())
+    for d in a.dollars { c.ops.push(d) }
+    node
+}
+
+/// A subscript: its text as a word, for associative arrays, and as an expression, for the others.
+pub fn subscript(mut c: Code, s: [u8], from: u64, to: u64) -> u32 {
+    if to == from + 1 && s[from] == '@' { return SUB_ALL }
+    if to == from + 1 && s[from] == '*' { return SUB_JOIN }
+    let p = Parse.new(from, to, 0)
+    let w = text_word(mut c, mut p, s, M_ALL)
+    let e = arith_node(mut c, s, from, to)
+    c.put3(S_SUB, w, e)
+}

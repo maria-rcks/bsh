@@ -1,0 +1,1147 @@
+/// Expansions: from words to arguments, texts and patterns.
+///
+/// Words are built at the end of `sh.tmp`. Where splitting or patterns need to know which characters were quoted,
+/// `sh.mk` holds one mark for each byte.
+namespace bsh
+
+pub const MK_LIT: u8 = 0 // written unquoted in the script
+pub const MK_QUOTED: u8 = 1
+pub const MK_EXP: u8 = 2 // from an unquoted expansion: may be split
+pub const MK_BREAK: u8 = 3 // between two arguments of "$@"
+pub const MK_NULL: u8 = 4 // quoted, but empty
+
+/// Whether marks are kept, and since where.
+@derive(Copy)
+pub struct Fx { on: bool, raw: u64, mb: u64, lit: u8 }
+pub const FX_OFF: Fx = Fx { on: false, raw: 0, mb: 0, lit: 0 }
+
+priv fn marks(mut sh: Sh, f: Fx, kind: u8) {
+    if f.on { sh.mk.resize(f.mb + (sh.tmp.len() - f.raw), kind) }
+}
+
+/// A character that isn't part of the text, only of the marks.
+priv fn note(mut sh: Sh, f: Fx, kind: u8) {
+    if f.on {
+        sh.tmp.push_byte(' ')
+        sh.mk.push_byte(kind)
+    }
+}
+
+pub fn unbound_text(mut sh: Sh, what: [u8]) needs { Sys } {
+    let m = bytes_of(what)
+    m.push_str(": unbound variable")
+    complain(mut sh, m)
+    sh.status = 127
+    if !sh.interactive && sh.how != 'c' { sh.status = 1 }
+    sh.jump = J_EXIT
+}
+
+pub fn unbound(mut sh: Sh, id: u32) needs { Sys } {
+    let b = bytes_of(sh.c.name(id))
+    unbound_text(mut sh, b)
+}
+
+// Parameters
+
+pub fn pos_count(sh: Sh) -> u64 { sh.pos_n }
+
+/// Appends `$i` to `sh.tmp`; false when there is none.
+pub fn push_pos(mut sh: Sh, i: u64) -> bool {
+    if i == 0 {
+        sh.tmp.push_bytes(sh.zero)
+        return true
+    }
+    if i > sh.pos_n { return false }
+    if sh.pos_own { push_val(mut sh.tmp, sh.heap, sh.pos[sh.pos_at + i - 1]) } else {
+        let s = sh.args[sh.pos_at + i - 1]
+        copy_tmp(mut sh, s.at, s.len)
+    }
+    true
+}
+
+/// Appends a piece of `sh.tmp` to itself.
+pub fn copy_tmp(mut sh: Sh, at: u64, len: u64) {
+    let to = sh.tmp.len()
+    sh.tmp.reserve(len)
+    sh.tmp.resize(to + len, 0)
+    sh.tmp.copy_within(to, at, len)
+}
+
+priv fn push_special(mut sh: Sh, ch: u32) -> bool needs { Sys } {
+    let c = ch.to_u8()
+    match c {
+        '?' => {
+            settle(mut sh)
+            sh.tmp.push_i64(sh.status.to_i64())
+        }
+        '#' => sh.tmp.push_u64(sh.pos_n)
+        '$' => sh.tmp.push_i64(sh.pid)
+        '!' => {
+            if sh.last_bg == 0 { return false }
+            sh.tmp.push_i64(sh.last_bg)
+        }
+        '-' => push_flags(mut sh)
+        _ => return false
+    }
+    true
+}
+
+// Lists: $@, $*, ${a[@]}, ${!a[@]}
+
+pub struct List { kind: u32, arr: u32, places: Vec<u32>, from: u64, n: u64 }
+pub const L_POS: u32 = 0
+pub const L_VALS: u32 = 1
+pub const L_KEYS: u32 = 2
+pub const L_ONE: u32 = 3 // a plain variable as a list of one
+pub const L_NAMES: u32 = 4
+pub const L_DYN: u32 = 5 // FUNCNAME and its like
+
+priv fn push_item(mut sh: Sh, l: List, i: u64) needs { Sys } {
+    match l.kind {
+        L_POS => { let _ = push_pos(mut sh, l.from + i) }
+        L_VALS => {
+            let v = sh.arrs[l.arr.to_u64()].vals[l.places[l.from + i].to_u64()]
+            push_val(mut sh.tmp, sh.heap, v)
+        }
+        L_KEYS => {
+            let v = place_key(sh, l.arr, l.places[l.from + i])
+            push_val(mut sh.tmp, sh.heap, v)
+        }
+        L_ONE => { let _ = push_var(mut sh, l.arr) }
+        L_NAMES => sh.tmp.push_bytes(sh.c.name(l.places[l.from + i]))
+        _ => push_dyn_item(mut sh, l.arr, l.from + i)
+    }
+}
+
+/// How many elements a computed array has, and one of them.
+pub fn dyn_count(sh: Sh, id: u32) -> u64 {
+    match id {
+        V_PIPESTATUS => sh.pipestatus.len()
+        V_FUNCNAME => if sh.depth == 0 { 0 } else { frame_count(sh) }
+        V_BASH_SOURCE | V_BASH_LINENO => frame_count(sh)
+        V_DIRSTACK => sh.dirs.len() + 1
+        _ => 1
+    }
+}
+
+pub fn push_dyn_item(mut sh: Sh, id: u32, i: u64) needs { Sys } {
+    match id {
+        V_PIPESTATUS => if i < sh.pipestatus.len() { sh.tmp.push_i64(sh.pipestatus[i].to_i64()) }
+        V_FUNCNAME => push_frame_name(mut sh, i)
+        V_BASH_SOURCE => push_frame_source(mut sh, i)
+        V_BASH_LINENO => push_frame_line(mut sh, i)
+        V_DIRSTACK => if i == 0 { sh.tmp.push_bytes(sh.cwd) } else if i <= sh.dirs.len() { sh.tmp.push_bytes(sh.dirs[sh.dirs.len() - i]) }
+        _ => { let _ = push_dynamic(mut sh, id) }
+    }
+}
+
+pub fn is_dyn_array(id: u32) -> bool { id == V_PIPESTATUS || id == V_FUNCNAME || id == V_BASH_SOURCE || id == V_BASH_LINENO || id == V_DIRSTACK || id == V_GROUPS }
+
+pub fn list_of(mut sh: Sh, name: u32, keys: bool) -> List needs { Sys } {
+    let id = target(mut sh, name)
+    if id == NONE { return List { kind: L_POS, arr: 0, places: [], from: 1, n: 0 } }
+    let v = sh.vars[id.to_u64()]
+    if (v.flags & F_DYN) != 0 && is_dyn_array(id) {
+        let n = dyn_count(sh, id)
+        if keys {
+            let p: Vec<u32> = []
+            for i in 0..n { p.push(i.to_u32()) }
+            // The places of a dense array are its indexes.
+            return List { kind: L_KEYS, arr: empty_arr(mut sh), places: move p, from: 0, n }
+        }
+        return List { kind: L_DYN, arr: id, places: [], from: 0, n }
+    }
+    if v.arr == NONE {
+        let set = v.val.tag != TAG_UNSET || (v.flags & F_DYN) != 0
+        if keys { return List { kind: L_KEYS, arr: empty_arr(mut sh), places: [0], from: 0, n: if set { 1 } else { 0 } } }
+        return List { kind: L_ONE, arr: id, places: [], from: 0, n: if set { 1 } else { 0 } }
+    }
+    let places = arr_places(sh, v.arr)
+    let n = places.len()
+    List { kind: if keys { L_KEYS } else { L_VALS }, arr: v.arr, places: move places, from: 0, n }
+}
+
+/// An array with nothing in it, whose place numbers read as indexes.
+priv fn empty_arr(mut sh: Sh) -> u32 {
+    if sh.arrs.len() == 0 { sh.arrs.push(Arr.new()) }
+    0
+}
+
+/// Appends a list the way `$@` (all) or `$*` (join) is written out. `n` is the parameter node whose operator applies to
+/// every element, or NONE.
+priv fn push_list(mut sh: Sh, l: List, all: bool, quoted: bool, f: Fx, n: u32) needs { Sys } {
+    for i in 0..l.n {
+        if i > 0 {
+            if f.on && (all || !quoted) { note(mut sh, f, MK_BREAK) } else if all && !f.on {
+                sh.tmp.push_byte(' ')
+            } else {
+                if !sh.ifs_none { sh.tmp.push_byte(sh.ifs_first) }
+                marks(mut sh, f, MK_QUOTED)
+            }
+        }
+        let s = sh.tmp.len()
+        push_item(mut sh, l, i)
+        if n != NONE { apply_op(mut sh, n, s, l, i) }
+        if sh.jump != 0 || sh.aerr { return }
+        if f.on && quoted && all && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
+        marks(mut sh, f, if quoted { MK_QUOTED } else { MK_EXP })
+    }
+    if f.on && quoted && !all { note(mut sh, f, MK_NULL) }
+}
+
+// Elements
+
+/// The value of name[sub].
+pub fn element(mut sh: Sh, name: u32, sub: u32) -> Val needs { Sys } {
+    let id = target(mut sh, name)
+    if id == NONE { return UNSET }
+    let v = sh.vars[id.to_u64()]
+    if (v.flags & F_ASSOC) != 0 {
+        let mark = sh.tmp.len()
+        if sub == SUB_ALL { sh.tmp.push_byte('@') } else if sub == SUB_JOIN { sh.tmp.push_byte('*') } else { expand_text(mut sh, sh.c.at(sub + 1)) }
+        let r = assoc_get(sh, v.arr, sh.tmp.view_of()[mark..])
+        sh.tmp.truncate(mark)
+        return r
+    }
+    if sub >= SUB_JOIN { return elem_zero(sh, id) }
+    let i = arith(mut sh, sh.c.at(sub + 2))
+    if sh.aerr { return UNSET }
+    if (v.flags & F_DYN) != 0 {
+        let count = dyn_count(sh, id)
+        if i < 0 { i += count.to_i64() }
+        if i < 0 || i.to_u64() >= count { return UNSET }
+        let mark = sh.tmp.len()
+        push_dyn_item(mut sh, id, i.to_u64())
+        // The value lives in the heap until the next one is asked for.
+        let r = sh.heap.make(sh.tmp.view_of()[mark..])
+        sh.tmp.truncate(mark)
+        let old = sh.last_dyn
+        sh.heap.drop(old)
+        sh.last_dyn = r
+        return r
+    }
+    if v.arr == NONE { return if i == 0 || i == -1 { v.val } else { UNSET } }
+    if i < 0 {
+        i += arr_top(sh, v.arr)
+        if i < 0 {
+            let m = bytes_of(sh.c.name(name))
+            m.push_str(": bad array subscript")
+            complain(mut sh, m)
+            return UNSET
+        }
+    }
+    arr_get(sh, v.arr, i)
+}
+
+/// Sets name[sub], where `sub` is a subscript node. Takes `v` over.
+pub fn set_element(mut sh: Sh, id: u32, sub: u32, v: Val) -> bool needs { Sys } {
+    let f = sh.vars[id.to_u64()].flags
+    if (f & F_ASSOC) != 0 {
+        let mark = sh.tmp.len()
+        if sub == SUB_ALL { sh.tmp.push_byte('@') } else if sub == SUB_JOIN { sh.tmp.push_byte('*') } else { expand_text(mut sh, sh.c.at(sub + 1)) }
+        let k = sh.heap.make(sh.tmp.view_of()[mark..])
+        sh.tmp.truncate(mark)
+        return arr_set_key(mut sh, id, k, v)
+    }
+    if sub >= SUB_JOIN {
+        sh.heap.drop(v)
+        let m = bytes_of(sh.c.name(id))
+        m.push_str(if sub == SUB_ALL { "[@]: bad array subscript" } else { "[*]: bad array subscript" })
+        complain(mut sh, m)
+        return false
+    }
+    let e = sh.c.at(sub + 2)
+    let i = arith(mut sh, e)
+    if sh.aerr { return false }
+    let n = shaped(mut sh, f, v)
+    if sh.aerr { return false }
+    if i >= 0 && sh.vars[id.to_u64()].arr != NONE && (f & F_RO) == 0 {
+        touch(mut sh, id, true)
+        arr_set(mut sh, id, i, n)
+        return true
+    }
+    let what = bytes_of(sh.c.lit(sh.c.at(e + 3), sh.c.at(e + 4)))
+    arr_set_at(mut sh, id, i, n, what)
+}
+
+// Parts of words
+
+pub fn expand_part(mut sh: Sh, p: u32) needs { Sys } { part(mut sh, p, FX_OFF) }
+
+priv fn part(mut sh: Sh, p: u32, f: Fx) needs { Sys } {
+    let head = sh.c.at(p)
+    let quoted = (head & Q) != 0
+    let kind = if quoted { MK_QUOTED } else { MK_EXP }
+    let s = sh.tmp.len()
+    match head & 0xff {
+        P_LIT => {
+            let len = sh.c.at(p + 2)
+            sh.tmp.push_bytes(sh.c.lit(sh.c.at(p + 1), len))
+            if quoted && len == 0 { note(mut sh, f, MK_NULL) }
+            marks(mut sh, f, if quoted { MK_QUOTED } else { f.lit })
+            return
+        }
+        P_VAR => {
+            let id = sh.c.at(p + 1)
+            if !push_var(mut sh, id) && sh.o.nounset {
+                unbound(mut sh, id)
+                return
+            }
+        }
+        P_POS => {
+            let i = sh.c.at(p + 1)
+            if !push_pos(mut sh, i.to_u64()) && sh.o.nounset {
+                let m = std.bytes.Bytes.new()
+                m.push_byte('$')
+                m.push_u64(i.to_u64())
+                unbound_text(mut sh, m)
+                return
+            }
+        }
+        P_SPEC => {
+            let ch = sh.c.at(p + 1)
+            if ch == '@' || ch == '*' {
+                push_list(mut sh, List { kind: L_POS, arr: 0, places: [], from: 1, n: sh.pos_n }, ch == '@', quoted, f, NONE)
+                return
+            }
+            if !push_special(mut sh, ch) && sh.o.nounset {
+                let m = std.bytes.Bytes.new()
+                m.push_byte('$')
+                m.push_byte(ch.to_u8())
+                unbound_text(mut sh, m)
+                return
+            }
+        }
+        P_PARAM => {
+            param_value(mut sh, p, f)
+            return
+        }
+        P_CMD => substitute(mut sh, sh.c.at(p + 1), head)
+        P_ARITH => {
+            let v = arith(mut sh, sh.c.at(p + 1))
+            if sh.aerr {
+                fail_line(mut sh)
+                return
+            }
+            push_int(mut sh.tmp, v)
+        }
+        P_TILDE => {
+            tilde(mut sh, sh.c.at(p + 1), sh.c.at(p + 2))
+            marks(mut sh, f, MK_QUOTED)
+            return
+        }
+        _ => process_file(mut sh, sh.c.at(p + 1), (head & 0x200) != 0)
+    }
+    if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
+    marks(mut sh, f, kind)
+}
+
+/// An error that ends the line: `1/0`, a bad substitution.
+pub fn fail_line(mut sh: Sh) {
+    sh.aerr = false
+    if sh.jump == 0 {
+        sh.jump = J_LINE
+        sh.status = 1
+    }
+}
+
+priv fn tilde(mut sh: Sh, at: u32, len: u32) needs { Sys } {
+    let who = bytes_of(sh.c.lit(at, len))
+    if len == 0 {
+        if sh.vars[V_HOME.to_u64()].val.tag != TAG_UNSET {
+            let _ = push_var(mut sh, V_HOME)
+            return
+        }
+    } else if who.view_of()[0] == '+' && len == 1 {
+        sh.tmp.push_bytes(sh.cwd)
+        return
+    } else if who.view_of()[0] == '-' && len == 1 {
+        if !push_var(mut sh, V_OLDPWD) { sh.tmp.push_str("~-") }
+        return
+    }
+    let b = std.bytes.Bytes.zeroed(4096)
+    let name = cpath(who)
+    let n = Sys.g_user(name.view_of(), mut b.slice_mut(0, 4096), 0)
+    if n >= 0 { sh.tmp.push_bytes(b.view_of()[0..n.to_u64()]) } else {
+        sh.tmp.push_byte('~')
+        sh.tmp.push_bytes(who)
+    }
+}
+
+/// The pieces of a word, one after the other.
+pub fn pieces(mut sh: Sh, w: u32, f: Fx) needs { Sys } {
+    let head = sh.c.at(w)
+    if (head & 0xff) == W_LIT {
+        let s = sh.tmp.len()
+        sh.tmp.push_bytes(sh.c.lit(sh.c.at(w + 1), sh.c.at(w + 2)))
+        let quoted = (head >> 8 & WF_QUOTED) != 0
+        if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
+        // Which of the characters were quoted no longer matters: none of them is special.
+        marks(mut sh, f, if quoted || (head >> 8 & WF_SPECIAL) != 0 { MK_QUOTED } else { f.lit })
+        return
+    }
+    let n = sh.c.at(w + 1)
+    for i in 0..n {
+        part(mut sh, sh.c.at(w + 2 + i), f)
+        if sh.jump != 0 { return }
+    }
+}
+
+/// A word as one text, as in assignments: nothing is split and no file names are looked up.
+pub fn expand_text(mut sh: Sh, w: u32) needs { Sys } {
+    let head = sh.c.at(w)
+    if (head & 0xff) == W_LIT {
+        sh.tmp.push_bytes(sh.c.lit(sh.c.at(w + 1), sh.c.at(w + 2)))
+        return
+    }
+    let n = sh.c.at(w + 1)
+    for i in 0..n {
+        part(mut sh, sh.c.at(w + 2 + i), FX_OFF)
+        if sh.jump != 0 { return }
+    }
+}
+
+/// A word as a pattern: quoted characters that a pattern would take specially get a backslash.
+pub fn expand_pattern(mut sh: Sh, w: u32) needs { Sys } {
+    let head = sh.c.at(w)
+    if (head & 0xff) == W_LIT && (head >> 8 & WF_SPECIAL) == 0 {
+        sh.tmp.push_bytes(sh.c.lit(sh.c.at(w + 1), sh.c.at(w + 2)))
+        return
+    }
+    let raw = sh.tmp.len()
+    let mb = sh.mk.len()
+    pieces(mut sh, w, Fx { on: true, raw, mb, lit: MK_LIT })
+    let end = sh.tmp.len()
+    let o = std.bytes.Bytes.with_capacity(end - raw + 8)
+    for i in raw..end {
+        let m = sh.mk.byte(mb + i - raw)
+        let ch = sh.tmp.byte(i)
+        if m == MK_NULL { continue }
+        if m == MK_QUOTED && is_glob_byte(ch) { o.push_byte('\\') }
+        o.push_byte(ch)
+    }
+    sh.tmp.truncate(raw)
+    sh.mk.truncate(mb)
+    sh.tmp.push_bytes(o)
+}
+
+pub fn how_to_match(sh: Sh, nocase: bool) -> Match { Match { utf8: sh.utf8, nocase, ext: sh.o.extglob, path: false } }
+
+// ${ }
+
+priv fn bad_substitution(mut sh: Sh, n: u32) needs { Sys } {
+    let m = bytes_of(sh.c.lit(sh.c.at(n + 7), sh.c.at(n + 8)))
+    m.push_str(": bad substitution")
+    complain(mut sh, m)
+    fail_line(mut sh)
+    if !sh.interactive { sh.jump = J_EXIT }
+}
+
+/// The parameter's own value at the end of `sh.tmp`; false when it has none.
+priv fn push_param(mut sh: Sh, n: u32) -> bool needs { Sys } {
+    let which = sh.c.at(n + 2)
+    match sh.c.at(n + 1) {
+        K_VAR => {
+            let sub = sh.c.at(n + 3)
+            if sub == NONE { return push_var(mut sh, which) }
+            let v = element(mut sh, which, sub)
+            if sh.aerr || v.tag == TAG_UNSET { return false }
+            push_val(mut sh.tmp, sh.heap, v)
+            true
+        }
+        K_POS => push_pos(mut sh, which.to_u64())
+        _ => push_special(mut sh, which)
+    }
+}
+
+priv fn param_name(sh: Sh, n: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    if sh.c.at(n + 1) == K_VAR {
+        b.push_bytes(sh.c.name(sh.c.at(n + 2)))
+        let sub = sh.c.at(n + 3)
+        if sub == SUB_ALL { b.push_str("[@]") } else if sub == SUB_JOIN { b.push_str("[*]") } else if sub != NONE {
+            let e = sh.c.at(sub + 2)
+            b.push_byte('[')
+            if e != NONE { b.push_bytes(sh.c.lit(sh.c.at(e + 3), sh.c.at(e + 4))) }
+            b.push_byte(']')
+        }
+    } else if sh.c.at(n + 1) == K_POS { b.push_u64(sh.c.at(n + 2).to_u64()) } else { b.push_byte(sh.c.at(n + 2).to_u8()) }
+    b
+}
+
+/// How many characters a text has.
+pub fn char_count(b: [u8], utf8: bool) -> u64 {
+    if !utf8 { return b.len() }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        i += char_len(b, i, true)
+        n += 1
+    }
+    n
+}
+
+/// Where character `n` begins.
+priv fn char_place(b: [u8], n: u64, utf8: bool) -> u64 {
+    if !utf8 { return if n > b.len() { b.len() } else { n } }
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < b.len() && k < n {
+        i += char_len(b, i, true)
+        k += 1
+    }
+    i
+}
+
+/// ${!x}: a node like `n` for the parameter that x's value names, or NONE.
+priv fn indirect(mut sh: Sh, n: u32) -> u32 needs { Sys } {
+    let mark = sh.tmp.len()
+    let id = sh.c.at(n + 2)
+    if sh.c.at(n + 1) == K_VAR && sh.c.at(n + 3) == NONE && (sh.vars[id.to_u64()].flags & F_REF) != 0 {
+        // Of a reference, ${!r} is the name it refers to.
+        return NONE - 1
+    }
+    let have = push_param(mut sh, n)
+    if sh.jump != 0 { return NONE }
+    let t = bytes_of(sh.tmp.view_of()[mark..])
+    sh.tmp.truncate(mark)
+    if !have || t.len() == 0 {
+        if !have && (sh.c.at(n + 4) == O_MINUS || sh.c.at(n + 4) == O_PLUS) { return NONE - 2 }
+        let m = param_name(sh, n)
+        m.push_str(if have { ": invalid variable name" } else { ": invalid indirect expansion" })
+        complain(mut sh, m)
+        fail_line(mut sh)
+        return NONE
+    }
+    let w = std.bytes.Bytes.new()
+    w.push_str("$${")
+    w.push_bytes(t)
+    w.push_str("}")
+    let p = Parse.new(0, w.len(), 0)
+    let node = text_word(mut sh.c, mut p, w, M_ALL)
+    grow_vars(mut sh)
+    if node != NONE && sh.c.at(node) & 0xff == W_PARTS && sh.c.at(node + 1) == 1 {
+        let q = sh.c.at(node + 2)
+        let kind = sh.c.at(q) & 0xff
+        let k = if kind == P_VAR { K_VAR } else if kind == P_POS { K_POS } else { K_SPEC }
+        let sub = NONE
+        if kind == P_PARAM && sh.c.at(q + 4) == O_NONE && (sh.c.at(q) & (PF_LEN | PF_IND | PF_PREFIX)) == 0 {
+            k = sh.c.at(q + 1)
+            sub = sh.c.at(q + 3)
+        } else if kind == P_PARAM || kind > P_SPEC { k = NONE }
+        if k != NONE {
+            let which = if kind == P_PARAM { sh.c.at(q + 2) } else { sh.c.at(q + 1) }
+            let r = sh.c.put6(sh.c.at(n) & ~PF_IND, k, which, sub, sh.c.at(n + 4), sh.c.at(n + 5))
+            let _ = sh.c.put3(sh.c.at(n + 6), sh.c.at(n + 7), sh.c.at(n + 8))
+            return r
+        }
+    }
+    let m = move t
+    m.push_str(": invalid variable name")
+    complain(mut sh, m)
+    fail_line(mut sh)
+    NONE
+}
+
+priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
+    let n = at
+    let head = sh.c.at(n)
+    let quoted = (head & Q) != 0
+    let kind = if quoted { MK_QUOTED } else { MK_EXP }
+    let op = sh.c.at(n + 4)
+    let s = sh.tmp.len()
+    let ops = sh.c.ops.len()
+    if op == O_BAD {
+        bad_substitution(mut sh, n)
+        return
+    }
+    if (head & PF_PREFIX) != 0 {
+        let l = names_with(mut sh, sh.c.at(n + 2))
+        push_list(mut sh, l, sh.c.at(n + 3) == SUB_ALL, quoted, f, NONE)
+        return
+    }
+    let sub = sh.c.at(n + 3)
+    if (head & PF_IND) != 0 {
+        if sub >= SUB_JOIN && sub != NONE && op == O_NONE {
+            let l = list_of(mut sh, sh.c.at(n + 2), true)
+            push_list(mut sh, l, sub == SUB_ALL, quoted, f, NONE)
+            return
+        }
+        n = indirect(mut sh, n)
+        if n == NONE { return }
+        if n == NONE - 1 {
+            let v = sh.vars[sh.c.at(at + 2).to_u64()].val
+            push_val(mut sh.tmp, sh.heap, v)
+            marks(mut sh, f, kind)
+            return
+        }
+        if n == NONE - 2 {
+            // Nothing to point at: the default applies.
+            if op == O_MINUS { pieces(mut sh, sh.c.at(at + 5), Fx { lit: MK_EXP, ..f }) }
+            return
+        }
+        head = sh.c.at(n)
+        sub = sh.c.at(n + 3)
+    }
+    let which = sh.c.at(n + 2)
+    let k = sh.c.at(n + 1)
+    let all = (k == K_VAR && (sub == SUB_ALL || sub == SUB_JOIN)) || (k == K_SPEC && (which == '@' || which == '*'))
+    if (head & PF_LEN) != 0 {
+        if all {
+            let c = if k == K_VAR { list_of(mut sh, which, false).n } else { sh.pos_n }
+            sh.tmp.push_u64(c)
+        } else {
+            let have = push_param(mut sh, n)
+            if sh.jump != 0 { return }
+            if sh.aerr {
+                fail_line(mut sh)
+                return
+            }
+            if !have && sh.o.nounset {
+                let m = param_name(sh, n)
+                unbound_text(mut sh, m)
+                return
+            }
+            let c = char_count(sh.tmp.view_of()[s..], sh.utf8)
+            sh.tmp.truncate(s)
+            sh.tmp.push_u64(c)
+        }
+        marks(mut sh, f, kind)
+        return
+    }
+    let have = false
+    let filled = false
+    if all {
+        let l = if k == K_VAR { list_of(mut sh, which, false) } else { List { kind: L_POS, arr: 0, places: [], from: 1, n: sh.pos_n } }
+        let star = if k == K_VAR { sub == SUB_JOIN } else { which == '*' }
+        have = l.n > 0
+        filled = l.n > 1
+        if l.n == 1 {
+            push_item(mut sh, l, 0)
+            filled = sh.tmp.len() > s
+            sh.tmp.truncate(s)
+        }
+        if op > O_PLUS || op == O_NONE {
+            if op == O_CUT { if !cut_list(mut sh, n, mut l, k == K_SPEC) { return } }
+            if op == O_AT && k == K_VAR && (sh.c.at(n + 5) == 'A' || sh.c.at(n + 5) == 'K') {
+                let id = target(mut sh, which)
+                if id != NONE && l.n > 0 { if sh.c.at(n + 5) == 'A' { declare_text(mut sh, id) } else { pairs_text(mut sh, id) } }
+                marks(mut sh, f, kind)
+                return
+            }
+            push_list(mut sh, l, !star, quoted, f, if op == O_NONE || op == O_CUT { NONE } else { n })
+            if sh.aerr { fail_line(mut sh) }
+            sh.c.ops.truncate(ops)
+            return
+        }
+        if op == O_MINUS || op == O_ERR || op == O_ASSIGN {
+            if have && (filled || (head & PF_COLON) == 0) {
+                push_list(mut sh, l, !star, quoted, f, NONE)
+                return
+            }
+        }
+    } else {
+        have = push_param(mut sh, n)
+        if sh.jump != 0 { return }
+        if sh.aerr {
+            fail_line(mut sh)
+            return
+        }
+        filled = sh.tmp.len() > s
+    }
+    let good = if (head & PF_COLON) != 0 { filled } else { have }
+    let w = sh.c.at(n + 5)
+    match op {
+        O_NONE => if !have && sh.o.nounset {
+            let m = param_name(sh, n)
+            unbound_text(mut sh, m)
+            return
+        }
+        O_MINUS => if !good {
+            sh.tmp.truncate(s)
+            pieces(mut sh, w, Fx { lit: MK_EXP, ..f })
+            if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
+            return
+        }
+        O_PLUS => {
+            sh.tmp.truncate(s)
+            if good { pieces(mut sh, w, Fx { lit: MK_EXP, ..f }) }
+            if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
+            marks(mut sh, f, kind)
+            return
+        }
+        O_ASSIGN => if !good {
+            sh.tmp.truncate(s)
+            if k != K_VAR {
+                let m = std.bytes.Bytes.new()
+                m.push_byte('$')
+                m.push_bytes(param_name(sh, n))
+                m.push_str(": cannot assign in this way")
+                complain(mut sh, m)
+                fail_line(mut sh)
+                return
+            }
+            expand_text(mut sh, w)
+            if sh.jump != 0 { return }
+            let v = sh.heap.make(sh.tmp.view_of()[s..])
+            let id = target(mut sh, which)
+            let ok = if sub == NONE || id == NONE { set_val(mut sh, which, v) } else { set_element(mut sh, id, sub, v) }
+            if !ok {
+                fail_line(mut sh)
+                return
+            }
+            sh.tmp.truncate(s)
+            let _ = push_param(mut sh, n)
+        }
+        O_ERR => if !good {
+            sh.tmp.truncate(s)
+            let m = param_name(sh, n)
+            m.push_str(": ")
+            expand_text(mut sh, w)
+            if sh.jump != 0 { return }
+            if sh.tmp.len() > s { m.push_bytes(sh.tmp.view_of()[s..]) } else { m.push_str(if (head & PF_COLON) != 0 { "parameter null or not set" } else { "parameter not set" }) }
+            sh.tmp.truncate(s)
+            complain(mut sh, m)
+            sh.status = if sh.how == 'c' || sh.interactive { 127 } else { 1 }
+            sh.jump = J_EXIT
+            return
+        }
+        _ => {
+            if !have && sh.o.nounset {
+                let m = param_name(sh, n)
+                unbound_text(mut sh, m)
+                return
+            }
+            if op == O_CUT { cut_text(mut sh, n, s) } else if have || op != O_AT {
+                let none = List { kind: L_ONE, arr: if k == K_VAR { which } else { NONE }, places: [], from: 0, n: 1 }
+                apply_op(mut sh, n, s, none, 0)
+            } else if op == O_AT && k == K_VAR && (w == 'a' || w == 'A') {
+                let none = List { kind: L_ONE, arr: which, places: [], from: 0, n: 0 }
+                apply_op(mut sh, n, s, none, 0)
+            }
+            if sh.aerr { fail_line(mut sh) }
+            if sh.jump != 0 { return }
+        }
+    }
+    sh.c.ops.truncate(ops)
+    if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
+    marks(mut sh, f, kind)
+}
+
+priv fn names_with(mut sh: Sh, prefix: u32) -> List {
+    let p = bytes_of(sh.c.name(prefix))
+    let ids: Vec<u32> = []
+    for i in 0..sh.c.names.len() {
+        let v = sh.vars[i]
+        if (v.val.tag != TAG_UNSET || v.arr != NONE || (v.flags & F_DYN) != 0) && sh.c.name(i.to_u32()).starts_with(p) { ids.push(i.to_u32()) }
+    }
+    sort_names(sh, mut ids)
+    let n = ids.len()
+    List { kind: L_NAMES, arr: 0, places: move ids, from: 0, n }
+}
+
+pub fn sort_names(sh: Sh, mut ids: Vec<u32>) {
+    ids.sort_by { a, b => std.bytes.cmp(sh.c.name(a), sh.c.name(b)) }
+}
+
+/// ${x:from:len} of the text that begins at `s`.
+priv fn cut_text(mut sh: Sh, n: u32, s: u64) needs { Sys } {
+    let from = arith(mut sh, sh.c.at(n + 5))
+    if sh.aerr { return }
+    let size = char_count(sh.tmp.view_of()[s..], sh.utf8).to_i64()
+    if from < 0 { from += size }
+    let to = size
+    if sh.c.at(n + 6) != NONE {
+        let len = arith(mut sh, sh.c.at(n + 6))
+        if sh.aerr { return }
+        if len < 0 {
+            to = size + len
+            if to < from && from >= 0 && from <= size {
+                let e = sh.c.at(n + 6)
+                let m = bytes_of(sh.c.lit(sh.c.at(e + 3), sh.c.at(e + 4)))
+                m.push_str(": substring expression < 0")
+                complain(mut sh, m)
+                sh.aerr = true
+                return
+            }
+        } else if from >= 0 && len < size - from { to = from + len }
+    }
+    if from < 0 || from > size || to <= from {
+        sh.tmp.truncate(s)
+        return
+    }
+    let a = char_place(sh.tmp.view_of()[s..], from.to_u64(), sh.utf8)
+    let b = char_place(sh.tmp.view_of()[s..], to.to_u64(), sh.utf8)
+    sh.tmp.copy_within(s, s + a, b - a)
+    sh.tmp.truncate(s + b - a)
+}
+
+/// ${@:from:len} and ${a[@]:from:len}: narrows the list.
+priv fn cut_list(mut sh: Sh, n: u32, mut l: List, pos: bool) -> bool needs { Sys } {
+    let from = arith(mut sh, sh.c.at(n + 5))
+    if sh.aerr {
+        fail_line(mut sh)
+        return false
+    }
+    let len: i64 = std.i64.MAX
+    if sh.c.at(n + 6) != NONE {
+        len = arith(mut sh, sh.c.at(n + 6))
+        if sh.aerr {
+            fail_line(mut sh)
+            return false
+        }
+        if len < 0 {
+            let e = sh.c.at(n + 6)
+            let m = bytes_of(sh.c.lit(sh.c.at(e + 3), sh.c.at(e + 4)))
+            m.push_str(": substring expression < 0")
+            complain(mut sh, m)
+            fail_line(mut sh)
+            return false
+        }
+    }
+    if pos {
+        // Position 0 is the shell's name.
+        let total = l.n.to_i64() + 1
+        if from < 0 { from += total }
+        if from < 0 || from >= total {
+            l.n = 0
+            return true
+        }
+        l.from = from.to_u64()
+        let left = total - from
+        l.n = (if len < left { len } else { left }).to_u64()
+        return true
+    }
+    if l.kind == L_VALS && sh.arrs[l.arr.to_u64()].heads.len() == 0 {
+        // The offset is an index, not a count.
+        if from < 0 { from += arr_top(sh, l.arr) }
+        let i: u64 = 0
+        while i < l.n && place_key(sh, l.arr, l.places[i]).x < from { i += 1 }
+        if from < 0 { i = l.n }
+        l.from = i
+        let left = (l.n - i).to_i64()
+        l.n = (if len < left { len } else { left }).to_u64()
+        return true
+    }
+    let total = l.n.to_i64()
+    if l.kind == L_VALS && from > 0 { from -= 1 }
+    if from < 0 { from += total }
+    if from < 0 || from >= total {
+        l.n = 0
+        return true
+    }
+    l.from = from.to_u64()
+    let left = total - from
+    l.n = (if len < left { len } else { left }).to_u64()
+    true
+}
+
+/// Applies the operator of node `n` to the text that begins at `s`.
+priv fn apply_op(mut sh: Sh, n: u32, s: u64, l: List, i: u64) needs { Sys } {
+    let op = sh.c.at(n + 4)
+    let w = sh.c.at(n + 5)
+    if op >= O_PRE && op <= O_SUFL {
+        let e = sh.tmp.len()
+        expand_pattern(mut sh, w)
+        if sh.jump != 0 { return }
+        let m = how_to_match(sh, false)
+        let b = sh.tmp.view_of()
+        let cut = cut_len(b[e..], b[s..e], op >= O_SUF, op == O_PREL || op == O_SUFL, m)
+        if op >= O_SUF { sh.tmp.truncate(e - cut) } else {
+            if cut > 0 { sh.tmp.copy_within(s, s + cut, e - s - cut) }
+            sh.tmp.truncate(e - cut)
+        }
+        return
+    }
+    if op >= O_REP && op <= O_REPE {
+        replace(mut sh, n, s)
+        return
+    }
+    if op >= O_UP && op <= O_LOWA {
+        let e = sh.tmp.len()
+        expand_pattern(mut sh, w)
+        if sh.jump != 0 { return }
+        let m = how_to_match(sh, false)
+        let v = bytes_of(sh.tmp.view_of()[s..e])
+        let p = bytes_of(sh.tmp.view_of()[e..])
+        sh.tmp.truncate(s)
+        let up = op <= O_UPA
+        let every = op == O_UPA || op == O_LOWA
+        if p.len() == 0 {
+            change_case(mut sh.tmp, v, up, every)
+            return
+        }
+        let k: u64 = 0
+        while k < v.len() {
+            let len = char_len(v, k, sh.utf8)
+            if (every || k == 0) && matches(p, v.view_of()[k..k + len], m) { change_case(mut sh.tmp, v.view_of()[k..k + len], up, true) } else { sh.tmp.push_bytes(v.view_of()[k..k + len]) }
+            k += len
+        }
+        return
+    }
+    if op == O_AT {
+        let v = bytes_of(sh.tmp.view_of()[s..])
+        sh.tmp.truncate(s)
+        match w.to_u8() {
+            'Q' => quote_value(mut sh.tmp, v)
+            'U' => change_case(mut sh.tmp, v, true, true)
+            'u' => change_case(mut sh.tmp, v, true, false)
+            'L' => change_case(mut sh.tmp, v, false, true)
+            'E' => {
+                let line: u32 = 0
+                let _ = ansi_text(mut sh.tmp, v, 0, v.len(), false, mut line)
+            }
+            'P' => prompt_text(mut sh, v)
+            'a' => if l.kind == L_ONE && l.arr != NONE { attribute_letters(mut sh.tmp, sh.vars[l.arr.to_u64()].flags) } else if l.kind == L_VALS { attribute_letters(mut sh.tmp, owner_flags(sh, l.arr)) }
+            'A' => if l.kind == L_ONE && l.arr != NONE { assign_text(mut sh, l.arr, v, l.n > 0) }
+            'k' => {
+                if l.kind == L_VALS {
+                    let key = place_key(sh, l.arr, l.places[l.from + i])
+                    push_val(mut sh.tmp, sh.heap, key)
+                    sh.tmp.push_byte(' ')
+                    sh.tmp.push_bytes(v)
+                } else { quote_value(mut sh.tmp, v) }
+            }
+            _ => quote_value(mut sh.tmp, v)
+        }
+    }
+}
+
+priv fn owner_flags(sh: Sh, arr: u32) -> u32 {
+    for v in sh.vars { if v.arr == arr { return v.flags } }
+    0
+}
+
+/// ${x/p/r} and its like.
+priv fn replace(mut sh: Sh, n: u32, s: u64) needs { Sys } {
+    let op = sh.c.at(n + 4)
+    let e = sh.tmp.len()
+    expand_pattern(mut sh, sh.c.at(n + 5))
+    if sh.jump != 0 { return }
+    let pe = sh.tmp.len()
+    let r = sh.c.at(n + 6)
+    let amp = false
+    if r != NONE {
+        let raw = pe
+        let mb = sh.mk.len()
+        pieces(mut sh, r, Fx { on: true, raw, mb, lit: MK_LIT })
+        if sh.jump != 0 { return }
+        // An unquoted & stands for what matched. Quoted ones are told apart by a byte that text can't hold.
+        let o = std.bytes.Bytes.new()
+        let i = raw
+        while i < sh.tmp.len() {
+            let m = sh.mk.byte(mb + i - raw)
+            let ch = sh.tmp.byte(i)
+            if m == MK_NULL { } else if ch == '&' && m != MK_QUOTED && sh.o.patsub {
+                o.push_byte(0)
+                amp = true
+            } else if ch == '\\' && m == MK_EXP && sh.o.patsub && i + 1 < sh.tmp.len() && sh.tmp.byte(i + 1) == '&' {
+                o.push_byte('&')
+                i += 1
+            } else { o.push_byte(ch) }
+            i += 1
+        }
+        sh.mk.truncate(mb)
+        sh.tmp.truncate(raw)
+        sh.tmp.push_bytes(o)
+    }
+    let m = how_to_match(sh, sh.o.nocasematch)
+    let o = std.bytes.Bytes.with_capacity(e - s + 32)
+    {
+        let b = sh.tmp.view_of()
+        let v = b[s..e]
+        let p = b[e..pe]
+        let w = b[pe..]
+        let at: u64 = 0
+        if p.len() == 0 && op != O_REPS && op != O_REPE { o.push_bytes(v) } else if op == O_REPS || op == O_REPE {
+            let cut = if p.len() == 0 { 0 } else { cut_len(p, v, op == O_REPE, true, m) }
+            let hit = cut > 0 || matches(p, v[0..0], m)
+            if op == O_REPS {
+                if hit { put_replacement(mut o, w, v[0..cut], amp) }
+                o.push_bytes(v[cut..])
+            } else {
+                o.push_bytes(v[0..v.len() - cut])
+                if hit { put_replacement(mut o, w, v[v.len() - cut..], amp) }
+            }
+        } else {
+            if v.len() == 0 && matches(p, v, m) { put_replacement(mut o, w, v, amp) }
+            while at < v.len() {
+                let .Some(hit) = find_match(p, v, at, m) else { break }
+                o.push_bytes(v[at..hit.0])
+                put_replacement(mut o, w, v[hit.0..hit.1], amp)
+                at = hit.1
+                if op == O_REP { break }
+            }
+            o.push_bytes(v[at..])
+        }
+    }
+    sh.tmp.truncate(s)
+    sh.tmp.push_bytes(o)
+}
+
+priv fn put_replacement(mut o: std.bytes.Bytes, w: [u8], hit: [u8], amp: bool) {
+    if !amp {
+        o.push_bytes(w)
+        return
+    }
+    for ch in w { if ch == 0 { o.push_bytes(hit) } else { o.push_byte(ch) } }
+}
+
+// Words as arguments
+
+/// Expands one word to any number of arguments at the end of `sh.args`.
+pub fn fields(mut sh: Sh, w: u32) needs { Sys } {
+    let head = sh.c.at(w)
+    let at = sh.tmp.len()
+    if (head & 0xff) == W_LIT {
+        let len = sh.c.at(w + 2)
+        sh.tmp.push_bytes(sh.c.lit(sh.c.at(w + 1), len))
+        sh.args.push(Span { at, len: len.to_u64() })
+        return
+    }
+    if (head & 0xff) == W_ASSIGN {
+        assign_word(mut sh, w)
+        return
+    }
+    let wf = head >> 8
+    let n = sh.c.at(w + 1)
+    if (wf & (WF_EXP | WF_GLOB | WF_TILDE)) == 0 && !has_list(sh, w, n) {
+        for i in 0..n {
+            part(mut sh, sh.c.at(w + 2 + i), FX_OFF)
+            if sh.jump != 0 { return }
+        }
+        sh.args.push(Span { at, len: sh.tmp.len() - at })
+        return
+    }
+    if n == 1 && (wf & (WF_GLOB | WF_TILDE)) == 0 {
+        // `$x` alone, or `$(..)`: often one plain word.
+        let p = sh.c.at(w + 2)
+        let k = sh.c.at(p) & 0xff
+        if k == P_VAR || k == P_POS || k == P_ARITH || k == P_CMD || (k == P_SPEC && sh.c.at(p + 1) != '@' && sh.c.at(p + 1) != '*') {
+            part(mut sh, p, FX_OFF)
+            if sh.jump != 0 { return }
+            let plain = true
+            for i in at..sh.tmp.len() {
+                if sh.ifs[sh.tmp.byte(i).to_u64()] != 0 {
+                    plain = false
+                    break
+                }
+            }
+            if plain {
+                if sh.tmp.len() > at { sh.args.push(Span { at, len: sh.tmp.len() - at }) }
+                return
+            }
+            let mb = sh.mk.len()
+            sh.mk.resize(mb + sh.tmp.len() - at, MK_EXP)
+            split(mut sh, at, mb, wf)
+            return
+        }
+    }
+    let mb = sh.mk.len()
+    pieces(mut sh, w, Fx { on: true, raw: at, mb, lit: MK_LIT })
+    if sh.jump != 0 {
+        sh.mk.truncate(mb)
+        return
+    }
+    split(mut sh, at, mb, wf)
+}
+
+/// Whether a word holds "$@" or something else that makes several arguments even in quotes.
+priv fn has_list(sh: Sh, w: u32, n: u32) -> bool {
+    for i in 0..n {
+        let p = sh.c.at(w + 2 + i)
+        let k = sh.c.at(p) & 0xff
+        if k == P_SPEC && sh.c.at(p + 1) == '@' { return true }
+        if k == P_PARAM { return true }
+    }
+    false
+}
+
+/// Cuts the marked text since `raw` into arguments and looks up file names.
+priv fn split(mut sh: Sh, raw: u64, mb: u64, wf: u32) needs { Sys } {
+    let end = sh.tmp.len()
+    let start = end
+    let open = false
+    let after_space = false
+    let glob = false
+    let gm = sh.mk.len()
+    for i in raw..end + 1 {
+        let done = i == end
+        let ch = if done { 0 } else { sh.tmp.byte(i) }
+        let m = if done { MK_BREAK } else { sh.mk.byte(mb + i - raw) }
+        let cut = false
+        if m == MK_BREAK { cut = open } else if m == MK_NULL {
+            open = true
+            after_space = false
+            continue
+        } else if m == MK_EXP && (sh.ifs[ch.to_u64()] & 3) != 0 {
+            if (sh.ifs[ch.to_u64()] & 1) != 0 {
+                if !open { continue }
+                cut = true
+            } else if open { cut = true } else if after_space {
+                after_space = false
+                continue
+            } else {
+                // Two separators in a row: an empty argument between them.
+                sh.args.push(Span { at: sh.tmp.len(), len: 0 })
+                continue
+            }
+        } else {
+            if !open { start = sh.tmp.len() }
+            open = true
+            after_space = false
+            if m != MK_QUOTED && (ch == '*' || ch == '?' || ch == '[' || (ch == '(' && sh.o.extglob)) { glob = true }
+            sh.tmp.push_byte(ch)
+            sh.mk.push_byte(m)
+            continue
+        }
+        if cut {
+            let len = if sh.mk.len() == gm { 0 } else { sh.tmp.len() - start }
+            if glob && !sh.o.noglob && glob_field(mut sh, start, len, gm) { } else { sh.args.push(Span { at: start, len }) }
+            if sh.jump != 0 { break }
+            sh.mk.truncate(gm)
+            open = false
+            glob = false
+            start = sh.tmp.len()
+            after_space = m == MK_EXP && (sh.ifs[ch.to_u64()] & 1) != 0
+        }
+        if m == MK_BREAK { after_space = false }
+    }
+    let _ = wf
+    sh.mk.truncate(mb)
+}
+
+/// Replaces a field by the names it matches. False when it stays as it is.
+priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys } {
+    let p = std.bytes.Bytes.with_capacity(len + 8)
+    for i in 0..len {
+        let ch = sh.tmp.byte(at + i)
+        let m = sh.mk.byte(gm + i)
+        if (m == MK_QUOTED && is_glob_byte(ch)) || (m == MK_EXP && ch == '\\' && i + 1 == len) { p.push_byte('\\') }
+        p.push_byte(ch)
+    }
+    if !has_glob(p, sh.o.extglob) { return false }
+    let g = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, star: sh.o.globstar }
+    glob(mut g, p)
+    let hide = sh.vars[V_GLOBIGNORE.to_u64()].val
+    if hide.tag >= TAG_BIG {
+        let h = bytes_of(sh.heap.view(hide))
+        glob_ignore(mut g, h)
+    }
+    if g.at.len() == 0 {
+        if sh.o.failglob {
+            let m = std.bytes.Bytes.new()
+            m.push_str("no match: ")
+            m.push_bytes(sh.tmp.view_of()[at..at + len])
+            complain(mut sh, m)
+            fail_line(mut sh)
+            return true
+        }
+        return sh.o.nullglob
+    }
+    glob_sort(mut g)
+    let base = sh.tmp.len()
+    sh.tmp.push_bytes(g.out)
+    for s in g.at { sh.args.push(Span { at: base + s.at, len: s.len }) }
+    true
+}

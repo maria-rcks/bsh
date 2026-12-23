@@ -1,0 +1,6 @@
+/// A shell that runs bash scripts.
+Package {
+    name: "bsh"
+    entry: "bsh.main"
+    ffi: Ffi { symbols: ["bsh_*", "memmove"] }
+}

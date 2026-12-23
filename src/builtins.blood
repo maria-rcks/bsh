@@ -1,0 +1,1970 @@
+/// The builtin commands.
+namespace bsh
+
+pub const B_ECHO: u32 = 1
+pub const B_PRINTF: u32 = 2
+pub const B_REAL: u32 = 40 // from here on, redirections really move descriptors
+pub const B_FORK: u32 = 50 // from here on, a subshell may need a process of its own
+pub const B_EXEC: u32 = 50
+
+pub fn name_builtins(mut c: Code) {
+    let soft = ["echo", "printf", "test", "[", ":", "true", "false", "pwd", "read", "cd", "export", "declare", "local", "readonly", "typeset", "unset", "shift", "shopt", "let", "getopts", "type", "hash", "times", "mapfile", "return", "break", "continue", "exit", "caller", "compgen", "kill", "dirs", "readarray", "help", "complete", "compopt", "bind", "logout"]
+    for i in 0..soft.len() { set_builtin(mut c, soft[i], (i + 1).to_u32()) }
+    let real = ["eval", "source", ".", "command", "builtin"]
+    for i in 0..real.len() { set_builtin(mut c, real[i], 40 + i.to_u32()) }
+    let fork_ = ["exec", "trap", "wait", "set", "umask", "ulimit", "alias", "unalias", "jobs", "pushd", "popd", "disown", "enable", "fg", "bg", "suspend", "history", "fc"]
+    for i in 0..fork_.len() { set_builtin(mut c, fork_[i], 50 + i.to_u32()) }
+}
+priv fn set_builtin(mut c: Code, name: str, n: u32) {
+    let id = c.intern(name)
+    c.names[id.to_u64()].builtin = n
+}
+
+pub fn is_special(b: u32) -> bool { b == 5 || b == 11 || b == 14 || b == 16 || b == 17 || b == 23 || (b >= 25 && b <= 28) || (b >= 40 && b <= 42) || b == 50 || b == 51 || b == 53 }
+
+/// Whether a builtin would leave traces that a subshell without a process can't take back.
+pub fn needs_process(sh: Sh, b: u32, am: u64) -> bool {
+    let n = sh.args.len() - am
+    match b {
+        51 => n > 1 && !(n == 2 && std.bytes.eq(arg(sh, am + 1), b"-p")) && !std.bytes.eq(arg(sh, am + 1), b"-p") && !std.bytes.eq(arg(sh, am + 1), b"-l")
+        53 => {
+            for i in am + 1..sh.args.len() {
+                let a = arg(sh, i)
+                if a.len() == 0 || (a[0] != '-' && a[0] != '+') || std.bytes.eq(a, b"--") || std.bytes.eq(a, b"-") { return !(i > am + 1 && arg(sh, i - 1).len() > 1 && arg(sh, i - 1)[arg(sh, i - 1).len() - 1] == 'o') }
+            }
+            false
+        }
+        54 => n > 1, 56 => n > 1, 58 => false, 52 => true, _ => true
+    }
+}
+
+pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
+    match b {
+        1 => echo(mut sh, am), 2 => printf(mut sh, am), 3 => test_builtin(mut sh, am, false), 4 => test_builtin(mut sh, am, true)
+        5 | 6 => 0, 7 => 1, 8 => pwd(mut sh, am), 9 => read(mut sh, am), 10 => cd(mut sh, am)
+        11 => declare(mut sh, am, "export"), 12 => declare(mut sh, am, "declare"), 13 => declare(mut sh, am, "local"), 14 => declare(mut sh, am, "readonly"), 15 => declare(mut sh, am, "typeset")
+        16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), 19 => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => times_(mut sh)
+        24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 | 38 => exit(mut sh, am), 29 => caller(mut sh, am)
+        30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am), 35 | 36 | 37 => 0
+        40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
+        50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
+        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => 0
+        _ => refuse(mut sh, "this builtin")
+    }
+}
+
+priv fn say(mut sh: Sh, cmd: str, m: str) needs { Sys } {
+    let b = join_text(cmd, ": ")
+    b.push_str(m)
+    complain(mut sh, b)
+}
+
+/// The usage line after a wrong option. Answers 2.
+priv fn usage(mut sh: Sh, cmd: str, opt: u8, text: str) -> i32 needs { Sys } {
+    if opt != 0 {
+        let b = std.bytes.Bytes.new()
+        b.push_byte('-')
+        b.push_byte(opt)
+        complain_at(mut sh, cmd, b, ": invalid option")
+    }
+    let m = std.bytes.Bytes.new()
+    m.push_str(cmd)
+    m.push_str(": usage: ")
+    m.push_str(text)
+    m.push_byte('\n')
+    err_text(mut sh, m)
+    2
+}
+
+/// The letters of options up to the first other word: where that one is, or None with the wrong letter in `bad`.
+priv fn letters(sh: Sh, am: u64, allowed: [u8], mut found: std.bytes.Bytes, mut bad: u8) -> Option<u64> {
+    let i = am + 1
+    while i < sh.args.len() {
+        let a = arg(sh, i)
+        if sh.args[i].len == ASSIGN_LEN || a.len() < 2 || a[0] != '-' { break }
+        if a.len() == 2 && a[1] == '-' { return .Some(i + 1) }
+        for k in 1..a.len() {
+            if std.bytes.find_byte(allowed, 0, allowed.len(), a[k]) == allowed.len() {
+                bad = a[k]
+                return .None
+            }
+            found.push_byte(a[k])
+        }
+        i += 1
+    }
+    .Some(i)
+}
+priv fn has(f: std.bytes.Bytes, ch: u8) -> bool { std.bytes.find_byte(f, 0, f.len(), ch) < f.len() }
+
+// Folders
+
+priv fn pwd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(_) = letters(sh, am, b"LP", mut f, mut bad) else { return usage(mut sh, "pwd", bad, "pwd [-LP]") }
+    if (f.len() > 0 && f.byte(f.len() - 1) == 'P') || (f.len() == 0 && sh.o.physical) {
+        let p = real_cwd()
+        sh.out.push_bytes(p)
+    } else { sh.out.push_bytes(sh.cwd) }
+    sh.out.push_byte('\n')
+    0
+}
+
+pub fn real_cwd() -> std.bytes.Bytes needs { Sys } {
+    let b = std.bytes.Bytes.zeroed(4096)
+    let n = Sys.sc_buf(SYS_GETCWD, mut b.slice_mut(0, 4096))
+    b.truncate(if n > 0 { (n - 1).to_u64() } else { 0 })
+    b
+}
+
+/// `dir` seen from `cwd`, without . and .. and doubled slashes.
+priv fn tidy(cwd: [u8], dir: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    let all = std.bytes.Bytes.new()
+    if dir.len() == 0 || dir[0] != '/' {
+        all.push_bytes(cwd)
+        all.push_byte('/')
+    }
+    all.push_bytes(dir)
+    let b = all.view_of()
+    let i: u64 = 0
+    while i < b.len() {
+        while i < b.len() && b[i] == '/' { i += 1 }
+        let e = std.bytes.find_byte(b, i, b.len(), '/')
+        let part = b[i..e]
+        i = e
+        if part.len() == 0 || (part.len() == 1 && part[0] == '.') { continue }
+        if part.len() == 2 && part[0] == '.' && part[1] == '.' {
+            let at = std.bytes.rfind_byte(o, '/') ?? 0
+            o.truncate(at)
+            continue
+        }
+        o.push_byte('/')
+        o.push_bytes(part)
+    }
+    if o.len() == 0 { o.push_byte('/') }
+    o
+}
+
+/// Goes to `dir`. Answers 0 or -errno.
+priv fn go_to(mut sh: Sh, dir: [u8], physical: bool) -> i64 needs { Sys } {
+    if sh.virt != 0 && sh.home_fd < 0 {
+        sh.home_fd = open_at(b".", 0x200000)
+        sh.away_cwd = sh.cwd.clone()
+    }
+    let to = tidy(sh.cwd, dir)
+    let c = cpath(if physical { dir } else { to.view_of() })
+    let r = Sys.sc_path(SYS_CHDIR, c.view_of(), 0, 0)
+    if r < 0 && !physical {
+        let d = cpath(dir)
+        if Sys.sc_path(SYS_CHDIR, d.view_of(), 0, 0) < 0 { return r }
+        to = real_cwd()
+    } else if r < 0 { return r }
+    if physical { to = real_cwd() }
+    let old = std.mem.replace(mut sh.cwd, move to)
+    if sh.vars[V_PWD.to_u64()].val.tag != TAG_UNSET {
+        old.clear()
+        push_val(mut old, sh.heap, sh.vars[V_PWD.to_u64()].val)
+    }
+    let _ = set_bytes(mut sh, V_OLDPWD, old)
+    let now = sh.cwd.clone()
+    let _ = set_bytes(mut sh, V_PWD, now)
+    0
+}
+
+priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(i) = letters(sh, am, b"LPe@", mut f, mut bad) else { return usage(mut sh, "cd", bad, "cd [-L|[-P [-e]] [-@]] [dir]") }
+    let physical = if f.len() > 0 { has(f, 'P') } else { sh.o.physical }
+    let dir = std.bytes.Bytes.new()
+    let show = false
+    if sh.args.len() > i + 1 {
+        say(mut sh, "cd", "too many arguments")
+        return 1
+    }
+    if i >= sh.args.len() {
+        let v = sh.vars[V_HOME.to_u64()].val
+        if v.tag == TAG_UNSET {
+            say(mut sh, "cd", "HOME not set")
+            return 1
+        }
+        push_val(mut dir, sh.heap, v)
+        if dir.len() == 0 { return 0 }
+    } else if std.bytes.eq(arg(sh, i), b"-") {
+        let v = sh.vars[V_OLDPWD.to_u64()].val
+        if v.tag == TAG_UNSET {
+            say(mut sh, "cd", "OLDPWD not set")
+            return 1
+        }
+        push_val(mut dir, sh.heap, v)
+        show = true
+    } else { dir.push_bytes(arg(sh, i)) }
+    let paths = sh.vars[V_CDPATH.to_u64()].val
+    if paths.tag >= TAG_BIG && dir.len() > 0 && dir.byte(0) != '/' && !dir.view_of().starts_with(b"./") && !dir.view_of().starts_with(b"../") && !std.bytes.eq(dir, b".") && !std.bytes.eq(dir, b"..") {
+        let list = bytes_of(sh.heap.view(paths))
+        let k: u64 = 0
+        while k <= list.len() {
+            let e = std.bytes.find_byte(list, k, list.len(), ':')
+            let p = bytes_of(list.view_of()[k..e])
+            k = e + 1
+            let named = p.len() > 0
+            if named && p.byte(p.len() - 1) != '/' { p.push_byte('/') }
+            p.push_bytes(dir)
+            if stat_path(p, true).kind() == 0x4000 && go_to(mut sh, p, physical) == 0 {
+                if named {
+                    sh.out.push_bytes(sh.cwd)
+                    sh.out.push_byte('\n')
+                }
+                return 0
+            }
+        }
+    }
+    let r = if dir.len() == 0 { 0 } else { go_to(mut sh, dir, physical) }
+    if r < 0 {
+        complain_at(mut sh, "cd", dir, join_str(": ", error_text(-r)))
+        return 1
+    }
+    if show {
+        sh.out.push_bytes(sh.cwd)
+        sh.out.push_byte('\n')
+    }
+    0
+}
+
+pub fn join_str(a: str, b: str) -> str { "$a$b" }
+
+priv fn push_dir(mut sh: Sh, d: [u8]) {
+    let h = sh.vars[V_HOME.to_u64()].val
+    if h.tag >= TAG_BIG {
+        let b = bytes_of(sh.heap.view(h))
+        if d.starts_with(b) && b.len() > 1 && (d.len() == b.len() || d[b.len()] == '/') {
+            sh.out.push_byte('~')
+            sh.out.push_bytes(d[b.len()..])
+            return
+        }
+    }
+    sh.out.push_bytes(d)
+}
+
+priv fn dirs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(i) = letters(sh, am, b"clpv", mut f, mut bad) else { return usage(mut sh, "dirs", bad, "dirs [-clpv] [+N] [-N]") }
+    if i < sh.args.len() { return refuse(mut sh, "dirs +N") }
+    if has(f, 'c') {
+        sh.dirs.clear()
+        return 0
+    }
+    let n = sh.dirs.len()
+    for k in 0..n + 1 {
+        let d = if k == 0 { sh.cwd.clone() } else { sh.dirs[n - k].clone() }
+        if has(f, 'v') {
+            if k < 10 { sh.out.push_byte(' ') }
+            sh.out.push_u64(k)
+            sh.out.push_str("  ")
+        }
+        if has(f, 'l') { sh.out.push_bytes(d) } else { push_dir(mut sh, d) }
+        if has(f, 'v') || has(f, 'p') { sh.out.push_byte('\n') } else if k < n { sh.out.push_byte(' ') }
+    }
+    if !(has(f, 'v') || has(f, 'p')) { sh.out.push_byte('\n') }
+    0
+}
+
+priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
+    let i = am + 1
+    let name = if push { "pushd" } else { "popd" }
+    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    let n = sh.dirs.len()
+    if i < sh.args.len() && arg(sh, i).len() > 0 && (arg(sh, i)[0] == '+' || arg(sh, i)[0] == '-') { return refuse(mut sh, "pushd and popd with +N, -N or -n") }
+    let old = sh.cwd.clone()
+    if push && i < sh.args.len() {
+        let d = bytes_of(arg(sh, i))
+        let r = go_to(mut sh, d, false)
+        if r < 0 {
+            complain_at(mut sh, name, d, join_str(": ", error_text(-r)))
+            return 1
+        }
+        sh.dirs.push(move old)
+    } else {
+        if n == 0 {
+            say(mut sh, name, if push { "no other directory" } else { "directory stack empty" })
+            return 1
+        }
+        let d = sh.dirs[n - 1].clone()
+        let r = go_to(mut sh, d, false)
+        if r < 0 {
+            complain_at(mut sh, name, d, join_str(": ", error_text(-r)))
+            return 1
+        }
+        if push { sh.dirs[n - 1] = move old } else { sh.dirs.truncate(n - 1) }
+    }
+    sh.args.truncate(am + 1)
+    dirs(mut sh, am)
+}
+
+// Leaving
+
+priv fn number_arg(mut sh: Sh, am: u64, cmd: str, mut ok: bool) -> i64 needs { Sys } {
+    let i = am + 1
+    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    if i >= sh.args.len() { return sh.status.to_i64() }
+    let t = bytes_of(arg(sh, i))
+    let b = t.view_of().trim_ascii()
+    let v = plain_int(b)
+    if v is .None && b.len() > 1 && (b[0] == '+' || b[0] == '-' || b[0] == '0') && is_number(b[1..]) { v = .Some(if b[0] == '-' { 0 - number_of(b) } else { number_of(b) }) }
+    let .Some(n) = v else {
+        complain_at(mut sh, cmd, t, ": numeric argument required")
+        ok = false
+        return 2
+    }
+    if sh.args.len() > i + 1 {
+        say(mut sh, cmd, "too many arguments")
+        ok = false
+        return 1
+    }
+    n
+}
+
+priv fn exit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    settle(mut sh)
+    let ok = true
+    let n = number_arg(mut sh, am, "exit", mut ok)
+    if !ok && n == 1 { return 1 }
+    sh.jump = J_EXIT
+    (n & 255).to_i32()
+}
+
+priv fn return_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    settle(mut sh)
+    let ok = true
+    let n = number_arg(mut sh, am, "return", mut ok)
+    if !ok && n == 1 { return 1 }
+    if sh.depth == 0 && sh.sourced == 0 {
+        say(mut sh, "return", "can only `return' from a function or sourced script")
+        return 2
+    }
+    sh.jump = J_RETURN
+    (n & 255).to_i32()
+}
+
+priv fn leave_loop(mut sh: Sh, am: u64, how: u32) -> i32 needs { Sys } {
+    let name = if how == J_BREAK { "break" } else { "continue" }
+    if sh.loops == 0 {
+        say(mut sh, name, "only meaningful in a `for', `while', or `until' loop")
+        return 0
+    }
+    let n: i64 = 1
+    if sh.args.len() > am + 1 {
+        let ok = true
+        n = number_arg(mut sh, am, name, mut ok)
+        if !ok {
+            sh.jump = if n == 1 { J_LINE } else { J_EXIT }
+            return if n == 1 { 1 } else { 128 }
+        }
+        if n < 1 {
+            let t = bytes_of(arg(sh, am + 1))
+            complain_at(mut sh, name, t, ": loop count out of range")
+            sh.jump = J_BREAK
+            sh.jn = sh.loops
+            return 1
+        }
+    }
+    sh.jump = how
+    sh.jn = if n > sh.loops.to_i64() { sh.loops } else { n.to_u32() }
+    0
+}
+
+// Parameters and variables
+
+priv fn shift(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let n: i64 = 1
+    if sh.args.len() > am + 1 {
+        let ok = true
+        n = number_arg(mut sh, am, "shift", mut ok)
+        if !ok { return 1 }
+    }
+    if n < 0 {
+        let t = bytes_of(arg(sh, am + 1))
+        complain_at(mut sh, "shift", t, ": shift count out of range")
+        return 1
+    }
+    if n.to_u64() > sh.pos_n {
+        if sh.o.shift_verbose {
+            let t = bytes_of(arg(sh, am + 1))
+            complain_at(mut sh, "shift", t, ": shift count out of range")
+        }
+        return 1
+    }
+    sh.pos_at += n.to_u64()
+    sh.pos_n -= n.to_u64()
+    0
+}
+
+/// Makes the words from `i` on the positional parameters.
+pub fn set_params(mut sh: Sh, i: u64) {
+    let vals: Vec<Val> = []
+    for k in i..sh.args.len() {
+        let s = sh.args[k]
+        vals.push(sh.heap.make(sh.tmp.view_of()[s.at..s.at + s.len]))
+    }
+    if sh.pos_own { for v in sh.pos { sh.heap.drop(v) } }
+    sh.pos_n = vals.len()
+    sh.pos_at = 0
+    sh.pos_own = true
+    sh.pos = move vals
+}
+
+/// NAME=value of every variable, sorted, as `set` prints them.
+priv fn list_vars(mut sh: Sh) needs { Sys } {
+    let ids: Vec<u32> = []
+    for i in 0..sh.vars.len() {
+        let v = sh.vars[i]
+        if v.val.tag != TAG_UNSET || v.arr != NONE || (v.flags & F_DYN) != 0 { if is_name(sh.c.name(i.to_u32())) { ids.push(i.to_u32()) } }
+    }
+    sort_names(sh, mut ids)
+    for id in ids {
+        let at = sh.tmp.len()
+        let v = sh.vars[id.to_u64()]
+        if v.arr != NONE || is_dyn_array(id) {
+            if id == V_FUNCNAME && sh.depth == 0 { continue }
+            push_elements(mut sh, id)
+            sh.out.push_bytes(sh.c.name(id))
+            sh.out.push_byte('=')
+            sh.out.push_bytes(sh.tmp.view_of()[at..])
+        } else {
+            let _ = push_var(mut sh, id)
+            sh.out.push_bytes(sh.c.name(id))
+            sh.out.push_byte('=')
+            if sh.tmp.len() > at { quote_if(mut sh.out, sh.tmp.view_of()[at..]) }
+        }
+        sh.out.push_byte('\n')
+        sh.tmp.truncate(at)
+    }
+}
+
+priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    if i >= sh.args.len() {
+        list_vars(mut sh)
+        if sh.o.posix { return 0 }
+        for f in sh.funcs { let _ = f }
+        return if sh.funcs.len() > 0 { list_functions(mut sh, false) } else { 0 }
+    }
+    while i < sh.args.len() {
+        let a = bytes_of(arg(sh, i))
+        if std.bytes.eq(a, b"--") {
+            set_params(mut sh, i + 1)
+            return 0
+        }
+        if std.bytes.eq(a, b"-") {
+            sh.o.xtrace = false
+            sh.o.verbose = false
+            if i + 1 < sh.args.len() { set_params(mut sh, i + 1) }
+            return 0
+        }
+        if a.len() < 2 || (a.byte(0) != '-' && a.byte(0) != '+') {
+            set_params(mut sh, i)
+            return 0
+        }
+        let on = a.byte(0) == '-'
+        for k in 1..a.len() {
+            let ch = a.byte(k)
+            if ch == 'o' {
+                if i + 1 >= sh.args.len() {
+                    list_options(mut sh, !on)
+                    return 0
+                }
+                i += 1
+                let name = bytes_of(arg(sh, i))
+                let .Some(x) = set_index(name) else {
+                    complain_at(mut sh, "set", name, ": invalid option name")
+                    return 2
+                }
+                set_put(mut sh.o, x, on)
+                continue
+            }
+            let .Some(x) = letter_index(ch) else {
+                let b = std.bytes.Bytes.new()
+                b.push_byte(a.byte(0))
+                b.push_byte(ch)
+                complain_at(mut sh, "set", b, ": invalid option")
+                err_text(mut sh, b"set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]\n")
+                return 2
+            }
+            set_put(mut sh.o, x, on)
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn list_options(mut sh: Sh, plain: bool) {
+    for i in 0..27 {
+        let v = set_get(sh.o, i)
+        let name = set_name(i)
+        if plain {
+            sh.out.push_str(if v { "set -o " } else { "set +o " })
+            sh.out.push_str(name)
+        } else {
+            sh.out.push_str(name)
+            for _ in name.len()..15 { sh.out.push_byte(' ') }
+            sh.out.push_byte('\t')
+            sh.out.push_str(if v { "on" } else { "off" })
+        }
+        sh.out.push_byte('\n')
+    }
+}
+
+priv fn shopt(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(i) = letters(sh, am, b"pqsuo", mut f, mut bad) else { return usage(mut sh, "shopt", bad, "shopt [-pqsu] [-o] [optname ...]") }
+    let old = has(f, 'o')
+    let change = has(f, 's') || has(f, 'u')
+    let on = has(f, 's')
+    let st: i32 = 0
+    if has(f, 's') && has(f, 'u') {
+        say(mut sh, "shopt", "cannot set and unset shell options simultaneously")
+        return 1
+    }
+    if i >= sh.args.len() {
+        let count: u64 = if old { 27 } else { 57 }
+        for k in 0..count {
+            let v = if old { set_get(sh.o, k) } else { shopt_get(sh, k) }
+            if change && v != on { continue }
+            put_shopt(mut sh, if old { set_name(k) } else { shopt_name(k) }, v, has(f, 'p'), old)
+        }
+        return 0
+    }
+    while i < sh.args.len() {
+        let name = bytes_of(arg(sh, i))
+        i += 1
+        let .Some(k) = (if old { set_index(name) } else { shopt_index(name) }) else {
+            complain_at(mut sh, "shopt", name, if old { ": invalid option name" } else { ": invalid shell option name" })
+            st = 1
+            continue
+        }
+        if change {
+            if old { set_put(mut sh.o, k, on) } else if !shopt_put(mut sh, k, on) { return refuse(mut sh, "this shopt option") }
+            continue
+        }
+        let v = if old { set_get(sh.o, k) } else { shopt_get(sh, k) }
+        if !v { st = 1 }
+        if !has(f, 'q') { put_shopt(mut sh, if old { set_name(k) } else { shopt_name(k) }, v, has(f, 'p'), old) }
+    }
+    st
+}
+priv fn put_shopt(mut sh: Sh, name: str, v: bool, p: bool, old: bool) {
+    if p {
+        sh.out.push_str(if old { if v { "set -o " } else { "set +o " } } else if v { "shopt -s " } else { "shopt -u " })
+        sh.out.push_str(name)
+    } else {
+        sh.out.push_str(name)
+        for _ in name.len()..(if name.len() < 15 { 15 } else { name.len() }) { sh.out.push_byte(' ') }
+        sh.out.push_byte('\t')
+        sh.out.push_str(if v { "on" } else { "off" })
+    }
+    sh.out.push_byte('\n')
+}
+
+priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(i) = letters(sh, am, b"fnv", mut f, mut bad) else { return usage(mut sh, "unset", bad, "unset [-f] [-v] [-n] [name ...]") }
+    let st: i32 = 0
+    while i < sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        i += 1
+        if has(f, 'f') {
+            let id = sh.c.find(t)
+            if id != NONE { drop_function(mut sh, id) }
+            continue
+        }
+        let open = std.bytes.find_byte(t, 0, t.len(), '[')
+        if !is_name(t.view_of()[0..open]) || (open < t.len() && t.byte(t.len() - 1) != ']') {
+            complain_at(mut sh, "unset", bytes_of(join_bytes(b"`", t)), "': not a valid identifier")
+            st = 1
+            continue
+        }
+        let id = sh.c.find(t.view_of()[0..open])
+        if id == NONE { continue }
+        grow_vars(mut sh)
+        let to = if has(f, 'n') { id } else { target(mut sh, id) }
+        if to == NONE { continue }
+        if open < t.len() {
+            let k = bytes_of(t.view_of()[open + 1..t.len() - 1])
+            let v = sh.vars[to.to_u64()]
+            if (v.flags & F_RO) != 0 {
+                flush_err_name(mut sh, "unset: ", to, ": cannot unset: readonly variable")
+                st = 1
+                continue
+            }
+            if v.arr == NONE {
+                if v.val.tag == TAG_UNSET { continue }
+                let n = arith_text(mut sh, k)
+                if n == 0 { let _ = unset_var(mut sh, to) } else {
+                    flush_err_name(mut sh, "unset: ", to, ": not an array variable")
+                    st = 1
+                }
+                continue
+            }
+            touch(mut sh, to, true)
+            if (v.flags & F_ASSOC) != 0 { assoc_unset(mut sh, to, unquote(k)) } else {
+                if k.len() == 1 && (k.byte(0) == '@' || k.byte(0) == '*') {
+                    let _ = unset_var(mut sh, to)
+                    continue
+                }
+                let n = arith_text(mut sh, k)
+                if sh.aerr {
+                    sh.aerr = false
+                    st = 1
+                    continue
+                }
+                if n < 0 { n += arr_top(sh, sh.vars[to.to_u64()].arr) }
+                arr_unset(mut sh, to, n)
+            }
+            continue
+        }
+        let v = sh.vars[to.to_u64()]
+        if v.val.tag == TAG_UNSET && v.arr == NONE && v.flags == 0 && !has(f, 'v') {
+            if sh.c.names[to.to_u64()].func != NONE { drop_function(mut sh, to) }
+            continue
+        }
+        if !unset_var(mut sh, to) { st = 1 }
+    }
+    st
+}
+
+/// A subscript that reaches a builtin still in its quotes.
+priv fn unquote(k: std.bytes.Bytes) -> std.bytes.Bytes {
+    let n = k.len()
+    if n >= 2 && (k.byte(0) == '"' || k.byte(0) == '\'') && k.byte(n - 1) == k.byte(0) { return bytes_of(k.view_of()[1..n - 1]) }
+    k.clone()
+}
+
+priv fn drop_function(mut sh: Sh, id: u32) {
+    let old = sh.c.names[id.to_u64()].func
+    if old == NONE { return }
+    if sh.virt != 0 {
+        let v = NO_VAR
+        v.flags = old
+        sh.saves.push(Save { kind: SV_FUNC, id, var: v })
+    }
+    if (sh.funcs[old.to_u64()].flags & 1) != 0 { sh.env_old = true }
+    sh.c.names[id.to_u64()].func = NONE
+    if sh.virt == 0 { sh.funcs[old.to_u64()].flags = 0 }
+}
+
+/// An assignment as an argument: `export x=$y`. Lists stay as they are until the command runs.
+pub fn assign_word(mut sh: Sh, w: u32) needs { Sys } {
+    let a = sh.c.at(w + 1)
+    if (sh.c.at(a) & AF_LIST) != 0 {
+        sh.args.push(Span { at: a.to_u64(), len: ASSIGN_LEN })
+        return
+    }
+    let at = sh.tmp.len()
+    sh.tmp.push_bytes(sh.c.name(sh.c.at(a + 1)))
+    let sub = sh.c.at(a + 2)
+    if sub != NONE {
+        sh.tmp.push_byte('[')
+        if sub == SUB_ALL { sh.tmp.push_byte('@') } else if sub == SUB_JOIN { sh.tmp.push_byte('*') } else { expand_text(mut sh, sh.c.at(sub + 1)) }
+        sh.tmp.push_byte(']')
+    }
+    if (sh.c.at(a) & AF_ADD) != 0 { sh.tmp.push_byte('+') }
+    sh.tmp.push_byte('=')
+    expand_text(mut sh, sh.c.at(a + 3))
+    if sh.jump != 0 { return }
+    sh.args.push(Span { at, len: sh.tmp.len() - at })
+}
+
+priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
+    let on: u32 = 0
+    let off: u32 = 0
+    let print = false
+    let funcs = false
+    let names_only = false
+    let global = false
+    let trace = false
+    let i = am + 1
+    let local = std.bytes.eq(cmd, "local")
+    let export_ = std.bytes.eq(cmd, "export")
+    let readonly_ = std.bytes.eq(cmd, "readonly")
+    if local && sh.depth == 0 {
+        say(mut sh, "local", "can only be used in a function")
+        return 1
+    }
+    let unexport = false
+    while i < sh.args.len() && sh.args[i].len != ASSIGN_LEN {
+        let a = arg(sh, i)
+        if a.len() < 2 || (a[0] != '-' && (a[0] != '+' || export_ || readonly_)) { break }
+        if a.len() == 2 && a[1] == '-' {
+            i += 1
+            break
+        }
+        let minus = a[0] == '-'
+        for k in 1..a.len() {
+            let bit: u32 = match a[k] {
+                'a' => F_ARR, 'A' => F_ASSOC, 'i' => F_INT, 'l' => F_LOWER, 'u' => F_UPPER, 'r' => F_RO, 'x' => F_EXPORT, 'n' => F_REF, _ => 0
+            }
+            if a[k] == 'n' && export_ {
+                unexport = true
+                continue
+            }
+            if bit != 0 && !(export_ || (readonly_ && bit != F_ARR && bit != F_ASSOC)) {
+                if minus { on |= bit } else { off |= bit }
+                continue
+            }
+            match a[k] {
+                'p' => print = true
+                'f' => funcs = true
+                'F' => {
+                    funcs = true
+                    names_only = true
+                }
+                'g' => global = true
+                't' => trace = true
+                'I' => {}
+                _ => {
+                    let ch = a[k]
+                    return usage(mut sh, cmd, ch, if export_ { "export [-fn] [name[=value] ...] or export -p" } else if readonly_ { "readonly [-aAf] [name[=value] ...] or readonly -p" } else if local { "local [option] name[=value] ..." } else if std.bytes.eq(cmd, "typeset") { "typeset [-aAfFgiIlnrtux] name[=value] ... or typeset -p [-aAfFilnrtux] [name ...]" } else { "declare [-aAfFgiIlnrtux] [name[=value] ...] or declare -p [-aAfFilnrtux] [name ...]" })
+                }
+            }
+        }
+        i += 1
+    }
+    let _ = trace
+    if export_ { on |= F_EXPORT }
+    if readonly_ { on |= F_RO }
+    if funcs { return declare_functions(mut sh, i, on, unexport, names_only, print || (!export_ && !readonly_ && on & (F_RO | F_EXPORT) == 0)) }
+    if i >= sh.args.len() {
+        if local { return list_locals(mut sh) }
+        return list_declared(mut sh, on, print || on != 0)
+    }
+    if print && !export_ && !readonly_ {
+        let st: i32 = 0
+        while i < sh.args.len() {
+            let t = bytes_of(arg(sh, i))
+            i += 1
+            let id = sh.c.find(t)
+            grow_vars(mut sh)
+            if id == NONE || (sh.vars[id.to_u64()].val.tag == TAG_UNSET && sh.vars[id.to_u64()].arr == NONE && (sh.vars[id.to_u64()].flags & (F_DECL | F_DYN)) == 0) || (id == V_FUNCNAME && sh.depth == 0) {
+                complain_at(mut sh, cmd, t, ": not found")
+                st = 1
+                continue
+            }
+            let at = sh.tmp.len()
+            declare_text(mut sh, id)
+            sh.out.push_bytes(sh.tmp.view_of()[at..])
+            sh.out.push_byte('\n')
+            sh.tmp.truncate(at)
+        }
+        return st
+    }
+    let st: i32 = 0
+    while i < sh.args.len() {
+        if !declare_one(mut sh, i, cmd, on, off, unexport, (local || (sh.depth > 0 && !global && !export_ && !readonly_)), global) { st = 1 }
+        if sh.jump != 0 { return if sh.status != 0 { sh.status } else { 1 } }
+        i += 1
+    }
+    st
+}
+
+priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: bool, local: bool, global: bool) -> bool needs { Sys } {
+    let node = NONE
+    let t = std.bytes.Bytes.new()
+    let name_end: u64 = 0
+    let eq: u64 = 0
+    let add = false
+    if sh.args[i].len == ASSIGN_LEN {
+        node = sh.args[i].at.to_u32()
+        t.push_bytes(sh.c.name(sh.c.at(node + 1)))
+        name_end = t.len()
+        eq = t.len()
+        add = (sh.c.at(node) & AF_ADD) != 0
+    } else {
+        t.push_bytes(arg(sh, i))
+        let b = t.view_of()
+        while name_end < b.len() && is_name_char(b[name_end]) { name_end += 1 }
+        eq = name_end
+        if eq < b.len() && b[eq] == '[' {
+            let close = match_bracket(b, eq, b.len())
+            eq = if close == 0 { b.len() } else { close + 1 }
+        }
+        add = eq + 1 < b.len() && b[eq] == '+' && b[eq + 1] == '='
+        let bad = !is_name(b[0..name_end]) || (eq < b.len() && b[eq] != '=' && !add)
+        if bad {
+            complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", t)), "': not a valid identifier")
+            return false
+        }
+    }
+    let id = sh.c.intern(t.view_of()[0..name_end])
+    grow_vars(mut sh)
+    if local {
+        if (sh.vars[id.to_u64()].flags & F_RO) != 0 && !((sh.vars[id.to_u64()].flags & F_LOCAL) != 0 && sh.vars[id.to_u64()].depth == sh.depth) {
+            // A read-only variable can't be hidden.
+            complain_name(mut sh, id, ": readonly variable")
+            return false
+        }
+        make_local(mut sh, id)
+    }
+    // -g reaches past the locals that hide the global variable.
+    let hidden = NONE.to_u64()
+    if global && sh.depth > 0 {
+        for k in 0..sh.saves.len() {
+            if sh.saves[k].kind == SV_LOCAL && sh.saves[k].id == id {
+                hidden = k
+                break
+            }
+        }
+        if hidden != NONE.to_u64() {
+            let x = sh.saves[hidden].var
+            sh.saves[hidden].var = sh.vars[id.to_u64()]
+            sh.vars[id.to_u64()] = x
+        }
+    }
+    let ok = declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add)
+    if hidden != NONE.to_u64() {
+        let x = sh.saves[hidden].var
+        sh.saves[hidden].var = sh.vars[id.to_u64()]
+        sh.vars[id.to_u64()] = x
+    }
+    ok
+}
+
+priv fn declare_value(mut sh: Sh, name: u32, cmd: str, on: u32, off: u32, unexport: bool, node: u32, t: std.bytes.Bytes, name_end: u64, eq: u64, add: bool) -> bool needs { Sys } {
+    let has_value = node != NONE || eq < t.len()
+    let from = eq + (if add { 2 } else { 1 })
+    if (on & F_REF) != 0 {
+        touch(mut sh, name, false)
+        sh.vars[name.to_u64()].flags |= F_REF | F_DECL
+        if has_value {
+            let v = bytes_of(t.view_of()[from..])
+            let open = std.bytes.find_byte(v, 0, v.len(), '[')
+            if !is_name(v.view_of()[0..open]) {
+                complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", v)), "': invalid variable name for name reference")
+                return false
+            }
+            if std.bytes.eq(v, sh.c.name(name)) {
+                complain_name(mut sh, name, ": nameref variable self references not allowed")
+                return false
+            }
+            let old = sh.vars[name.to_u64()].val
+            sh.heap.drop(old)
+            sh.vars[name.to_u64()].val = sh.heap.make(v)
+        }
+        return true
+    }
+    if (off & F_REF) != 0 {
+        touch(mut sh, name, true)
+        sh.vars[name.to_u64()].flags &= ~F_REF
+        return true
+    }
+    let id = target(mut sh, name)
+    if id == NONE { return false }
+    let f = sh.vars[id.to_u64()].flags
+    if (f & F_RO) != 0 && (has_value || (off & F_RO) != 0) {
+        let m = join_text(cmd, ": ")
+        m.push_bytes(sh.c.name(id))
+        m.push_str(": readonly variable")
+        if std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly") { complain_name(mut sh, id, ": readonly variable") } else { complain(mut sh, m) }
+        return false
+    }
+    if (on & F_ASSOC) != 0 && (f & F_ARR) != 0 {
+        flush_err_name(mut sh, join_str(cmd, ": "), id, ": cannot convert indexed to associative array")
+        return false
+    }
+    if (on & F_ARR) != 0 && (f & F_ASSOC) != 0 {
+        flush_err_name(mut sh, join_str(cmd, ": "), id, ": cannot convert associative to indexed array")
+        return false
+    }
+    touch(mut sh, id, true)
+    let subscripted = eq > name_end && name_end < t.len()
+    if (on & (F_ARR | F_ASSOC)) != 0 || (subscripted && has_value) || (node != NONE) { to_array(mut sh, id, (on & F_ASSOC) != 0 || (f & F_ASSOC) != 0) }
+    let bits = on & (F_INT | F_LOWER | F_UPPER | F_EXPORT)
+    sh.vars[id.to_u64()].flags = (sh.vars[id.to_u64()].flags & ~(off & ~F_ARR & ~F_ASSOC)) | bits | F_DECL
+    if (bits & F_LOWER) != 0 { sh.vars[id.to_u64()].flags &= ~F_UPPER }
+    if (bits & F_UPPER) != 0 { sh.vars[id.to_u64()].flags &= ~F_LOWER }
+    if unexport { sh.vars[id.to_u64()].flags &= ~F_EXPORT }
+    if ((on | off) & F_EXPORT) != 0 || unexport { sh.env_old = true }
+    let ok = true
+    if node != NONE { ok = assign_list(mut sh, id, sh.c.at(node + 3), add) } else if has_value {
+        let v = sh.heap.make(t.view_of()[from..])
+        if subscripted {
+            let k = sh.heap.make(t.view_of()[name_end + 1..eq - 1])
+            if add {
+                let old = get_key(mut sh, id, k)
+                v = added(mut sh, sh.vars[id.to_u64()].flags, old, v)
+            }
+            ok = arr_set_key(mut sh, id, k, v)
+        } else {
+            if add { v = added(mut sh, sh.vars[id.to_u64()].flags, elem_zero(sh, id), v) }
+            ok = set_val(mut sh, id, v)
+        }
+        if sh.aerr {
+            fail_line(mut sh)
+            ok = false
+        }
+    }
+    if (on & F_RO) != 0 { sh.vars[id.to_u64()].flags |= F_RO }
+    ok
+}
+
+priv fn list_declared(mut sh: Sh, mask: u32, full: bool) -> i32 needs { Sys } {
+    if !full {
+        list_vars(mut sh)
+        return if sh.funcs.len() > 0 { list_functions(mut sh, false) } else { 0 }
+    }
+    let ids: Vec<u32> = []
+    for i in 0..sh.vars.len() {
+        let v = sh.vars[i]
+        if v.val.tag == TAG_UNSET && v.arr == NONE && (v.flags & (F_DYN | F_DECL)) == 0 { continue }
+        let f = v.flags | (if is_dyn_array(i.to_u32()) { F_ARR } else { 0 })
+        if (f & mask) != mask || !is_name(sh.c.name(i.to_u32())) { continue }
+        ids.push(i.to_u32())
+    }
+    sort_names(sh, mut ids)
+    for id in ids {
+        let at = sh.tmp.len()
+        declare_text(mut sh, id)
+        sh.out.push_bytes(sh.tmp.view_of()[at..])
+        sh.out.push_byte('\n')
+        sh.tmp.truncate(at)
+    }
+    0
+}
+
+priv fn list_locals(mut sh: Sh) -> i32 needs { Sys } {
+    let ids: Vec<u32> = []
+    for i in 0..sh.vars.len() { if (sh.vars[i].flags & F_LOCAL) != 0 && sh.vars[i].depth == sh.depth && (sh.vars[i].val.tag != TAG_UNSET || sh.vars[i].arr != NONE) { ids.push(i.to_u32()) } }
+    sort_names(sh, mut ids)
+    for id in ids {
+        let at = sh.tmp.len()
+        sh.out.push_bytes(sh.c.name(id))
+        sh.out.push_byte('=')
+        if sh.vars[id.to_u64()].arr != NONE {
+            push_elements(mut sh, id)
+            sh.out.push_bytes(sh.tmp.view_of()[at..])
+        } else {
+            let _ = push_var(mut sh, id)
+            if sh.tmp.len() > at { quote_if(mut sh.out, sh.tmp.view_of()[at..]) }
+        }
+        sh.out.push_byte('\n')
+        sh.tmp.truncate(at)
+    }
+    0
+}
+
+priv fn declare_functions(mut sh: Sh, first: u64, on: u32, unexport: bool, names_only: bool, print: bool) -> i32 needs { Sys } {
+    if first >= sh.args.len() { return list_functions(mut sh, names_only) }
+    let st: i32 = 0
+    for i in first..sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        let id = sh.c.find(t)
+        if id == NONE || sh.c.names[id.to_u64()].func == NONE {
+            if (on & (F_EXPORT | F_RO)) != 0 { complain_at(mut sh, if (on & F_EXPORT) != 0 { "export" } else { "readonly" }, t, ": not a function") }
+            st = 1
+            continue
+        }
+        let k = sh.c.names[id.to_u64()].func.to_u64()
+        if unexport { sh.funcs[k].flags &= 0xfffffffe } else if (on & F_EXPORT) != 0 { sh.funcs[k].flags |= 1 } else if (on & F_RO) != 0 { sh.funcs[k].flags |= 2 } else if names_only {
+            sh.out.push_bytes(t)
+            sh.out.push_byte('\n')
+        } else if print { print_function(mut sh, id) }
+        sh.env_old = true
+    }
+    st
+}
+
+pub fn list_functions(mut sh: Sh, names_only: bool) -> i32 needs { Sys } {
+    let ids: Vec<u32> = []
+    for i in 0..sh.c.names.len() { if sh.c.names[i].func != NONE { ids.push(i.to_u32()) } }
+    sort_names(sh, mut ids)
+    for id in ids {
+        if names_only {
+            sh.out.push_str("declare -f ")
+            sh.out.push_bytes(sh.c.name(id))
+            sh.out.push_byte('\n')
+        } else { print_function(mut sh, id) }
+        if sh.jump != 0 { return 125 }
+    }
+    0
+}
+
+pub fn print_function(mut sh: Sh, id: u32) needs { Sys } {
+    let _ = id
+    let _ = refuse(mut sh, "printing a function's commands")
+}
+
+pub fn exported_function(mut sh: Sh, f: Func) {
+    // The text from the body on: everything after `name ()` or `function name`.
+    let b = bytes_of(sh.c.lit(f.at, f.len))
+    let i: u64 = 0
+    let id = NONE
+    for k in 0..sh.c.names.len() { if sh.c.names[k].func != NONE && sh.funcs[sh.c.names[k].func.to_u64()].node == f.node { id = k.to_u32() } }
+    if id == NONE { return }
+    let t = b.view_of()
+    if t.starts_with(b"function") && t.len() > 8 && is_blank(t[8]) {
+        i = 8
+        while i < t.len() && is_blank(t[i]) { i += 1 }
+    }
+    i += sh.c.name(id).len()
+    while i < t.len() && (is_blank(t[i]) || t[i] == '\n') { i += 1 }
+    if i < t.len() && t[i] == '(' {
+        let j = i + 1
+        while j < t.len() && is_blank(t[j]) { j += 1 }
+        if j < t.len() && t[j] == ')' { i = j + 1 }
+    }
+    sh.envp.push_str("BASH_FUNC_")
+    sh.envp.push_bytes(sh.c.name(id))
+    sh.envp.push_str("%%=() ")
+    sh.envp.push_bytes(t[i..])
+}
+
+priv fn let_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    if sh.args.len() < am + 2 {
+        say(mut sh, "let", "expression expected")
+        return 1
+    }
+    let v: i64 = 0
+    for i in am + 1..sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        v = arith_text(mut sh, t)
+        if sh.aerr {
+            sh.aerr = false
+            return 1
+        }
+    }
+    if v != 0 { 0 } else { 1 }
+}
+
+priv fn getopts(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    if sh.args.len() < am + 3 { return usage(mut sh, "getopts", 0, "getopts optstring name [arg ...]") }
+    let spec = bytes_of(arg(sh, am + 1))
+    let var = bytes_of(arg(sh, am + 2))
+    if !is_name(var) {
+        complain_at(mut sh, "getopts", bytes_of(join_bytes(b"`", var)), "': not a valid identifier")
+        return 1
+    }
+    let id = sh.c.intern(var)
+    grow_vars(mut sh)
+    let quiet = spec.len() > 0 && spec.byte(0) == ':'
+    let own = sh.args.len() > am + 3
+    let n = if own { sh.args.len() - am - 3 } else { sh.pos_n }
+    let ind = var_int(sh, sh.vars[V_OPTIND.to_u64()].val)
+    if ind < 1 {
+        ind = 1
+        sh.opt_at = 0
+    }
+    let at = sh.opt_at
+    let done = ind.to_u64() > n
+    let cur = std.bytes.Bytes.new()
+    if !done { cur = opt_word(mut sh, am, own, ind.to_u64()) }
+    if !done && at == 0 {
+        if cur.len() < 2 || cur.byte(0) != '-' { done = true } else if std.bytes.eq(cur, b"--") {
+            ind += 1
+            done = true
+        } else { at = 1 }
+    }
+    if done {
+        let _ = set_int(mut sh, V_OPTIND, ind)
+        sh.opt_at = 0
+        let _ = set_bytes(mut sh, id, b"?")
+        let _ = unset_var(mut sh, V_OPTARG)
+        return 1
+    }
+    let ch = cur.byte(at)
+    at += 1
+    let k = std.bytes.find_byte(spec, 0, spec.len(), ch)
+    let one = std.bytes.Bytes.new()
+    one.push_byte(ch)
+    let st = std.bytes.Bytes.new()
+    let known = k < spec.len() && ch != ':'
+    let next = at >= cur.len()
+    if known && k + 1 < spec.len() && spec.byte(k + 1) == ':' {
+        let ok = true
+        if !next { let _ = set_bytes(mut sh, V_OPTARG, cur.view_of()[at..]) } else if ind.to_u64() + 1 <= n {
+            let w = opt_word(mut sh, am, own, ind.to_u64() + 1)
+            let _ = set_bytes(mut sh, V_OPTARG, w)
+            ind += 1
+        } else { ok = false }
+        ind += 1
+        at = 0
+        if ok { st.push_byte(ch) } else if quiet {
+            st.push_byte(':')
+            let _ = set_bytes(mut sh, V_OPTARG, one)
+        } else {
+            st.push_byte('?')
+            let _ = unset_var(mut sh, V_OPTARG)
+            opt_error(mut sh, ": option requires an argument -- ", one)
+        }
+    } else {
+        if next {
+            ind += 1
+            at = 0
+        }
+        if known {
+            st.push_byte(ch)
+            let _ = unset_var(mut sh, V_OPTARG)
+        } else {
+            st.push_byte('?')
+            if quiet { let _ = set_bytes(mut sh, V_OPTARG, one) } else {
+                let _ = unset_var(mut sh, V_OPTARG)
+                opt_error(mut sh, ": illegal option -- ", one)
+            }
+        }
+    }
+    let _ = set_int(mut sh, V_OPTIND, ind)
+    sh.opt_at = at
+    if !set_bytes(mut sh, id, st) { return 1 }
+    0
+}
+priv fn opt_error(mut sh: Sh, m: str, ch: [u8]) needs { Sys } {
+    if var_int(sh, sh.vars[V_OPTERR.to_u64()].val) == 0 && sh.vars[V_OPTERR.to_u64()].val.tag != TAG_UNSET { return }
+    let b = sh.zero.clone()
+    b.push_str(m)
+    b.push_bytes(ch)
+    b.push_byte('\n')
+    err_text(mut sh, b)
+}
+priv fn opt_word(mut sh: Sh, am: u64, own: bool, i: u64) -> std.bytes.Bytes {
+    if own { return bytes_of(arg(sh, am + 2 + i)) }
+    let at = sh.tmp.len()
+    let _ = push_pos(mut sh, i)
+    let b = bytes_of(sh.tmp.view_of()[at..])
+    sh.tmp.truncate(at)
+    b
+}
+
+// Commands about commands
+
+priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    if i >= sh.args.len() { return 0 }
+    let t = std.bytes.Bytes.new()
+    for k in i..sh.args.len() {
+        if k > i { t.push_byte(' ') }
+        t.push_bytes(arg(sh, k))
+    }
+    let line = sh.line
+    sh.status = 0
+    run_text(mut sh, t, line, "eval")
+    if sh.jump == 0 { sh.line = line }
+    sh.status
+}
+
+priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    let cmd = if std.bytes.eq(arg(sh, am), b".") { "." } else { "source" }
+    if i >= sh.args.len() {
+        say(mut sh, cmd, "filename argument required")
+        return usage(mut sh, cmd, 0, if std.bytes.eq(cmd, ".") { ". filename [arguments]" } else { "source filename [arguments]" })
+    }
+    let name = bytes_of(arg(sh, i))
+    let path = name.clone()
+    if std.bytes.find_byte(name, 0, name.len(), '/') == name.len() {
+        if search_path(mut sh, name, true) is .Some(p) { path = p.clone() } else if search_file(mut sh, name) is .Some(p) { path = p.clone() }
+    }
+    settle(mut sh)
+    let fd = open_at(path, 0)
+    if fd < 0 || stat_fd(fd).kind() == 0x4000 {
+        if fd >= 0 {
+            close_fd(fd)
+            complain_at(mut sh, cmd, name, ": is a directory")
+        } else { complain(mut sh, join_bytes(name, join_text(": ", error_text(-fd)))) }
+        if sh.o.posix { sh.jump = J_EXIT }
+        return 1
+    }
+    let t = std.bytes.Bytes.new()
+    while read_more(fd, mut t, 65536) > 0 {}
+    close_fd(fd)
+    let at = sh.pos_at
+    let n = sh.pos_n
+    let own = sh.pos_own
+    let given = sh.args.len() > i + 1
+    let vals: Vec<Val> = []
+    if given {
+        vals = std.mem.replace(mut sh.pos, [])
+        sh.pos_own = false
+        sh.pos_at = i + 1
+        sh.pos_n = sh.args.len() - i - 1
+    }
+    let source = sh.source
+    let line = sh.line
+    sh.sources.push(path.clone())
+    sh.frames.push(Frame { func: NONE, line, source: (sh.sources.len() - 1).to_u32() })
+    sh.source = (sh.sources.len() - 1).to_u32()
+    sh.sourced += 1
+    sh.status = 0
+    let loops = sh.loops
+    sh.loops = 0
+    run_text(mut sh, t, 1, "")
+    sh.loops = loops
+    sh.sourced -= 1
+    if sh.jump == J_RETURN { sh.jump = 0 }
+    sh.source = source
+    sh.line = line
+    sh.frames.truncate(sh.frames.len() - 1)
+    if given {
+        if sh.pos_own { for v in sh.pos { sh.heap.drop(v) } }
+        sh.pos = move vals
+        sh.pos_at = at
+        sh.pos_n = n
+        sh.pos_own = own
+    }
+    sh.status
+}
+priv fn search_file(mut sh: Sh, name: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
+    let list = std.bytes.Bytes.new()
+    push_val(mut list, sh.heap, sh.vars[V_PATH.to_u64()].val)
+    let i: u64 = 0
+    while i < list.len() {
+        let e = std.bytes.find_byte(list, i, list.len(), ':')
+        let p = bytes_of(list.view_of()[i..e])
+        p.push_byte('/')
+        p.push_bytes(name)
+        if stat_path(p, true).kind() == 0x8000 { return .Some(move p) }
+        i = e + 1
+    }
+    .None
+}
+
+/// Runs the words since `am` without looking at functions.
+priv fn run_words(mut sh: Sh, am: u64, tail: bool, only: bool) -> i32 needs { Sys } {
+    let s = sh.args[am]
+    let id = name_in_tmp(mut sh, s.at, s.len)
+    let b = sh.c.names[id.to_u64()].builtin
+    if b != 0 {
+        if b >= B_FORK && sh.virt != 0 && needs_process(sh, b, am) && !go_real(mut sh) { return 0 }
+        return builtin(mut sh, b, am, tail)
+    }
+    if only {
+        complain_at(mut sh, "builtin", bytes_of(arg(sh, am)), ": not a shell builtin")
+        return 1
+    }
+    program(mut sh, id, am, tail)
+    sh.status
+}
+
+priv fn builtin_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
+    let i = am + 1
+    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    if i >= sh.args.len() { return 0 }
+    run_words(mut sh, i, tail, true)
+}
+
+priv fn command_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(i) = letters(sh, am, b"pvV", mut f, mut bad) else { return usage(mut sh, "command", bad, "command [-pVv] command [arg ...]") }
+    if i >= sh.args.len() { return 0 }
+    if has(f, 'v') || has(f, 'V') {
+        let st: i32 = 1
+        for k in i..sh.args.len() { if describe(mut sh, k, if has(f, 'V') { 'V' } else { 'v' }, "command") { st = 0 } }
+        return st
+    }
+    if has(f, 'p') {
+        let old = sh.vars[V_PATH.to_u64()].val
+        sh.vars[V_PATH.to_u64()].val = sh.heap.make(b"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        hook(mut sh, V_PATH)
+        let st = run_words(mut sh, i, false, false)
+        let now = sh.vars[V_PATH.to_u64()].val
+        sh.heap.drop(now)
+        sh.vars[V_PATH.to_u64()].val = old
+        hook(mut sh, V_PATH)
+        return st
+    }
+    run_words(mut sh, i, tail, false)
+}
+
+/// Says what a name is, the way `type`, `type -t` (t), `type -p` (p), `command -v` (v) and `command -V` do.
+priv fn describe(mut sh: Sh, k: u64, how: u8, cmd: str) -> bool needs { Sys } {
+    let t = bytes_of(arg(sh, k))
+    let id = sh.c.intern(t)
+    grow_vars(mut sh)
+    let n = sh.c.names[id.to_u64()]
+    let full = how == 'V'
+    if n.alias != NONE && sh.o.aliases && how != 'p' && how != 'P' {
+        let text = sh.aliases[n.alias.to_u64()].clone()
+        if how == 't' { sh.out.push_str("alias\n") } else if how == 'v' {
+            sh.out.push_str("alias ")
+            sh.out.push_bytes(t)
+            sh.out.push_byte('=')
+            quote_single(mut sh.out, text)
+            sh.out.push_byte('\n')
+        } else {
+            sh.out.push_bytes(t)
+            sh.out.push_str(" is aliased to `")
+            sh.out.push_bytes(text)
+            sh.out.push_str("'\n")
+        }
+        return true
+    }
+    if id < RW_COUNT && how != 'p' && how != 'P' {
+        if how != 't' { sh.out.push_bytes(t) }
+        sh.out.push_str(if how == 't' { "keyword\n" } else if full { " is a shell keyword\n" } else { "\n" })
+        return true
+    }
+    if n.func != NONE && how != 'P' && how != 'p' {
+        if how == 't' { sh.out.push_str("function\n") } else {
+            sh.out.push_bytes(t)
+            sh.out.push_str(if full { " is a function\n" } else { "\n" })
+            if full { print_function(mut sh, id) }
+        }
+        return true
+    }
+    if n.func != NONE && how == 'p' { return true }
+    if n.builtin != 0 && how != 'P' {
+        if how == 'p' { return true }
+        if how != 't' { sh.out.push_bytes(t) }
+        sh.out.push_str(if how == 't' { "builtin\n" } else if full { if is_special(n.builtin) && sh.o.posix { " is a special shell builtin\n" } else { " is a shell builtin\n" } } else { "\n" })
+        return true
+    }
+    let hashed = n.path != NONE && sh.paths[n.path.to_u64()].len() > 0
+    let p: Option<std.bytes.Bytes> = if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { if stat_path(t, true).ok && may_run(t) { Option.Some(t.clone()) } else { .None } } else if hashed { Option.Some(sh.paths[n.path.to_u64()].clone()) } else { search_path(mut sh, t, true) }
+    if p is .Some(f) {
+        if how == 't' { sh.out.push_str("file") } else if full {
+            sh.out.push_bytes(t)
+            if hashed {
+                sh.out.push_str(" is hashed (")
+                sh.out.push_bytes(f)
+                sh.out.push_byte(')')
+            } else {
+                sh.out.push_str(" is ")
+                sh.out.push_bytes(f)
+            }
+        } else { sh.out.push_bytes(f) }
+        sh.out.push_byte('\n')
+        return true
+    }
+    if full {
+        settle(mut sh)
+        complain_at(mut sh, cmd, t, ": not found")
+    }
+    false
+}
+
+priv fn type_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(i) = letters(sh, am, b"afptP", mut f, mut bad) else { return usage(mut sh, "type", bad, "type [-afptP] name [name ...]") }
+    if has(f, 'a') { return type_all(mut sh, i, f) }
+    let st: i32 = 0
+    for k in i..sh.args.len() {
+        if has(f, 'f') {
+            let s = sh.args[k]
+            let id = name_in_tmp(mut sh, s.at, s.len)
+            if sh.c.names[id.to_u64()].func != NONE {
+                let was = sh.c.names[id.to_u64()].func
+                sh.c.names[id.to_u64()].func = NONE
+                if !describe(mut sh, k, if has(f, 't') { 't' } else { 'V' }, "type") { st = 1 }
+                sh.c.names[id.to_u64()].func = was
+                continue
+            }
+        }
+        if !describe(mut sh, k, if has(f, 't') { 't' } else if has(f, 'P') { 'P' } else if has(f, 'p') { 'p' } else { 'V' }, "type") { st = 1 }
+    }
+    st
+}
+
+priv fn type_all(mut sh: Sh, first: u64, f: std.bytes.Bytes) -> i32 needs { Sys } {
+    let st: i32 = 0
+    for k in first..sh.args.len() {
+        let t = bytes_of(arg(sh, k))
+        let id = sh.c.intern(t)
+        grow_vars(mut sh)
+        let n = sh.c.names[id.to_u64()]
+        let some = false
+        if !has(f, 'P') && !has(f, 'p') && (id < RW_COUNT || n.func != NONE || n.builtin != 0) {
+            some = true
+            if has(f, 't') {
+                if id < RW_COUNT { sh.out.push_str("keyword\n") }
+                if n.func != NONE { sh.out.push_str("function\n") }
+                if n.builtin != 0 { sh.out.push_str("builtin\n") }
+            } else {
+                if n.func != NONE { return refuse(mut sh, "type -a of a function") }
+                sh.out.push_bytes(t)
+                sh.out.push_str(if id < RW_COUNT { " is a shell keyword\n" } else { " is a shell builtin\n" })
+            }
+        }
+        let list = std.bytes.Bytes.new()
+        push_val(mut list, sh.heap, sh.vars[V_PATH.to_u64()].val)
+        let i: u64 = 0
+        while i < list.len() {
+            let e = std.bytes.find_byte(list, i, list.len(), ':')
+            let p = bytes_of(list.view_of()[i..e])
+            p.push_byte('/')
+            p.push_bytes(t)
+            i = e + 1
+            if stat_path(p, true).kind() != 0x8000 || !may_run(p) { continue }
+            some = true
+            if has(f, 't') { sh.out.push_str("file") } else {
+                if !has(f, 'p') && !has(f, 'P') {
+                    sh.out.push_bytes(t)
+                    sh.out.push_str(" is ")
+                }
+                sh.out.push_bytes(p)
+            }
+            sh.out.push_byte('\n')
+        }
+        if !some {
+            if !has(f, 't') && !has(f, 'p') && !has(f, 'P') { complain_at(mut sh, "type", t, ": not found") }
+            st = 1
+        }
+    }
+    st
+}
+
+priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    let bad: u8 = 0
+    let .Some(i) = letters(sh, am, b"rltdp", mut f, mut bad) else { return usage(mut sh, "hash", bad, "hash [-lr] [-p pathname] [-dt] [name ...]") }
+    if has(f, 'p') || has(f, 'd') || has(f, 'l') { return refuse(mut sh, "hash -p, -d and -l") }
+    if has(f, 'r') { for k in 0..sh.paths.len() { sh.paths[k].clear() } }
+    if i >= sh.args.len() {
+        if has(f, 'r') { return 0 }
+        let some = false
+        for k in 0..sh.paths.len() { if sh.paths[k].len() > 0 { some = true } }
+        if !some {
+            sh.out.push_str("hash: hash table empty\n")
+            return 0
+        }
+        sh.out.push_str("hits\tcommand\n")
+        for k in 0..sh.paths.len() {
+            if sh.paths[k].len() == 0 { continue }
+            let h = std.bytes.Bytes.new()
+            h.push_u64(sh.hits[k].to_u64())
+            for _ in h.len()..4 { sh.out.push_byte(' ') }
+            sh.out.push_bytes(h)
+            sh.out.push_byte('\t')
+            sh.out.push_bytes(sh.paths[k])
+            sh.out.push_byte('\n')
+        }
+        return 0
+    }
+    let st: i32 = 0
+    for k in i..sh.args.len() {
+        let t = bytes_of(arg(sh, k))
+        let id = sh.c.intern(t)
+        grow_vars(mut sh)
+        if sh.c.names[id.to_u64()].builtin != 0 && !has(f, 't') { continue }
+        if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { continue }
+        if has(f, 't') {
+            let slot = sh.c.names[id.to_u64()].path
+            if slot != NONE && sh.paths[slot.to_u64()].len() > 0 {
+                sh.out.push_bytes(sh.paths[slot.to_u64()])
+                sh.out.push_byte('\n')
+                continue
+            }
+        } else if find_program(mut sh, id) is .Some(_) {
+            sh.hits[sh.c.names[id.to_u64()].path.to_u64()] = 0
+            continue
+        }
+        complain_at(mut sh, "hash", t, ": not found")
+        st = 1
+    }
+    st
+}
+
+priv fn caller(mut sh: Sh, am: u64) -> i32 {
+    let n = if sh.args.len() > am + 1 { number_of(arg(sh, am + 1)).to_u64() } else { 0 }
+    if n >= sh.frames.len() { return 1 }
+    let at = sh.tmp.len()
+    push_frame_line(mut sh, n)
+    sh.out.push_bytes(sh.tmp.view_of()[at..])
+    sh.tmp.truncate(at)
+    sh.out.push_byte(' ')
+    if sh.args.len() > am + 1 {
+        push_frame_name(mut sh, n + 1)
+        sh.out.push_bytes(sh.tmp.view_of()[at..])
+        sh.tmp.truncate(at)
+        sh.out.push_byte(' ')
+    }
+    if n + 1 >= sh.frames.len() && sh.how != 'f' { sh.out.push_str("NULL") } else { push_frame_source(mut sh, n + 1) }
+    sh.out.push_bytes(sh.tmp.view_of()[at..])
+    sh.tmp.truncate(at)
+    sh.out.push_byte('\n')
+    0
+}
+
+priv fn compgen(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    let kind: u8 = 0
+    while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
+        kind = arg(sh, i)[1]
+        i += 1
+        if kind == 'A' && i < sh.args.len() {
+            let w = arg(sh, i)
+            kind = if std.bytes.eq(w, b"function") { 'F' } else if std.bytes.eq(w, b"variable") { 'v' } else if std.bytes.eq(w, b"builtin") { 'b' } else { 0 }
+            i += 1
+        }
+    }
+    if kind != 'v' && kind != 'F' && kind != 'b' && kind != 'e' && kind != 'c' { return refuse(mut sh, "this kind of compgen") }
+    if kind == 'c' { return refuse(mut sh, "compgen -c") }
+    let start = if i < sh.args.len() { bytes_of(arg(sh, i)) } else { std.bytes.Bytes.new() }
+    let ids: Vec<u32> = []
+    for k in 0..sh.c.names.len() {
+        if !sh.c.name(k.to_u32()).starts_with(start) { continue }
+        let v = sh.vars[k]
+        let ok = if kind == 'F' { sh.c.names[k].func != NONE } else if kind == 'b' { sh.c.names[k].builtin != 0 } else if kind == 'e' { (v.flags & F_EXPORT) != 0 && v.val.tag != TAG_UNSET } else { v.val.tag != TAG_UNSET || v.arr != NONE || (v.flags & F_DYN) != 0 }
+        if ok { ids.push(k.to_u32()) }
+    }
+    sort_names(sh, mut ids)
+    for id in ids {
+        sh.out.push_bytes(sh.c.name(id))
+        sh.out.push_byte('\n')
+    }
+    if ids.len() > 0 { 0 } else { 1 }
+}
+
+// Reading
+
+/// Gets more input for `fd` into `sh.rbuf`, without taking it from other readers for good. False at the end.
+priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
+    if sh.rfd != fd {
+        sync_in(mut sh)
+        sh.rfd = fd
+        let st = stat_fd(fd)
+        sh.rkind = if st.kind() == 0x8000 && Sys.sc3(SYS_LSEEK, fd, 0, 1) >= 0 { 1 } else if st.kind() == 0x1000 { 2 } else { 3 }
+        sh.rbuf.clear()
+        sh.rpos = 0
+    }
+    if sh.rpos < sh.rbuf.len() { return true }
+    settle(mut sh)
+    if sh.rkind == 1 {
+        sh.rbuf.clear()
+        sh.rpos = 0
+        return read_more(fd, mut sh.rbuf, 32768) > 0
+    }
+    if sh.rkind == 2 {
+        // Take what has been used, then look at what comes next: tee(2) copies without taking.
+        sync_in(mut sh)
+        sh.rfd = fd
+        if sh.peek_r < 0 {
+            let p: [i32; 2] = [0; 2]
+            if Sys.sc_ints(SYS_PIPE2, mut p, O_CLOEXEC) == 0 {
+                sh.peek_r = p[0].to_i64()
+                sh.peek_w = p[1].to_i64()
+            }
+        }
+        let n: i64 = -4
+        while n == -4 && (Sys.g_pending() == 0 || !has_traps(sh)) { n = Sys.sc4(SYS_TEE, fd, sh.peek_w, 65536, 0) }
+        if n > 0 {
+            while sh.rbuf.len() < n.to_u64() { if read_more(sh.peek_r, mut sh.rbuf, n.to_u64() - sh.rbuf.len()) <= 0 { break } }
+            return true
+        }
+        if n == 0 { return false }
+        sh.rkind = 3
+    }
+    // Anything else gives one byte at a time.
+    sh.rbuf.clear()
+    sh.rpos = 0
+    let r = read_more(fd, mut sh.rbuf, 1)
+    if r < 0 { sh.read_err = -r }
+    if r > 0 { sh.rkind = 4 }
+    r > 0
+}
+
+/// Reads up to and without `delim`. False if the input ended first.
+pub fn read_until(mut sh: Sh, fd: i64, delim: u8, mut line: std.bytes.Bytes) -> bool needs { Sys } {
+    while true {
+        if sh.rfd != fd || sh.rpos >= sh.rbuf.len() || sh.rkind == 4 {
+            if sh.rkind == 4 && sh.rfd == fd {
+                sh.rkind = 3
+                sh.rpos = sh.rbuf.len()
+            }
+            if !fill(mut sh, fd) { return false }
+        }
+        let e = std.bytes.find_byte(sh.rbuf, sh.rpos, sh.rbuf.len(), delim)
+        line.push_bytes(sh.rbuf.view_of()[sh.rpos..e])
+        if e < sh.rbuf.len() {
+            sh.rpos = e + 1
+            if sh.rkind == 4 { sh.rkind = 3 }
+            return true
+        }
+        sh.rpos = e
+        if sh.rkind == 4 { sh.rkind = 3 }
+    }
+    false
+}
+
+pub fn read_line(mut sh: Sh, fd: i64, mut line: std.bytes.Bytes) -> bool needs { Sys } { read_until(mut sh, fd, '\n', mut line) }
+
+priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let raw = false
+    let delim: u8 = '\n'
+    let array = NONE
+    let limit: i64 = -1
+    let exact = false
+    let wait: i64 = -1
+    let fd = sh.ifd
+    let i = am + 1
+    let prompt = std.bytes.Bytes.new()
+    while i < sh.args.len() {
+        let a = bytes_of(arg(sh, i))
+        if a.len() < 2 || a.byte(0) != '-' { break }
+        i += 1
+        if a.len() == 2 && a.byte(1) == '-' { break }
+        let k: u64 = 1
+        while k < a.len() {
+            let ch = a.byte(k)
+            k += 1
+            if ch == 'r' { raw = true } else if ch == 's' || ch == 'e' { } else if ch == 'a' || ch == 'd' || ch == 'n' || ch == 'N' || ch == 'p' || ch == 't' || ch == 'u' || ch == 'i' {
+                let v = std.bytes.Bytes.new()
+                if k < a.len() { v.push_bytes(a.view_of()[k..]) } else if i < sh.args.len() {
+                    v.push_bytes(arg(sh, i))
+                    i += 1
+                } else {
+                    let w = std.bytes.Bytes.new()
+                    w.push_byte('-')
+                    w.push_byte(ch)
+                    complain_at(mut sh, "read", w, ": option requires an argument")
+                    return usage(mut sh, "read", 0, "read [-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-t timeout] [-u fd] [name ...]")
+                }
+                k = a.len()
+                match ch {
+                    'a' => {
+                        array = sh.c.intern(v)
+                        grow_vars(mut sh)
+                    }
+                    'd' => delim = if v.len() > 0 { v.byte(0) } else { 0 }
+                    'n' | 'N' => {
+                        if !is_number(v) {
+                            complain_at(mut sh, "read", v, ": invalid number")
+                            return 1
+                        }
+                        limit = number_of(v)
+                        exact = ch == 'N'
+                    }
+                    'p' => prompt = move v
+                    't' => {
+                        let dot = std.bytes.find_byte(v, 0, v.len(), '.')
+                        let bad = v.len() == 0
+                        for x in v.view_of() { if !is_digit(x) && x != '.' { bad = true } }
+                        if bad {
+                            complain_at(mut sh, "read", v, ": invalid timeout specification")
+                            return 1
+                        }
+                        wait = number_of(v.view_of()[0..dot]) * 1000
+                        let scale: i64 = 100
+                        for x in dot + 1..(if dot + 4 < v.len() { dot + 4 } else { v.len() }) {
+                            wait += (v.byte(x) - '0').to_i64() * scale
+                            scale = scale / 10
+                        }
+                        if wait == 0 && number_of(v) > 0 { wait = 1 }
+                    }
+                    'u' => {
+                        fd = number_of(v)
+                        if !is_number(v) || !fd_open(fd) {
+                            complain_at(mut sh, "read", v, if is_number(v) { ": invalid file descriptor: Bad file descriptor" } else { ": invalid file descriptor specification" })
+                            return 1
+                        }
+                    }
+                    _ => {}
+                }
+            } else { return usage(mut sh, "read", ch, "read [-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-t timeout] [-u fd] [name ...]") }
+        }
+    }
+    for k in i..sh.args.len() {
+        let t = arg(sh, k)
+        let open = std.bytes.find_byte(t, 0, t.len(), '[')
+        if !is_name(t[0..open]) {
+            let b = join_bytes(b"`", t)
+            complain_at(mut sh, "read", b, "': not a valid identifier")
+            return 1
+        }
+    }
+    if prompt.len() > 0 && is_tty(fd) { err_text(mut sh, prompt) }
+    let line = std.mem.replace(mut sh.linebuf, std.bytes.Bytes.new())
+    line.clear()
+    let quoted = std.bytes.Bytes.new() // marks for characters after a backslash; empty when there are none
+    sh.read_err = 0
+    if fd == -3 || (fd >= 0 && sh.rfd != fd && !fd_open(fd)) {
+        let m = std.bytes.Bytes.new()
+        m.push_str("read: read error: ")
+        m.push_i64(if fd < 0 { 0 } else { fd })
+        m.push_str(": Bad file descriptor")
+        complain(mut sh, m)
+        return 1
+    }
+    let ended = false
+    let late = false
+    if wait >= 0 {
+        // With a time limit, one byte after the other.
+        settle(mut sh)
+        let have = sh.rfd == fd && sh.rpos < sh.rbuf.len()
+        let set: [i32; 2] = [fd.to_i32(), 1]
+        if wait == 0 { return if have || (Sys.sc_poll(SYS_POLL, mut set, 1, 0) > 0) { 0 } else { 1 } }
+        sync_in(mut sh)
+        let until = now_us() / 1000 + wait
+        let n: i64 = 0
+        while true {
+            if limit >= 0 && n >= limit { break }
+            let left = until - now_us() / 1000
+            set[1] = 1
+            if left <= 0 || Sys.sc_poll(SYS_POLL, mut set, 1, left) == 0 {
+                late = true
+                break
+            }
+            let one = std.bytes.Bytes.new()
+            if read_more(fd, mut one, 1) <= 0 {
+                ended = true
+                break
+            }
+            if one.byte(0) == delim && !exact { break }
+            line.push_bytes(one)
+            n += 1
+        }
+    } else if limit >= 0 {
+        let n: i64 = 0
+        while n < limit {
+            if sh.rfd != fd || sh.rpos >= sh.rbuf.len() || sh.rkind == 4 {
+                if sh.rkind == 4 && sh.rfd == fd { sh.rpos = sh.rbuf.len() }
+                if sh.rkind == 4 { sh.rkind = 3 }
+                if !fill(mut sh, fd) {
+                    ended = true
+                    break
+                }
+                if sh.rkind == 4 { sh.rkind = 3 }
+            }
+            let ch = sh.rbuf.byte(sh.rpos)
+            sh.rpos += 1
+            if ch == delim && !exact { break }
+            line.push_byte(ch)
+            // Characters count, not bytes.
+            if !sh.utf8 || !half_char(line) { n += 1 }
+        }
+    } else {
+        while true {
+            ended = !read_until(mut sh, fd, delim, mut line)
+            // A backslash at the end of the line joins it with the next.
+            if raw || ended || delim != '\n' { break }
+            let bs: u64 = 0
+            while bs < line.len() && line.byte(line.len() - 1 - bs) == '\\' { bs += 1 }
+            if bs % 2 == 0 { break }
+            line.truncate(line.len() - 1)
+        }
+    }
+    if sh.read_err != 0 {
+        let m = std.bytes.Bytes.new()
+        m.push_str("read: read error: ")
+        m.push_i64(fd)
+        m.push_str(": ")
+        m.push_str(error_text(sh.read_err))
+        complain(mut sh, m)
+        return 1
+    }
+    if std.bytes.find_byte(line, 0, line.len(), 0) < line.len() {
+        let o = std.bytes.Bytes.new()
+        for ch in line.view_of() { if ch != 0 { o.push_byte(ch) } }
+        line = move o
+    }
+    if !raw && std.bytes.find_byte(line, 0, line.len(), '\\') < line.len() {
+        let o = std.bytes.Bytes.new()
+        let k: u64 = 0
+        while k < line.len() {
+            let q = line.byte(k) == '\\' && k + 1 < line.len()
+            if q { k += 1 } else if line.byte(k) == '\\' { break }
+            o.push_byte(line.byte(k))
+            quoted.push_byte(if q { 1 } else { 0 })
+            k += 1
+        }
+        line = move o
+    }
+    let ok = true
+    if array != NONE {
+        let id = target(mut sh, array)
+        if id == NONE || (sh.vars[id.to_u64()].flags & F_RO) != 0 {
+            if id != NONE { deny(mut sh, id) }
+            return 1
+        }
+        if (sh.vars[id.to_u64()].flags & F_ASSOC) != 0 {
+            flush_err_name(mut sh, "read: ", id, ": cannot convert associative to indexed array")
+            return 1
+        }
+        touch(mut sh, id, true)
+        let v = sh.vars[id.to_u64()]
+        if v.arr != NONE {
+            arr_free(mut sh, v.arr)
+            sh.vars[id.to_u64()].arr = NONE
+        }
+        let old = sh.vars[id.to_u64()].val
+        sh.heap.drop(old)
+        sh.vars[id.to_u64()].val = UNSET
+        to_array(mut sh, id, false)
+        sh.vars[id.to_u64()].flags |= F_DECL
+        let at: u64 = 0
+        let n: i64 = 0
+        skip_space(sh, line, quoted, mut at)
+        while at < line.len() {
+            let e = field_end(sh, line, quoted, at)
+            let x = sh.heap.make(line.view_of()[at..e])
+            arr_set(mut sh, id, n, x)
+            n += 1
+            at = e
+            skip_delim(sh, line, quoted, mut at)
+        }
+    } else if i >= sh.args.len() { ok = set_bytes(mut sh, V_REPLY, line) } else if exact {
+        ok = read_into(mut sh, i, line)
+        for k in i + 1..sh.args.len() { let _ = read_into(mut sh, k, b"") }
+    } else {
+        let at: u64 = 0
+        skip_space(sh, line, quoted, mut at)
+        for k in i..sh.args.len() {
+            if k + 1 < sh.args.len() {
+                let e = field_end(sh, line, quoted, at)
+                if !read_into(mut sh, k, line.view_of()[at..e]) { ok = false }
+                at = e
+                skip_delim(sh, line, quoted, mut at)
+                continue
+            }
+            // The last name takes the rest, without the blanks at its end.
+            let e = line.len()
+            while e > at && (sh.ifs[line.byte(e - 1).to_u64()] & 1) != 0 && !is_marked(quoted, e - 1) { e -= 1 }
+            let first = field_end(sh, line, quoted, at)
+            if first < e {
+                let after = first
+                skip_delim(sh, line, quoted, mut after)
+                if after >= line.len() { e = first }
+            }
+            if !read_into(mut sh, k, line.view_of()[at..e]) { ok = false }
+        }
+    }
+    sh.linebuf = move line
+    if late { return 142 }
+    if ended || !ok { 1 } else { 0 }
+}
+
+/// Whether the text ends inside a UTF-8 character.
+priv fn half_char(b: std.bytes.Bytes) -> bool {
+    let n = b.len()
+    let k: u64 = 1
+    while k <= 4 && k <= n {
+        let ch = b.byte(n - k)
+        if (ch & 0xc0) == 0x80 {
+            k += 1
+            continue
+        }
+        let want: u64 = if ch >= 0xf0 { 4 } else if ch >= 0xe0 { 3 } else if ch >= 0xc0 { 2 } else { 1 }
+        return want > k
+    }
+    false
+}
+
+priv fn is_marked(q: std.bytes.Bytes, i: u64) -> bool { q.len() > i && q.byte(i) != 0 }
+priv fn skip_space(sh: Sh, l: std.bytes.Bytes, q: std.bytes.Bytes, mut at: u64) { while at < l.len() && (sh.ifs[l.byte(at).to_u64()] & 1) != 0 && !is_marked(q, at) { at += 1 } }
+priv fn field_end(sh: Sh, l: std.bytes.Bytes, q: std.bytes.Bytes, from: u64) -> u64 {
+    let e = from
+    while e < l.len() && ((sh.ifs[l.byte(e).to_u64()] & 3) == 0 || is_marked(q, e)) { e += 1 }
+    e
+}
+priv fn skip_delim(sh: Sh, l: std.bytes.Bytes, q: std.bytes.Bytes, mut at: u64) {
+    skip_space(sh, l, q, mut at)
+    if at < l.len() && (sh.ifs[l.byte(at).to_u64()] & 2) != 0 && !is_marked(q, at) {
+        at += 1
+        skip_space(sh, l, q, mut at)
+    }
+}
+
+priv fn read_into(mut sh: Sh, k: u64, v: [u8]) -> bool needs { Sys } {
+    let t = arg(sh, k)
+    let open = std.bytes.find_byte(t, 0, t.len(), '[')
+    if open == t.len() {
+        let s = sh.args[k]
+        let id = name_in_tmp(mut sh, s.at, s.len)
+        return set_bytes(mut sh, id, v)
+    }
+    let name = bytes_of(t)
+    let id = sh.c.intern(name.view_of()[0..open])
+    grow_vars(mut sh)
+    let key = sh.heap.make(name.view_of()[open + 1..name.len() - 1])
+    let x = sh.heap.make(v)
+    arr_set_key(mut sh, id, key, x)
+}
+
+priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let strip = false
+    let delim: u8 = '\n'
+    let most: i64 = 0
+    let from: i64 = 0
+    let skip: i64 = 0
+    let keep = false
+    let fd = sh.ifd
+    let i = am + 1
+    while i < sh.args.len() {
+        let a = bytes_of(arg(sh, i))
+        if a.len() < 2 || a.byte(0) != '-' { break }
+        i += 1
+        if a.len() == 2 && a.byte(1) == '-' { break }
+        let k: u64 = 1
+        while k < a.len() {
+            let ch = a.byte(k)
+            k += 1
+            if ch == 't' {
+                strip = true
+                continue
+            }
+            let v = std.bytes.Bytes.new()
+            if k < a.len() { v.push_bytes(a.view_of()[k..]) } else if i < sh.args.len() {
+                v.push_bytes(arg(sh, i))
+                i += 1
+            }
+            k = a.len()
+            match ch {
+                'd' => delim = if v.len() > 0 { v.byte(0) } else { 0 }
+                'n' => most = number_of(v)
+                'O' => {
+                    from = number_of(v)
+                    keep = true
+                }
+                's' => skip = number_of(v)
+                'u' => fd = number_of(v)
+                'C' | 'c' => return refuse(mut sh, "mapfile -C")
+                _ => return usage(mut sh, "mapfile", ch, "mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]")
+            }
+        }
+    }
+    let id = V_MAPFILE
+    if i < sh.args.len() {
+        let s = sh.args[i]
+        id = name_in_tmp(mut sh, s.at, s.len)
+    }
+    id = target(mut sh, id)
+    if id == NONE { return 1 }
+    if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
+        deny(mut sh, id)
+        return 1
+    }
+    touch(mut sh, id, true)
+    if !keep {
+        let v = sh.vars[id.to_u64()]
+        if v.arr != NONE { arr_free(mut sh, v.arr) }
+        sh.vars[id.to_u64()].arr = NONE
+        let old = sh.vars[id.to_u64()].val
+        sh.heap.drop(old)
+        sh.vars[id.to_u64()].val = UNSET
+        sh.vars[id.to_u64()].flags &= ~(F_ARR | F_ASSOC)
+    }
+    to_array(mut sh, id, false)
+    sh.vars[id.to_u64()].flags |= F_DECL
+    let line = std.bytes.Bytes.new()
+    let n: i64 = 0
+    while most == 0 || n < most {
+        line.clear()
+        let got = read_until(mut sh, fd, delim, mut line)
+        if !got && line.len() == 0 { break }
+        if skip > 0 {
+            skip -= 1
+            if !got { break }
+            continue
+        }
+        if got && !strip { line.push_byte(delim) }
+        let v = sh.heap.make(line)
+        arr_set(mut sh, id, from + n, v)
+        n += 1
+        if !got { break }
+    }
+    0
+}

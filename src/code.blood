@@ -1,0 +1,261 @@
+/// The compact form of a script: every command, word and expression is a run of `u32` in one list, and names are numbers.
+namespace bsh
+
+pub const NONE: u32 = 0xffff_ffff
+
+// Commands. The first word is the kind, with flags above bit 8.
+pub const C_LIST: u32 = 1 // n, commands
+pub const C_AND: u32 = 2 // a, b
+pub const C_OR: u32 = 3 // a, b
+pub const C_NOT: u32 = 4 // a
+pub const C_BG: u32 = 5 // a, text, length
+pub const C_PIPE: u32 = 6 // n, commands
+pub const C_SIMPLE: u32 = 7 // line, name, assignments, words, redirections, then each of them
+pub const C_SUB: u32 = 8 // body
+pub const C_GROUP: u32 = 9 // body
+pub const C_IF: u32 = 10 // condition, then, else
+pub const C_WHILE: u32 = 11 // condition, body
+pub const C_UNTIL: u32 = 12
+pub const C_FOR: u32 = 13 // line, name, n or NONE, body, words
+pub const C_CFOR: u32 = 14 // line, start, condition, step, body
+pub const C_CASE: u32 = 15 // line, word, n, clauses
+pub const C_SELECT: u32 = 16 // as C_FOR
+pub const C_FUNC: u32 = 17 // line, name, body, text, length
+pub const C_COND: u32 = 18 // line, expression
+pub const C_ARITH: u32 = 19 // line, expression
+pub const C_REDIR: u32 = 20 // line, command, n, redirections
+pub const C_TIME: u32 = 21 // command or NONE; flag 1: -p
+pub const C_COPROC: u32 = 22 // line, name, command
+
+// Words
+pub const W_LIT: u32 = 1 // text, length
+pub const W_PARTS: u32 = 2 // n, parts
+pub const W_ASSIGN: u32 = 3 // an assignment as an argument of declare and its like
+pub const WF_QUOTED: u32 = 1
+pub const WF_GLOB: u32 = 2 // an unquoted glob character in the text itself
+pub const WF_EXP: u32 = 4 // an unquoted expansion
+pub const WF_TILDE: u32 = 8
+pub const WF_BRACE: u32 = 16
+pub const WF_SPECIAL: u32 = 32 // a quoted character that a pattern must take as itself
+
+// Parts of words. Flag 1: quoted
+pub const P_LIT: u32 = 1 // text, length
+pub const P_VAR: u32 = 2 // name
+pub const P_POS: u32 = 3 // number
+pub const P_SPEC: u32 = 4 // character
+pub const P_PARAM: u32 = 5 // kind, which, subscript, operator, word, word, text, length
+pub const P_CMD: u32 = 6 // body
+pub const P_ARITH: u32 = 7 // expression
+pub const P_PROC: u32 = 8 // body; flag 2: >( )
+pub const P_TILDE: u32 = 9 // text, length of the user name
+pub const Q: u32 = 0x100
+
+// The kinds a P_PARAM names, and its flags
+pub const K_VAR: u32 = 0
+pub const K_POS: u32 = 1
+pub const K_SPEC: u32 = 2
+pub const PF_LEN: u32 = 0x200
+pub const PF_IND: u32 = 0x400
+pub const PF_PREFIX: u32 = 0x800
+pub const PF_COLON: u32 = 0x1000
+pub const SUB_ALL: u32 = 0xffff_fffe // [@]
+pub const SUB_JOIN: u32 = 0xffff_fffd // [*]
+
+// Operators of P_PARAM
+pub const O_NONE: u32 = 0
+pub const O_MINUS: u32 = 1
+pub const O_ASSIGN: u32 = 2
+pub const O_ERR: u32 = 3
+pub const O_PLUS: u32 = 4
+pub const O_PRE: u32 = 5
+pub const O_PREL: u32 = 6
+pub const O_SUF: u32 = 7
+pub const O_SUFL: u32 = 8
+pub const O_REP: u32 = 9
+pub const O_REPA: u32 = 10
+pub const O_REPS: u32 = 11 // ${x/#a/b}
+pub const O_REPE: u32 = 12 // ${x/%a/b}
+pub const O_CUT: u32 = 13
+pub const O_UP: u32 = 14
+pub const O_UPA: u32 = 15
+pub const O_LOW: u32 = 16
+pub const O_LOWA: u32 = 17
+pub const O_AT: u32 = 18
+pub const O_BAD: u32 = 19
+
+// Assignments: name, subscript, value. The value is a word or an A_LIST
+pub const A_SET: u32 = 1
+pub const A_LIST: u32 = 2 // n, pairs of subscript or NONE and word
+pub const AF_ADD: u32 = 0x100
+pub const AF_LIST: u32 = 0x200
+pub const S_SUB: u32 = 3 // a subscript: word, expression
+
+// Redirections: descriptor, word; flag 1: the descriptor is a variable's name
+pub const R_IN: u32 = 1
+pub const R_OUT: u32 = 2
+pub const R_APP: u32 = 3
+pub const R_CLOB: u32 = 4
+pub const R_RW: u32 = 5
+pub const R_DUPIN: u32 = 6
+pub const R_DUPOUT: u32 = 7
+pub const R_HERE: u32 = 8
+pub const R_HERESTR: u32 = 9
+pub const R_BOTH: u32 = 10
+pub const R_BOTHA: u32 = 11
+
+// Expressions of [[ ]]
+pub const T_AND: u32 = 1
+pub const T_OR: u32 = 2
+pub const T_NOT: u32 = 3
+pub const T_UN: u32 = 4 // flags: the letter; word
+pub const T_BIN: u32 = 5 // flags: TB_*; word, word
+pub const T_STR: u32 = 6 // word
+pub const TB_EQ: u32 = 1
+pub const TB_NE: u32 = 2
+pub const TB_LT: u32 = 3
+pub const TB_GT: u32 = 4
+pub const TB_RE: u32 = 5
+pub const TB_IEQ: u32 = 6
+pub const TB_INE: u32 = 7
+pub const TB_ILT: u32 = 8
+pub const TB_ILE: u32 = 9
+pub const TB_IGT: u32 = 10
+pub const TB_IGE: u32 = 11
+pub const TB_NT: u32 = 12
+pub const TB_OT: u32 = 13
+pub const TB_EF: u32 = 14
+
+/// One name: a variable, function, builtin or program, all by the same number.
+@derive(Copy)
+pub struct Name { at: u32, len: u32, hash: u32, builtin: u32, func: u32, alias: u32, path: u32 }
+
+pub struct Code {
+    ops: Vec<u32>
+    text: std.bytes.Bytes
+    names: Vec<Name>
+    ntext: std.bytes.Bytes
+    slots: Vec<u32>
+    kids: Vec<u32>
+}
+
+pub fn Code.new() -> Code {
+    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [] }
+}
+
+@overflow(wrap)
+priv fn hash_of(b: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..b.len() { h = (h ^ b[i].to_u32()) * 16777619 }
+    h
+}
+
+/// The number of a name, or NONE when nobody has used it yet.
+@overflow(wrap)
+pub fn Code.find(c: Code, b: [u8]) -> u32 {
+    let h = hash_of(b)
+    let mask = c.slots.len() - 1
+    let i = h.to_u64() & mask
+    while c.slots[i] != 0 {
+        let id = c.slots[i] - 1
+        let n = c.names[id.to_u64()]
+        if n.hash == h && n.len.to_u64() == b.len() && std.bytes.eq(c.ntext.view_of()[n.at.to_u64()..(n.at + n.len).to_u64()], b) { return id }
+        i = (i + 1) & mask
+    }
+    NONE
+}
+
+pub fn Code.intern(mut c: Code, b: [u8]) -> u32 {
+    let got = c.find(b)
+    if got != NONE { return got }
+    c.add_name(b)
+}
+
+@overflow(wrap)
+pub fn Code.add_name(mut c: Code, b: [u8]) -> u32 {
+    let id = c.names.len().to_u32()
+    let h = hash_of(b)
+    c.names.push(Name { at: c.ntext.len().to_u32(), len: b.len().to_u32(), hash: h, builtin: 0, func: NONE, alias: NONE, path: NONE })
+    c.ntext.push_bytes(b)
+    if c.names.len() * 2 > c.slots.len() {
+        let size = c.slots.len() * 2
+        c.slots = Vec.filled(size, 0)
+        for k in 0..c.names.len() { c.place(k.to_u32(), c.names[k].hash) }
+    } else { c.place(id, h) }
+    id
+}
+
+@overflow(wrap)
+pub fn Code.place(mut c: Code, id: u32, h: u32) {
+    let mask = c.slots.len() - 1
+    let i = h.to_u64() & mask
+    while c.slots[i] != 0 { i = (i + 1) & mask }
+    c.slots[i] = id + 1
+}
+
+/// The number of the name whose text is the piece `at..at+len` of the literal text.
+pub fn Code.intern_text(mut c: Code, at: u32, len: u32) -> u32 {
+    let b = std.bytes.Bytes.with_capacity(len.to_u64())
+    let got = c.find(c.text.view_of()[at.to_u64()..(at + len).to_u64()])
+    if got != NONE { return got }
+    b.push_bytes(c.text.view_of()[at.to_u64()..(at + len).to_u64()])
+    c.add_name(b)
+}
+
+pub fn Code.name(c: Code, id: u32) -> [u8] {
+    let n = c.names[id.to_u64()]
+    c.ntext.view_of()[n.at.to_u64()..(n.at + n.len).to_u64()]
+}
+
+@inline
+pub fn Code.lit(c: Code, at: u32, len: u32) -> [u8] { c.text.view_of()[at.to_u64()..at.to_u64() + len.to_u64()] }
+
+@inline
+pub fn Code.at(c: Code, i: u32) -> u32 { c.ops[i.to_u64()] }
+
+@inline
+pub fn Code.here(c: Code) -> u32 { c.ops.len().to_u32() }
+
+pub fn Code.put1(mut c: Code, a: u32) -> u32 {
+    let i = c.here()
+    c.ops.push(a)
+    i
+}
+pub fn Code.put2(mut c: Code, a: u32, b: u32) -> u32 {
+    let i = c.here()
+    c.ops.push(a)
+    c.ops.push(b)
+    i
+}
+pub fn Code.put3(mut c: Code, a: u32, b: u32, d: u32) -> u32 {
+    let i = c.put2(a, b)
+    c.ops.push(d)
+    i
+}
+pub fn Code.put4(mut c: Code, a: u32, b: u32, d: u32, e: u32) -> u32 {
+    let i = c.put3(a, b, d)
+    c.ops.push(e)
+    i
+}
+pub fn Code.put5(mut c: Code, a: u32, b: u32, d: u32, e: u32, f: u32) -> u32 {
+    let i = c.put4(a, b, d, e)
+    c.ops.push(f)
+    i
+}
+pub fn Code.put6(mut c: Code, a: u32, b: u32, d: u32, e: u32, f: u32, g: u32) -> u32 {
+    let i = c.put5(a, b, d, e, f)
+    c.ops.push(g)
+    i
+}
+
+/// Moves what was pushed to `kids` since `mark` behind the node that was just written.
+pub fn Code.take_kids(mut c: Code, mark: u64) {
+    for i in mark..c.kids.len() { c.ops.push(c.kids[i]) }
+    c.kids.truncate(mark)
+}
+
+/// Adds literal text and answers where it lies.
+pub fn Code.keep(mut c: Code, b: [u8]) -> u32 {
+    let at = c.text.len().to_u32()
+    c.text.push_bytes(b)
+    at
+}

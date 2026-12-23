@@ -1,0 +1,801 @@
+/// Variables: reading, setting, arrays, scopes, and what a subshell without a process has to put back.
+namespace bsh
+
+// Names with a meaning, in the order `name_specials` adds them.
+pub const V_IFS: u32 = 27
+pub const V_PATH: u32 = 28
+pub const V_HOME: u32 = 29
+pub const V_PWD: u32 = 30
+pub const V_OLDPWD: u32 = 31
+pub const V_PS4: u32 = 32
+pub const V_OPTIND: u32 = 33
+pub const V_OPTARG: u32 = 34
+pub const V_REPLY: u32 = 35
+pub const V_RANDOM: u32 = 36
+pub const V_SRANDOM: u32 = 37
+pub const V_SECONDS: u32 = 38
+pub const V_LINENO: u32 = 39
+pub const V_BASHPID: u32 = 40
+pub const V_PIPESTATUS: u32 = 41
+pub const V_FUNCNAME: u32 = 42
+pub const V_BASH_SOURCE: u32 = 43
+pub const V_BASH_LINENO: u32 = 44
+pub const V_EPOCHSECONDS: u32 = 45
+pub const V_EPOCHREALTIME: u32 = 46
+pub const V_BASH_SUBSHELL: u32 = 47
+pub const V_REMATCH: u32 = 48
+pub const V_LANG: u32 = 49
+pub const V_LC_ALL: u32 = 50
+pub const V_LC_CTYPE: u32 = 51
+pub const V_GROUPS: u32 = 52
+pub const V_DIRSTACK: u32 = 53
+pub const V_COMMAND: u32 = 54
+pub const V_POSIXLY: u32 = 55
+pub const V_TZ: u32 = 56
+pub const V_UNDER: u32 = 57
+pub const V_COPROC: u32 = 58
+pub const V_MAPFILE: u32 = 59
+pub const V_OPTERR: u32 = 60
+pub const V_ARGV0: u32 = 61
+pub const V_SHELLOPTS: u32 = 62
+pub const V_BASHOPTS: u32 = 63
+pub const V_CDPATH: u32 = 64
+pub const V_GLOBIGNORE: u32 = 65
+pub const V_COLLATE: u32 = 66
+pub const V_TIMEFORMAT: u32 = 67
+pub const V_PPID: u32 = 68
+pub const V_UID: u32 = 69
+pub const V_EUID: u32 = 70
+pub const V_BASH: u32 = 71
+pub const V_VERSION: u32 = 72
+pub const V_VERSINFO: u32 = 73
+pub const V_HOSTNAME: u32 = 74
+pub const V_HOSTTYPE: u32 = 75
+pub const V_MACHTYPE: u32 = 76
+pub const V_OSTYPE: u32 = 77
+pub const V_SHLVL: u32 = 78
+pub const V_FUNCNEST: u32 = 79
+pub const V_COUNT: u32 = 80
+
+pub fn name_specials(mut c: Code) {
+    for w in ["IFS", "PATH", "HOME", "PWD", "OLDPWD", "PS4", "OPTIND", "OPTARG", "REPLY", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "BASHPID", "PIPESTATUS", "FUNCNAME", "BASH_SOURCE", "BASH_LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_SUBSHELL", "BASH_REMATCH", "LANG", "LC_ALL", "LC_CTYPE", "GROUPS", "DIRSTACK", "BASH_COMMAND", "POSIXLY_CORRECT", "TZ", "_", "COPROC", "MAPFILE", "OPTERR", "BASH_ARGV0", "SHELLOPTS", "BASHOPTS", "CDPATH", "GLOBIGNORE", "LC_COLLATE", "TIMEFORMAT", "PPID", "UID", "EUID", "BASH", "BASH_VERSION", "BASH_VERSINFO", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "SHLVL", "FUNCNEST"] {
+        let _ = c.add_name(w)
+    }
+}
+
+/// Every name has a variable, used or not.
+pub fn grow_vars(mut sh: Sh) {
+    while sh.vars.len() < sh.c.names.len() { sh.vars.push(NO_VAR) }
+}
+
+/// The number of the name in `sh.tmp`.
+pub fn name_in_tmp(mut sh: Sh, at: u64, len: u64) -> u32 {
+    let id = sh.c.intern(sh.tmp.view_of()[at..at + len])
+    grow_vars(mut sh)
+    id
+}
+
+pub fn is_name(b: [u8]) -> bool {
+    if b.len() == 0 || !is_name_start(b[0]) { return false }
+    for i in 1..b.len() { if !is_name_char(b[i]) { return false } }
+    true
+}
+
+/// Follows name references to the variable that is meant; NONE after a circle or a reference to nothing usable.
+pub fn target(mut sh: Sh, id: u32) -> u32 {
+    let at = id
+    let hops: u32 = 0
+    while (sh.vars[at.to_u64()].flags & F_REF) != 0 {
+        let v = sh.vars[at.to_u64()].val
+        if v.tag < TAG_BIG { return at }
+        if !is_name(sh.heap.view(v)) { return NONE }
+        let b = bytes_of(sh.heap.view(v))
+        let next = sh.c.intern(b)
+        grow_vars(mut sh)
+        if next == at { return at }
+        at = next
+        hops += 1
+        if hops > 100 { return NONE }
+    }
+    at
+}
+
+/// Before a subshell that has no process of its own changes a variable, the old one is put aside.
+/// With `whole` the variable keeps a copy of what it held; without, it starts empty.
+pub fn touch(mut sh: Sh, id: u32, whole: bool) {
+    let v = sh.vars[id.to_u64()]
+    if sh.virt == 0 || v.mark == sh.virt { return }
+    sh.saves.push(Save { kind: SV_VIRT, id, var: v })
+    let n = v
+    n.mark = sh.virt
+    n.val = if whole { sh.heap.dup(v.val) } else { UNSET }
+    if v.arr != NONE { n.arr = arr_clone(mut sh, v.arr) }
+    sh.vars[id.to_u64()] = n
+}
+
+pub fn drop_var(mut sh: Sh, v: Var) {
+    sh.heap.drop(v.val)
+    if v.arr != NONE { arr_free(mut sh, v.arr) }
+}
+
+/// Puts back what was put aside since `mark`.
+pub fn unwind(mut sh: Sh, mark: u64) {
+    while sh.saves.len() > mark {
+        let s = sh.saves[sh.saves.len() - 1]
+        sh.saves.truncate(sh.saves.len() - 1)
+        if s.kind == SV_FUNC {
+            sh.c.names[s.id.to_u64()].func = s.var.flags
+            continue
+        }
+        let now = sh.vars[s.id.to_u64()]
+        drop_var(mut sh, now)
+        sh.vars[s.id.to_u64()] = s.var
+        if ((now.flags | s.var.flags) & F_EXPORT) != 0 { sh.env_old = true }
+        if ((now.flags | s.var.flags) & F_HOOK) != 0 { hook(mut sh, s.id) }
+    }
+}
+
+// Setting
+
+@cold
+pub fn deny(mut sh: Sh, id: u32) needs { Sys } {
+    complain_name(mut sh, id, ": readonly variable")
+}
+
+/// Sets a variable to a value that now belongs to it. False when it is read-only.
+pub fn set_val(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
+    let id = name
+    if (sh.vars[id.to_u64()].flags & F_SLOW) != 0 || sh.o.allexport { return set_slow(mut sh, id, v) }
+    touch(mut sh, id, false)
+    let old = sh.vars[id.to_u64()].val
+    sh.heap.drop(old)
+    sh.vars[id.to_u64()].val = v
+    if (sh.vars[id.to_u64()].flags & F_EXPORT) != 0 { sh.env_old = true }
+    true
+}
+
+pub fn set_int(mut sh: Sh, id: u32, v: i64) -> bool needs { Sys } { set_val(mut sh, id, Val { tag: TAG_INT, len: 0, x: v }) }
+
+/// Sets a variable to a piece of `sh.tmp`.
+pub fn set_text(mut sh: Sh, id: u32, at: u64, len: u64) -> bool needs { Sys } {
+    let v = sh.vars[id.to_u64()]
+    // The usual case: new text fits where the old one was.
+    if v.val.tag >= TAG_TEXT && len > 0 && len <= (16u64 << (v.val.tag - TAG_TEXT)) && (v.flags & (F_SLOW | F_EXPORT)) == 0 && (sh.virt == 0 || v.mark == sh.virt) && !sh.o.allexport {
+        sh.heap.mem.copy_from_slice(v.val.x.to_u64(), sh.tmp.view_of(), at, len)
+        sh.vars[id.to_u64()].val.len = len.to_u32()
+        return true
+    }
+    let n = sh.heap.make(sh.tmp.view_of()[at..at + len])
+    set_val(mut sh, id, n)
+}
+
+pub fn set_bytes(mut sh: Sh, id: u32, b: [u8]) -> bool needs { Sys } {
+    let v = sh.heap.make(b)
+    set_val(mut sh, id, v)
+}
+
+priv fn set_slow(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
+    if (sh.vars[name.to_u64()].flags & F_REF) != 0 && sh.vars[name.to_u64()].val.tag < TAG_BIG {
+        // A reference without a target takes the name.
+        touch(mut sh, name, false)
+        sh.vars[name.to_u64()].val = v
+        return true
+    }
+    let id = target(mut sh, name)
+    if id == NONE {
+        let r = ref_element(mut sh, name)
+        if r.0 == NONE {
+            sh.heap.drop(v)
+            complain_name(mut sh, name, ": invalid variable name for name reference")
+            return false
+        }
+        return arr_set_key(mut sh, r.0, r.1, v)
+    }
+    if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
+        sh.heap.drop(v)
+        deny(mut sh, id)
+        return false
+    }
+    let f = sh.vars[id.to_u64()].flags
+    let n = shaped(mut sh, f, v)
+    if sh.aerr { return false }
+    if (f & (F_ARR | F_ASSOC)) != 0 {
+        if (f & F_ASSOC) != 0 {
+            let k = sh.heap.make(b"0")
+            touch(mut sh, id, true)
+            assoc_set(mut sh, id, k, n)
+        } else {
+            touch(mut sh, id, true)
+            arr_set(mut sh, id, 0, n)
+        }
+        return true
+    }
+    touch(mut sh, id, false)
+    let old = sh.vars[id.to_u64()].val
+    sh.heap.drop(old)
+    sh.vars[id.to_u64()].val = n
+    if sh.o.allexport { sh.vars[id.to_u64()].flags |= F_EXPORT }
+    if (sh.vars[id.to_u64()].flags & F_EXPORT) != 0 { sh.env_old = true }
+    if (f & F_HOOK) != 0 { hook(mut sh, id) }
+    true
+}
+
+/// The array and subscript that a reference such as `a[2]` names; the subscript is a value of its own.
+pub fn ref_element(mut sh: Sh, name: u32) -> (u32, Val) {
+    let v = sh.vars[name.to_u64()].val
+    if v.tag < TAG_BIG { return (NONE, UNSET) }
+    let b = bytes_of(sh.heap.view(v))
+    let open = std.bytes.find_byte(b, 0, b.len(), '[')
+    if open == 0 || open + 2 >= b.len() || b.byte(b.len() - 1) != ']' || !is_name(b.view_of()[0..open]) { return (NONE, UNSET) }
+    let id = sh.c.intern(b.view_of()[0..open])
+    grow_vars(mut sh)
+    let k = sh.heap.make(b.view_of()[open + 1..b.len() - 1])
+    (id, k)
+}
+
+/// Applies the integer and case attributes to a new value.
+pub fn shaped(mut sh: Sh, f: u32, v: Val) -> Val needs { Sys } {
+    if (f & F_INT) != 0 && v.tag != TAG_INT {
+        let b = bytes_of(sh.heap.view(v))
+        sh.heap.drop(v)
+        let n = arith_text(mut sh, b)
+        return Val { tag: TAG_INT, len: 0, x: n }
+    }
+    if (f & (F_LOWER | F_UPPER)) != 0 && v.tag >= TAG_BIG {
+        let b = std.bytes.Bytes.new()
+        change_case(mut b, sh.heap.view(v), (f & F_UPPER) != 0, true)
+        sh.heap.drop(v)
+        return sh.heap.make(b)
+    }
+    v
+}
+
+/// ASCII and the two-byte letters of Latin, Greek and Cyrillic.
+pub fn change_case(mut out: std.bytes.Bytes, b: [u8], up: bool, all: bool) {
+    let i: u64 = 0
+    while i < b.len() {
+        let ch = b[i]
+        if i > 0 && !all { out.push_byte(ch) } else if up && ch >= 'a' && ch <= 'z' { out.push_byte(ch - 32) } else if !up && ch >= 'A' && ch <= 'Z' { out.push_byte(ch + 32) } else if (ch & 0xe0) == 0xc0 && i + 1 < b.len() {
+            let v = (ch & 0x1f).to_u32() << 6 | (b[i + 1] & 0x3f).to_u32()
+            push_utf8(mut out, if up { upper_of(v) } else { lower_of(v) })
+            i += 1
+        } else { out.push_byte(ch) }
+        i += 1
+    }
+}
+
+/// What the shell itself has to do when a variable changes.
+pub fn hook(mut sh: Sh, id: u32) {
+    if id == V_IFS { set_ifs(mut sh) } else if id == V_PATH {
+        for i in 0..sh.paths.len() { sh.paths[i].clear() }
+    } else if id == V_LANG || id == V_LC_ALL || id == V_LC_CTYPE { set_locale(mut sh) } else if id == V_OPTIND { sh.opt_at = 0 } else if id == V_RANDOM {
+        let v = sh.vars[id.to_u64()].val
+        sh.seed = (var_int(sh, v) & 0xffff_ffff).to_u32()
+    } else if id == V_SECONDS { sh.seconds = NOW_NEEDED } else if id == V_POSIXLY { sh.o.posix = sh.vars[id.to_u64()].val.tag != TAG_UNSET }
+}
+pub const NOW_NEEDED: i64 = -1
+
+/// A value as a number without evaluating anything; 0 for other text.
+pub fn var_int(sh: Sh, v: Val) -> i64 {
+    if v.tag == TAG_INT { v.x } else { plain_int(sh.heap.view(v)) ?? 0 }
+}
+
+pub fn set_ifs(mut sh: Sh) {
+    for i in 0..256 { sh.ifs[i] = 0 }
+    for ch in b"*?[" { sh.ifs[ch.to_u64()] = 4 }
+    for ch in b"(\\" { sh.ifs[ch.to_u64()] = 4 }
+    let v = sh.vars[V_IFS.to_u64()].val
+    sh.ifs_none = false
+    if v.tag == TAG_UNSET {
+        for ch in b" \t\n" { sh.ifs[ch.to_u64()] = 1 }
+        sh.ifs_first = ' '
+        return
+    }
+    let b = std.bytes.Bytes.new()
+    push_val(mut b, sh.heap, v)
+    sh.ifs_none = b.len() == 0
+    sh.ifs_first = if b.len() > 0 { b.byte(0) } else { 0 }
+    for ch in b.view_of() { sh.ifs[ch.to_u64()] |= if ch == ' ' || ch == '\t' || ch == '\n' { 1 } else { 2 } }
+}
+
+pub fn set_locale(mut sh: Sh) {
+    let id = if sh.vars[V_LC_ALL.to_u64()].val.tag > TAG_EMPTY { V_LC_ALL } else if sh.vars[V_LC_CTYPE.to_u64()].val.tag > TAG_EMPTY { V_LC_CTYPE } else { V_LANG }
+    let b = bytes_of(sh.heap.view(sh.vars[id.to_u64()].val))
+    sh.utf8 = std.bytes.find(b, 0, b.len(), b"UTF-8") < b.len() || std.bytes.find(b, 0, b.len(), b"utf8") < b.len() || std.bytes.find(b, 0, b.len(), b"utf-8") < b.len()
+}
+
+pub fn unset_var(mut sh: Sh, id: u32) -> bool needs { Sys } {
+    let v = sh.vars[id.to_u64()]
+    if (v.flags & F_RO) != 0 {
+        flush_err_name(mut sh, "unset: ", id, ": cannot unset: readonly variable")
+        return false
+    }
+    touch(mut sh, id, true)
+    let now = sh.vars[id.to_u64()]
+    drop_var(mut sh, now)
+    if (now.flags & F_EXPORT) != 0 { sh.env_old = true }
+    let n = NO_VAR
+    n.mark = now.mark
+    n.depth = now.depth
+    n.flags = now.flags & (F_HOOK | F_LOCAL)
+    // An unset local uncovers the variable of the caller, unless it belongs to the function that runs now.
+    if (now.flags & F_LOCAL) != 0 && now.depth != sh.depth && now.depth != 0 {
+        let i = sh.saves.len()
+        while i > 0 {
+            i -= 1
+            if sh.saves[i].kind == SV_LOCAL && sh.saves[i].id == id {
+                n = sh.saves[i].var
+                sh.saves[i].var = NO_VAR
+                sh.saves[i].kind = SV_LOCAL
+                n.mark = now.mark
+                // From now on both places hold the same variable; the saved one must not own it twice.
+                sh.saves[i].var.flags = n.flags
+                sh.saves[i].var.val = sh.heap.dup(n.val)
+                if n.arr != NONE { sh.saves[i].var.arr = arr_clone(mut sh, n.arr) }
+                break
+            }
+        }
+    }
+    sh.vars[id.to_u64()] = n
+    if (n.flags & F_HOOK) != 0 { hook(mut sh, id) }
+    true
+}
+
+/// `local`: the variable as it was comes back when the function returns.
+pub fn make_local(mut sh: Sh, id: u32) needs { Sys } {
+    let v = sh.vars[id.to_u64()]
+    if (v.flags & F_LOCAL) != 0 && v.depth == sh.depth { return }
+    sh.saves.push(Save { kind: SV_LOCAL, id, var: v })
+    let n = NO_VAR
+    n.flags = F_LOCAL | (v.flags & F_HOOK)
+    n.depth = sh.depth
+    n.mark = sh.virt
+    if sh.o.localvar_inherit {
+        n.val = sh.heap.dup(v.val)
+        n.flags = v.flags | F_LOCAL
+        if v.arr != NONE { n.arr = arr_clone(mut sh, v.arr) }
+    }
+    sh.vars[id.to_u64()] = n
+    if (v.flags & F_EXPORT) != 0 { sh.env_old = true }
+}
+
+// Reading
+
+/// Appends a variable's value to `sh.tmp`; false when it has none.
+@inline
+pub fn push_var(mut sh: Sh, id: u32) -> bool needs { Sys } {
+    let v = sh.vars[id.to_u64()]
+    if (v.flags & (F_DYN | F_REF | F_ARR | F_ASSOC)) != 0 { return push_var_slow(mut sh, id) }
+    if v.val.tag == TAG_UNSET { return false }
+    push_val(mut sh.tmp, sh.heap, v.val)
+    true
+}
+
+priv fn push_var_slow(mut sh: Sh, name: u32) -> bool needs { Sys } {
+    let id = target(mut sh, name)
+    if id == NONE {
+        let r = ref_element(mut sh, name)
+        if r.0 == NONE { return false }
+        let v = get_key(mut sh, r.0, r.1)
+        sh.heap.drop(r.1)
+        if v.tag == TAG_UNSET { return false }
+        push_val(mut sh.tmp, sh.heap, v)
+        return true
+    }
+    let v = sh.vars[id.to_u64()]
+    if (v.flags & F_DYN) != 0 { return push_dynamic(mut sh, id) }
+    if (v.flags & F_REF) != 0 { return false }
+    let x = if v.arr != NONE { elem_zero(sh, id) } else { v.val }
+    if x.tag == TAG_UNSET { return false }
+    push_val(mut sh.tmp, sh.heap, x)
+    true
+}
+
+/// The value `$a` has when a is an array: its element 0.
+pub fn elem_zero(sh: Sh, id: u32) -> Val {
+    let v = sh.vars[id.to_u64()]
+    if v.arr == NONE { return v.val }
+    if (v.flags & F_ASSOC) != 0 { return assoc_get(sh, v.arr, b"0") }
+    arr_get(sh, v.arr, 0)
+}
+
+@overflow(wrap)
+pub fn next_random(mut sh: Sh) -> i64 {
+    // The minimal standard generator, folded to 15 bits as bash 5 answers for a given seed.
+    let s = if sh.seed == 0 { 123459876 } else { sh.seed }
+    let h = (s / 127773).to_i64()
+    let l = (s % 127773).to_i64()
+    let t = 16807 * l - 2836 * h
+    if t < 0 { t += 0x7fffffff }
+    sh.seed = t.to_u32()
+    ((sh.seed >> 16) ^ (sh.seed & 0xffff)).to_i64() & 32767
+}
+
+pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
+    match id {
+        V_RANDOM => {
+            let v = next_random(mut sh)
+            sh.tmp.push_i64(v)
+        }
+        V_SRANDOM => {
+            let b = std.bytes.Bytes.zeroed(8)
+            let _ = Sys.sc_buf(318, mut b.slice_mut(0, 4))
+            sh.tmp.push_u64(std.bytes.load_u32_le(b, 0).to_u64())
+        }
+        V_SECONDS => {
+            let now = now_us() / 1000000
+            if sh.seconds == NOW_NEEDED {
+                sh.seconds = now
+                sh.started = var_int(sh, sh.vars[id.to_u64()].val)
+            }
+            sh.tmp.push_i64(now - sh.seconds + sh.started)
+        }
+        V_LINENO => sh.tmp.push_u64(sh.line.to_u64())
+        V_BASHPID => {
+            let v = Sys.sc0(SYS_GETPID)
+            sh.tmp.push_i64(v)
+        }
+        V_EPOCHSECONDS => {
+            let v = now_us() / 1000000
+            sh.tmp.push_i64(v)
+        }
+        V_EPOCHREALTIME => {
+            let v = now_us()
+            sh.tmp.push_i64(v / 1000000)
+            sh.tmp.push_byte('.')
+            let u = std.bytes.Bytes.new()
+            u.push_i64(v % 1000000 + 1000000)
+            sh.tmp.push_bytes(u.view_of()[1..])
+        }
+        V_BASH_SUBSHELL => sh.tmp.push_u64(sh.sub.to_u64())
+        V_ARGV0 => sh.tmp.push_bytes(sh.zero)
+        V_SHELLOPTS => push_shellopts(mut sh)
+        V_BASHOPTS => push_bashopts(mut sh)
+        V_FUNCNAME => {
+            if sh.depth == 0 { return false }
+            push_frame_name(mut sh, 0)
+        }
+        V_BASH_SOURCE => {
+            if frame_count(sh) == 0 { return false }
+            push_frame_source(mut sh, 0)
+        }
+        V_BASH_LINENO => {
+            if frame_count(sh) == 0 { return false }
+            push_frame_line(mut sh, 0)
+        }
+        V_PIPESTATUS => sh.tmp.push_i64(if sh.pipestatus.len() > 0 { sh.pipestatus[0].to_i64() } else { 0 })
+        V_GROUPS => {
+            let v = Sys.sc0(SYS_GETGID)
+            sh.tmp.push_i64(v)
+        }
+        V_DIRSTACK => sh.tmp.push_bytes(sh.cwd)
+        _ => return false
+    }
+    true
+}
+
+// Arrays
+
+pub fn arr_new(mut sh: Sh) -> u32 {
+    if sh.arr_free.len() > 0 {
+        let i = sh.arr_free[sh.arr_free.len() - 1]
+        sh.arr_free.truncate(sh.arr_free.len() - 1)
+        return i
+    }
+    sh.arrs.push(Arr.new())
+    (sh.arrs.len() - 1).to_u32()
+}
+
+pub fn arr_free(mut sh: Sh, a: u32) {
+    let old = std.mem.replace(mut sh.arrs[a.to_u64()], Arr.new())
+    for v in old.vals { sh.heap.drop(v) }
+    for v in old.keys { sh.heap.drop(v) }
+    sh.arr_free.push(a)
+}
+
+pub fn arr_clone(mut sh: Sh, a: u32) -> u32 {
+    let n = arr_new(mut sh)
+    let old = sh.arrs[a.to_u64()].clone()
+    for i in 0..old.vals.len() { old.vals[i] = sh.heap.dup(old.vals[i]) }
+    for i in 0..old.keys.len() { old.keys[i] = sh.heap.dup(old.keys[i]) }
+    sh.arrs[n.to_u64()] = move old
+    n
+}
+
+/// Makes a variable an array, its value element 0.
+pub fn to_array(mut sh: Sh, id: u32, assoc: bool) {
+    let v = sh.vars[id.to_u64()]
+    if v.arr != NONE { return }
+    touch(mut sh, id, true)
+    let a = arr_new(mut sh)
+    let old = sh.vars[id.to_u64()].val
+    sh.vars[id.to_u64()].arr = a
+    sh.vars[id.to_u64()].val = UNSET
+    sh.vars[id.to_u64()].flags |= if assoc { F_ASSOC } else { F_ARR }
+    if old.tag != TAG_UNSET {
+        if assoc {
+            let k = sh.heap.make(b"0")
+            assoc_set(mut sh, id, k, old)
+        } else { arr_set(mut sh, id, 0, old) }
+    }
+}
+
+pub fn arr_find(r: Arr, i: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = r.idx.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if r.idx[mid] < i { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn arr_get(sh: Sh, a: u32, i: i64) -> Val {
+    let r = sh.arrs[a.to_u64()]
+    if i < 0 { return UNSET }
+    if r.sparse {
+        let k = arr_find(r, i)
+        return if k < r.idx.len() && r.idx[k] == i { r.vals[k] } else { UNSET }
+    }
+    if i.to_u64() < r.vals.len() { r.vals[i.to_u64()] } else { UNSET }
+}
+
+/// One more than the highest index in use.
+pub fn arr_top(sh: Sh, a: u32) -> i64 {
+    let r = sh.arrs[a.to_u64()]
+    if r.sparse { return if r.idx.len() > 0 { r.idx[r.idx.len() - 1] + 1 } else { 0 } }
+    r.vals.len().to_i64()
+}
+
+pub fn arr_set(mut sh: Sh, id: u32, i: i64, v: Val) {
+    let a = sh.vars[id.to_u64()].arr.to_u64()
+    if !sh.arrs[a].sparse {
+        let n = sh.arrs[a].vals.len().to_i64()
+        if i < n {
+            let old = sh.arrs[a].vals[i.to_u64()]
+            if old.tag == TAG_UNSET { sh.arrs[a].count += 1 }
+            sh.heap.drop(old)
+            sh.arrs[a].vals[i.to_u64()] = v
+            return
+        }
+        if i < n + 1024 || i < sh.arrs[a].count.to_i64() * 8 {
+            while sh.arrs[a].vals.len().to_i64() < i { sh.arrs[a].vals.push(UNSET) }
+            sh.arrs[a].vals.push(v)
+            sh.arrs[a].count += 1
+            return
+        }
+        // Too far away: keep the indexes from now on.
+        let vals = std.mem.replace(mut sh.arrs[a].vals, [])
+        for k in 0..vals.len() {
+            if vals[k].tag != TAG_UNSET {
+                sh.arrs[a].idx.push(k.to_i64())
+                sh.arrs[a].vals.push(vals[k])
+            }
+        }
+        sh.arrs[a].sparse = true
+    }
+    let k = arr_find(sh.arrs[a], i)
+    if k < sh.arrs[a].idx.len() && sh.arrs[a].idx[k] == i {
+        let old = sh.arrs[a].vals[k]
+        sh.heap.drop(old)
+        sh.arrs[a].vals[k] = v
+        return
+    }
+    sh.arrs[a].count += 1
+    if k == sh.arrs[a].idx.len() {
+        sh.arrs[a].idx.push(i)
+        sh.arrs[a].vals.push(v)
+        return
+    }
+    let _ = try sh.arrs[a].idx.insert(k, i)
+    let _ = try sh.arrs[a].vals.insert(k, v)
+}
+
+pub fn arr_unset(mut sh: Sh, id: u32, i: i64) {
+    let a = sh.vars[id.to_u64()].arr.to_u64()
+    if sh.arrs[a].sparse {
+        let k = arr_find(sh.arrs[a], i)
+        if k < sh.arrs[a].idx.len() && sh.arrs[a].idx[k] == i {
+            let old = sh.arrs[a].vals[k]
+            sh.heap.drop(old)
+            let _ = try sh.arrs[a].idx.remove(k)
+            let _ = try sh.arrs[a].vals.remove(k)
+            sh.arrs[a].count -= 1
+        }
+        return
+    }
+    if i < 0 || i.to_u64() >= sh.arrs[a].vals.len() { return }
+    let old = sh.arrs[a].vals[i.to_u64()]
+    if old.tag == TAG_UNSET { return }
+    sh.heap.drop(old)
+    sh.arrs[a].vals[i.to_u64()] = UNSET
+    sh.arrs[a].count -= 1
+    let n = sh.arrs[a].vals.len()
+    while n > 0 && sh.arrs[a].vals[n - 1].tag == TAG_UNSET { n -= 1 }
+    sh.arrs[a].vals.truncate(n)
+}
+
+@overflow(wrap)
+priv fn key_hash(b: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..b.len() { h = h * 16777619 ^ b[i].to_u32() }
+    h
+}
+
+pub fn assoc_find(sh: Sh, a: u32, key: [u8]) -> u32 {
+    let r = sh.arrs[a.to_u64()]
+    if r.heads.len() == 0 { return NONE }
+    let h = key_hash(key)
+    let i = r.heads[(h.to_u64() & (r.heads.len() - 1))]
+    while i != NONE {
+        if r.hash[i.to_u64()] == h && key_is(sh, r.keys[i.to_u64()], key) { return i }
+        i = r.next[i.to_u64()]
+    }
+    NONE
+}
+
+priv fn key_is(sh: Sh, k: Val, key: [u8]) -> bool {
+    if k.tag == TAG_INT { return (plain_int(key) ?? (k.x ^ 1)) == k.x }
+    std.bytes.eq(sh.heap.view(k), key)
+}
+
+pub fn assoc_get(sh: Sh, a: u32, key: [u8]) -> Val {
+    let i = assoc_find(sh, a, key)
+    if i == NONE { UNSET } else { sh.arrs[a.to_u64()].vals[i.to_u64()] }
+}
+
+/// Both `key` and `v` belong to the array afterwards.
+pub fn assoc_set(mut sh: Sh, id: u32, key: Val, v: Val) {
+    let a = sh.vars[id.to_u64()].arr
+    let kb = std.bytes.Bytes.new()
+    push_val(mut kb, sh.heap, key)
+    let i = assoc_find(sh, a, kb)
+    let n = a.to_u64()
+    if i != NONE {
+        let old = sh.arrs[n].vals[i.to_u64()]
+        sh.heap.drop(old)
+        sh.heap.drop(key)
+        sh.arrs[n].vals[i.to_u64()] = v
+        return
+    }
+    if sh.arrs[n].heads.len() == 0 { sh.arrs[n].heads = Vec.filled(1024, NONE) }
+    let size = sh.arrs[n].heads.len()
+    if sh.arrs[n].count >= 2 * size {
+        let old = std.mem.replace(mut sh.arrs[n].heads, Vec.filled(size * 4, NONE))
+        for head in old {
+            let k = head
+            while k != NONE {
+                let after = sh.arrs[n].next[k.to_u64()]
+                let slot = sh.arrs[n].hash[k.to_u64()].to_u64() & (size * 4 - 1)
+                sh.arrs[n].next[k.to_u64()] = sh.arrs[n].heads[slot]
+                sh.arrs[n].heads[slot] = k
+                k = after
+            }
+        }
+    }
+    let h = key_hash(kb)
+    let slot = h.to_u64() & (sh.arrs[n].heads.len() - 1)
+    let head = sh.arrs[n].heads[slot]
+    let at = sh.arrs[n].keys.len().to_u32()
+    if sh.arrs[n].gone.len() > 0 {
+        at = sh.arrs[n].gone[sh.arrs[n].gone.len() - 1]
+        sh.arrs[n].gone.truncate(sh.arrs[n].gone.len() - 1)
+        sh.arrs[n].keys[at.to_u64()] = key
+        sh.arrs[n].vals[at.to_u64()] = v
+        sh.arrs[n].hash[at.to_u64()] = h
+        sh.arrs[n].next[at.to_u64()] = head
+    } else {
+        sh.arrs[n].keys.push(key)
+        sh.arrs[n].vals.push(v)
+        sh.arrs[n].hash.push(h)
+        sh.arrs[n].next.push(head)
+    }
+    sh.arrs[n].heads[slot] = at
+    sh.arrs[n].count += 1
+}
+
+pub fn assoc_unset(mut sh: Sh, id: u32, key: [u8]) {
+    let a = sh.vars[id.to_u64()].arr
+    let i = assoc_find(sh, a, key)
+    if i == NONE { return }
+    let n = a.to_u64()
+    let slot = sh.arrs[n].hash[i.to_u64()].to_u64() & (sh.arrs[n].heads.len() - 1)
+    let after = sh.arrs[n].next[i.to_u64()]
+    if sh.arrs[n].heads[slot] == i { sh.arrs[n].heads[slot] = after } else {
+        let k = sh.arrs[n].heads[slot]
+        while sh.arrs[n].next[k.to_u64()] != i { k = sh.arrs[n].next[k.to_u64()] }
+        sh.arrs[n].next[k.to_u64()] = after
+    }
+    let ok = sh.arrs[n].keys[i.to_u64()]
+    let ov = sh.arrs[n].vals[i.to_u64()]
+    sh.heap.drop(ok)
+    sh.heap.drop(ov)
+    sh.arrs[n].keys[i.to_u64()] = UNSET
+    sh.arrs[n].vals[i.to_u64()] = UNSET
+    sh.arrs[n].gone.push(i)
+    sh.arrs[n].count -= 1
+}
+
+/// The places of an array's elements, in the order bash lists them.
+pub fn arr_places(sh: Sh, a: u32) -> Vec<u32> {
+    let r = sh.arrs[a.to_u64()]
+    let out: Vec<u32> = Vec.with_capacity(r.count)
+    if r.heads.len() > 0 {
+        for h in r.heads {
+            let i = h
+            while i != NONE {
+                out.push(i)
+                i = r.next[i.to_u64()]
+            }
+        }
+        return out
+    }
+    for i in 0..r.vals.len() { if r.vals[i].tag != TAG_UNSET { out.push(i.to_u32()) } }
+    out
+}
+
+/// The key of the element at a place.
+pub fn place_key(sh: Sh, a: u32, at: u32) -> Val {
+    let r = sh.arrs[a.to_u64()]
+    if r.heads.len() > 0 { return r.keys[at.to_u64()] }
+    Val { tag: TAG_INT, len: 0, x: if r.sparse { r.idx[at.to_u64()] } else { at.to_i64() } }
+}
+
+/// An element by a subscript given as a value: a key, or arithmetic for an indexed array.
+pub fn get_key(mut sh: Sh, id: u32, key: Val) -> Val needs { Sys } {
+    let v = sh.vars[id.to_u64()]
+    let b = std.bytes.Bytes.new()
+    push_val(mut b, sh.heap, key)
+    if (v.flags & F_ASSOC) != 0 { return assoc_get(sh, v.arr, b) }
+    let i = arith_text(mut sh, b)
+    if v.arr == NONE { return if i == 0 { v.val } else { UNSET } }
+    if i < 0 { i += arr_top(sh, v.arr) }
+    arr_get(sh, v.arr, i)
+}
+
+/// Sets an element by a subscript given as a value. Takes both over.
+pub fn arr_set_key(mut sh: Sh, id: u32, key: Val, v: Val) -> bool needs { Sys } {
+    let f = sh.vars[id.to_u64()].flags
+    if (f & F_RO) != 0 {
+        sh.heap.drop(key)
+        sh.heap.drop(v)
+        deny(mut sh, id)
+        return false
+    }
+    let n = shaped(mut sh, f, v)
+    if (f & F_ASSOC) != 0 {
+        touch(mut sh, id, true)
+        assoc_set(mut sh, id, key, n)
+        return true
+    }
+    let b = std.bytes.Bytes.new()
+    push_val(mut b, sh.heap, key)
+    sh.heap.drop(key)
+    let i = arith_text(mut sh, b)
+    if sh.aerr { return false }
+    arr_set_at(mut sh, id, i, n, b)
+}
+
+/// Sets element `i`, counted from the end when it is negative. `what` is the subscript's text for the message.
+pub fn arr_set_at(mut sh: Sh, id: u32, i: i64, v: Val, what: [u8]) -> bool needs { Sys } {
+    if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
+        sh.heap.drop(v)
+        deny(mut sh, id)
+        return false
+    }
+    if sh.vars[id.to_u64()].arr == NONE { to_array(mut sh, id, false) }
+    touch(mut sh, id, true)
+    let k = i
+    if k < 0 { k += arr_top(sh, sh.vars[id.to_u64()].arr) }
+    if k < 0 {
+        sh.heap.drop(v)
+        let m = bytes_of(sh.c.name(id))
+        m.push_byte('[')
+        m.push_bytes(what)
+        m.push_str("]: bad array subscript")
+        complain(mut sh, m)
+        return false
+    }
+    arr_set(mut sh, id, k, v)
+    true
+}

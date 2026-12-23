@@ -1,0 +1,80 @@
+/// `set` and `shopt` options by name.
+namespace bsh
+
+const SET_NAMES: [str; 27] = ["allexport", "braceexpand", "emacs", "errexit", "errtrace", "functrace", "hashall", "histexpand", "history", "ignoreeof", "interactive-comments", "keyword", "monitor", "noclobber", "noexec", "noglob", "nolog", "notify", "nounset", "onecmd", "physical", "pipefail", "posix", "privileged", "verbose", "vi", "xtrace"]
+const SHOPT_NAMES: [str; 53] = ["autocd", "assoc_expand_once", "cdable_vars", "cdspell", "checkhash", "checkjobs", "checkwinsize", "cmdhist", "compat31", "compat32", "compat40", "compat41", "compat42", "compat43", "compat44", "complete_fullquote", "direxpand", "dirspell", "dotglob", "execfail", "expand_aliases", "extdebug", "extglob", "extquote", "failglob", "force_fignore", "globasciiranges", "globskipdots", "globstar", "gnu_errfmt", "histappend", "histreedit", "histverify", "hostcomplete", "huponexit", "inherit_errexit", "interactive_comments", "lastpipe", "lithist", "localvar_inherit", "localvar_unset", "login_shell", "mailwarn", "no_empty_cmd_completion", "nocaseglob", "nocasematch", "noexpand_translation", "nullglob", "patsub_replacement", "progcomp", "progcomp_alias", "promptvars", "restricted_shell"]
+const SHOPT_MORE: [str; 4] = ["shift_verbose", "sourcepath", "varredir_close", "xpg_echo"]
+
+pub fn set_index(t: [u8]) -> Option<u64> {
+    for i in 0..27 { if std.bytes.eq(t, SET_NAMES[i]) { return .Some(i) } }
+    .None
+}
+pub fn shopt_index(t: [u8]) -> Option<u64> {
+    for i in 0..57 { if std.bytes.eq(t, shopt_name(i)) { return .Some(i) } }
+    .None
+}
+pub fn shopt_name(i: u64) -> str { if i < 53 { SHOPT_NAMES[i].clone() } else { SHOPT_MORE[i - 53].clone() } }
+pub fn set_name(i: u64) -> str { SET_NAMES[i].clone() }
+
+pub fn set_get(o: Options, i: u64) -> bool {
+    match i {
+        0 => o.allexport, 1 => o.braces, 2 => o.emacs, 3 => o.errexit, 4 => o.errtrace, 5 => o.functrace, 6 => o.hashall, 7 => o.histexpand, 8 => o.history, 9 => o.ignoreeof, 10 => true, 11 => o.keyword, 12 => o.monitor, 13 => o.noclobber,
+        14 => o.noexec, 15 => o.noglob, 16 => false, 17 => o.notify, 18 => o.nounset, 19 => o.onecmd, 20 => o.physical, 21 => o.pipefail, 22 => o.posix, 23 => o.privileged, 24 => o.verbose, 25 => o.vi, _ => o.xtrace
+    }
+}
+pub fn set_put(mut o: Options, i: u64, v: bool) {
+    match i {
+        0 => o.allexport = v, 1 => o.braces = v, 2 => o.emacs = v, 3 => o.errexit = v, 4 => o.errtrace = v, 5 => o.functrace = v, 6 => o.hashall = v, 7 => o.histexpand = v, 8 => o.history = v, 9 => o.ignoreeof = v, 11 => o.keyword = v, 12 => o.monitor = v, 13 => o.noclobber = v,
+        14 => o.noexec = v, 15 => o.noglob = v, 17 => o.notify = v, 18 => o.nounset = v, 19 => o.onecmd = v, 20 => o.physical = v, 21 => o.pipefail = v, 22 => o.posix = v, 23 => o.privileged = v, 24 => o.verbose = v, 25 => o.vi = v, 26 => o.xtrace = v, _ => {}
+    }
+}
+/// The option behind a letter such as the e of `set -e`.
+pub fn letter_index(ch: u8) -> Option<u64> {
+    match ch {
+        'a' => .Some(0), 'B' => .Some(1), 'e' => .Some(3), 'E' => .Some(4), 'T' => .Some(5), 'h' => .Some(6), 'H' => .Some(7), 'k' => .Some(11), 'm' => .Some(12), 'C' => .Some(13), 'n' => .Some(14), 'f' => .Some(15), 'b' => .Some(17), 'u' => .Some(18), 't' => .Some(19), 'P' => .Some(20), 'p' => .Some(23), 'v' => .Some(24), 'x' => .Some(26), _ => .None
+    }
+}
+pub fn shopt_get(sh: Sh, i: u64) -> bool {
+    let o = sh.o
+    match i {
+        6 | 7 | 15 | 23 | 25 | 27 | 33 | 36 | 49 | 51 | 54 => true
+        18 => o.dotglob, 19 => sh.execfail, 20 => o.aliases, 22 => o.extglob, 24 => o.failglob, 26 => true, 28 => o.globstar, 35 => o.inherit, 37 => o.lastpipe, 39 => o.localvar_inherit, 40 => o.localvar_unset, 44 => o.nocaseglob, 45 => o.nocasematch, 47 => o.nullglob, 48 => o.patsub, 53 => o.shift_verbose, 56 => o.xpg_echo
+        _ => false
+    }
+}
+/// False for an option that would change something bsh doesn't do yet.
+pub fn shopt_put(mut sh: Sh, i: u64, v: bool) -> bool {
+    match i {
+        18 => sh.o.dotglob = v, 19 => sh.execfail = v, 20 => sh.o.aliases = v, 22 => sh.o.extglob = v, 24 => sh.o.failglob = v, 28 => sh.o.globstar = v, 35 => sh.o.inherit = v, 37 => sh.o.lastpipe = v, 39 => sh.o.localvar_inherit = v, 40 => sh.o.localvar_unset = v, 44 => sh.o.nocaseglob = v, 45 => sh.o.nocasematch = v, 47 => sh.o.nullglob = v, 48 => sh.o.patsub = v, 53 => sh.o.shift_verbose = v, 56 => sh.o.xpg_echo = v
+        2 | 3 | 4 | 21 | 27 | 54 | 55 => return v == shopt_get(sh, i)
+        _ => {}
+    }
+    true
+}
+
+pub fn option_on(sh: Sh, t: [u8]) -> bool { if set_index(t) is .Some(i) { set_get(sh.o, i) } else { false } }
+
+pub fn push_flags(mut sh: Sh) {
+    for ch in b"abefhkmnptuvxBCEHPT" { if letter_index(ch) is .Some(i) { if set_get(sh.o, i) { sh.tmp.push_byte(ch) } } }
+    if sh.interactive { sh.tmp.push_byte('i') }
+    if sh.how == 'c' { sh.tmp.push_byte('c') }
+    if sh.how == 's' { sh.tmp.push_byte('s') }
+}
+pub fn push_shellopts(mut sh: Sh) {
+    let first = true
+    for i in 0..27 {
+        if !set_get(sh.o, i) { continue }
+        if !first { sh.tmp.push_byte(':') }
+        first = false
+        sh.tmp.push_str(set_name(i))
+    }
+}
+pub fn push_bashopts(mut sh: Sh) {
+    let first = true
+    for i in 0..57 {
+        if !shopt_get(sh, i) { continue }
+        if !first { sh.tmp.push_byte(':') }
+        first = false
+        sh.tmp.push_str(shopt_name(i))
+    }
+}

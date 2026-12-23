@@ -1,0 +1,248 @@
+/// Arithmetic: working out what `arith_parse` read.
+namespace bsh
+
+/// The value of an E_TOP node. On an error the message is out, `sh.aerr` is set and the answer is 0.
+pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
+    if n == NONE { return 0 }
+    let e = sh.c.at(n + 1)
+    let atoms = sh.c.at(n + 5)
+    if e != NONE && atoms > 0 {
+        // A `$x` is only a number if its text is one. Anything else may change how the rest reads.
+        for i in 0..atoms {
+            let mark = sh.tmp.len()
+            let part = sh.c.at(n + 6 + i)
+            expand_part(mut sh, part)
+            if sh.jump != 0 || sh.aerr { return 0 }
+            let ok = plain_int(sh.tmp.view_of()[mark..]) is .Some(_)
+            sh.tmp.truncate(mark)
+            if !ok {
+                e = NONE
+                break
+            }
+        }
+    }
+    if e == NONE {
+        let mark = sh.tmp.len()
+        expand_text(mut sh, sh.c.at(n + 2))
+        if sh.jump != 0 || sh.aerr {
+            sh.tmp.truncate(mark)
+            return 0
+        }
+        let t = bytes_of(sh.tmp.view_of()[mark..])
+        sh.tmp.truncate(mark)
+        return arith_text(mut sh, t)
+    }
+    let v = eval(mut sh, e, n)
+    if sh.aerr { 0 } else { v }
+}
+
+/// Works out text that only exists now.
+pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
+    if plain_int(t) is .Some(v) { return v }
+    if sh.adepth > 1000 {
+        arith_error(mut sh, t, "expression recursion level exceeded", t)
+        return 0
+    }
+    let mark = sh.c.ops.len()
+    let a = Arith { pos: 0, end: t.len(), base: 0, dollars: [], dollar_ok: false }
+    let e = arith_parse(mut sh.c, mut a, t)
+    grow_vars(mut sh)
+    if a.bad != 0 {
+        sh.c.ops.truncate(mark)
+        let tok = a.tok
+        let why = match a.bad {
+            AE_OPERAND => "syntax error: operand expected", AE_TOKEN => "syntax error: invalid arithmetic operator", AE_EXPR => "syntax error in expression", AE_LVALUE => "attempted assignment to non-variable",
+            AE_PAREN => "missing `)'", AE_COLON => "`:' expected for conditional expression", AE_BASE => "value too great for base", AE_RADIX => "invalid arithmetic base", AE_NUMBER => "invalid number",
+            AE_SUB => "bad array subscript", AE_EXPR_EXPECTED => "expression expected", AE_CONST => "invalid integer constant", _ => "syntax error"
+        }
+        // An operand that is missing at the end is blamed on the operator before it.
+        if a.bad == AE_OPERAND && tok >= t.len() {
+            let i = t.len()
+            while i > 0 && (is_blank(t[i - 1]) || t[i - 1] == '\n') { i -= 1 }
+            tok = if i > 0 { i - 1 } else { 0 }
+        }
+        arith_error(mut sh, t, why, t[tok..])
+        return 0
+    }
+    // The node that a message can take the text from
+    let at = sh.c.text.len()
+    sh.c.text.push_bytes(t)
+    let top = sh.c.put6(E_TOP, e, NONE, at.to_u32(), t.len().to_u32(), 0)
+    sh.adepth += 1
+    let v = eval(mut sh, e, top)
+    sh.adepth -= 1
+    sh.c.ops.truncate(mark)
+    sh.c.text.truncate(at)
+    if sh.aerr { 0 } else { v }
+}
+
+priv fn arith_error(mut sh: Sh, t: [u8], why: str, tok: [u8]) needs { Sys } {
+    if sh.aerr { return }
+    let m = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < t.len() && (is_blank(t[i]) || t[i] == '\n') { i += 1 }
+    m.push_bytes(t[i..])
+    m.push_str(": ")
+    m.push_str(why)
+    m.push_str(" (error token is \"")
+    m.push_bytes(tok)
+    m.push_str("\")")
+    complain(mut sh, m)
+    sh.aerr = true
+}
+
+priv fn eval_error(mut sh: Sh, top: u32, off: u32, why: str) needs { Sys } {
+    let t = bytes_of(sh.c.lit(sh.c.at(top + 3), sh.c.at(top + 4)))
+    let tok = bytes_of(t.view_of()[off.to_u64()..])
+    arith_error(mut sh, t, why, tok)
+}
+
+/// A variable as a number. Text that isn't a plain number is an expression itself.
+pub fn var_number(mut sh: Sh, name: u32) -> i64 needs { Sys } {
+    let v = sh.vars[name.to_u64()]
+    if v.val.tag == TAG_INT && (v.flags & (F_REF | F_ARR | F_ASSOC | F_DYN)) == 0 { return v.val.x }
+    if v.val.tag >= TAG_TEXT && (v.flags & (F_REF | F_ARR | F_ASSOC | F_DYN)) == 0 {
+        if plain_int(sh.heap.view(v.val)) is .Some(n) {
+            // Next time it is a number already.
+            sh.heap.drop(v.val)
+            sh.vars[name.to_u64()].val = Val { tag: TAG_INT, len: 0, x: n }
+            return n
+        }
+    }
+    let mark = sh.tmp.len()
+    if !push_var(mut sh, name) {
+        if sh.o.nounset && v.val.tag == TAG_UNSET { unbound(mut sh, name) }
+        return 0
+    }
+    let t = bytes_of(sh.tmp.view_of()[mark..])
+    sh.tmp.truncate(mark)
+    blank_or_number(mut sh, t)
+}
+
+priv fn blank_or_number(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
+    if t.len() == 0 { return 0 }
+    if plain_int(t) is .Some(n) { return n }
+    sh.adepth += 1
+    let v = arith_text(mut sh, t)
+    sh.adepth -= 1
+    v
+}
+
+/// The value of the element a subscript node names.
+pub fn elem_number(mut sh: Sh, name: u32, sub: u32) -> i64 needs { Sys } {
+    let v = element(mut sh, name, sub)
+    if sh.aerr { return 0 }
+    if v.tag == TAG_INT { return v.x }
+    if v.tag == TAG_UNSET {
+        if sh.o.nounset { unbound(mut sh, name) }
+        return 0
+    }
+    let t = bytes_of(sh.heap.view(v))
+    blank_or_number(mut sh, t)
+}
+
+@overflow(wrap)
+priv fn power(b: i64, e: i64) -> i64 {
+    let r: i64 = 1
+    let x = b
+    let n = e
+    while n > 0 {
+        if (n & 1) == 1 { r = r * x }
+        x = x * x
+        n = n >> 1
+    }
+    r
+}
+
+@overflow(wrap)
+priv fn apply(mut sh: Sh, op: u32, a: i64, b: i64, top: u32, off: u32) -> i64 needs { Sys } {
+    match op {
+        B_ADD => a + b, B_SUB => a - b, B_MUL => a * b,
+        B_DIV => if b == 0 {
+            eval_error(mut sh, top, off, "division by 0")
+            0
+        } else if b == -1 { 0 - a } else { a / b }
+        B_MOD => if b == 0 {
+            eval_error(mut sh, top, off, "division by 0")
+            0
+        } else if b == -1 { 0 } else { a % b }
+        B_POW => if b < 0 {
+            eval_error(mut sh, top, off, "exponent less than 0")
+            0
+        } else { power(a, b) }
+        B_SHL => a << (b & 63), B_SHR => a >> (b & 63),
+        B_LT => if a < b { 1 } else { 0 }, B_LE => if a <= b { 1 } else { 0 }, B_GT => if a > b { 1 } else { 0 }, B_GE => if a >= b { 1 } else { 0 },
+        B_EQ => if a == b { 1 } else { 0 }, B_NE => if a != b { 1 } else { 0 },
+        B_AND => a & b, B_XOR => a ^ b, _ => a | b
+    }
+}
+
+priv fn store(mut sh: Sh, t: u32, v: i64) needs { Sys } {
+    let name = sh.c.at(t + 1)
+    if (sh.c.at(t) & 0xff) == E_VAR {
+        if !set_int(mut sh, name, v) { sh.aerr = true }
+        return
+    }
+    let id = target(mut sh, name)
+    if id == NONE { return }
+    if !set_element(mut sh, id, sh.c.at(t + 2), Val { tag: TAG_INT, len: 0, x: v }) { sh.aerr = true }
+}
+
+@overflow(wrap)
+priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
+    if sh.aerr { return 0 }
+    let head = sh.c.at(n)
+    match head & 0xff {
+        E_NUM => (sh.c.at(n + 1).to_u64() | sh.c.at(n + 2).to_u64() << 32).to_i64()
+        E_VAR => var_number(mut sh, sh.c.at(n + 1))
+        E_BIN => {
+            let a = eval(mut sh, sh.c.at(n + 1), top)
+            let b = eval(mut sh, sh.c.at(n + 2), top)
+            if sh.aerr { return 0 }
+            apply(mut sh, head >> 8, a, b, top, sh.c.at(n + 3))
+        }
+        E_SET => {
+            let t = sh.c.at(n + 1)
+            let op = head >> 8
+            let v = eval(mut sh, sh.c.at(n + 2), top)
+            if sh.aerr { return 0 }
+            if op != 0 {
+                let old = eval(mut sh, t, top)
+                if sh.aerr { return 0 }
+                v = apply(mut sh, op, old, v, top, sh.c.at(n + 3))
+                if sh.aerr { return 0 }
+            }
+            store(mut sh, t, v)
+            v
+        }
+        E_INC => {
+            let t = sh.c.at(n + 1)
+            let old = eval(mut sh, t, top)
+            if sh.aerr { return 0 }
+            let v = if (head & 0x100) != 0 { old - 1 } else { old + 1 }
+            store(mut sh, t, v)
+            if (head & 0x200) != 0 { old } else { v }
+        }
+        E_AND => if eval(mut sh, sh.c.at(n + 1), top) != 0 && eval(mut sh, sh.c.at(n + 2), top) != 0 { 1 } else { 0 }
+        E_OR => if eval(mut sh, sh.c.at(n + 1), top) != 0 || eval(mut sh, sh.c.at(n + 2), top) != 0 { 1 } else { 0 }
+        E_NOT => if eval(mut sh, sh.c.at(n + 1), top) == 0 { 1 } else { 0 }
+        E_NEG => 0 - eval(mut sh, sh.c.at(n + 1), top)
+        E_INV => ~eval(mut sh, sh.c.at(n + 1), top)
+        E_COND => if eval(mut sh, sh.c.at(n + 1), top) != 0 { eval(mut sh, sh.c.at(n + 2), top) } else { eval(mut sh, sh.c.at(n + 3), top) }
+        E_COMMA => {
+            let _ = eval(mut sh, sh.c.at(n + 1), top)
+            eval(mut sh, sh.c.at(n + 2), top)
+        }
+        E_ELEM => elem_number(mut sh, sh.c.at(n + 1), sh.c.at(n + 2))
+        E_DOL => {
+            let part = sh.c.at(n + 1)
+            if sh.c.at(part) == P_VAR { return var_number(mut sh, sh.c.at(part + 1)) }
+            let mark = sh.tmp.len()
+            expand_part(mut sh, part)
+            let v = plain_int(sh.tmp.view_of()[mark..]) ?? 0
+            sh.tmp.truncate(mark)
+            v
+        }
+        _ => 0
+    }
+}

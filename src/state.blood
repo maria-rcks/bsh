@@ -1,0 +1,328 @@
+/// What a running shell knows: values and their memory, variables, options, descriptors.
+namespace bsh
+
+/// A value of 16 bytes: nothing, a whole number, or text in the heap.
+@derive(Copy)
+pub struct Val { tag: u32, len: u32, x: i64 }
+
+pub const TAG_UNSET: u32 = 0
+pub const TAG_INT: u32 = 1
+pub const TAG_EMPTY: u32 = 2
+pub const TAG_BIG: u32 = 3 // x is a place in Heap.big
+pub const TAG_TEXT: u32 = 4 // 4 + n: a block of 16 << n bytes at x
+pub const BIG: u64 = 16384
+
+pub const UNSET: Val = Val { tag: 0, len: 0, x: 0 }
+pub const EMPTY: Val = Val { tag: 2, len: 0, x: 0 }
+
+/// Memory for the text of values: blocks of 16, 32, 64 .. bytes in one list, and long texts by themselves.
+pub struct Heap { mem: std.bytes.Bytes, free: [i64; 16], big: Vec<std.bytes.Bytes>, spare: Vec<u64> }
+
+pub fn Heap.new() -> Heap {
+    let mem = std.bytes.Bytes.with_capacity(8192)
+    mem.resize(16, 0)
+    Heap { mem: move mem, free: [0; 16], big: [], spare: [] }
+}
+
+pub fn Heap.view(h: Heap, v: Val) -> [u8] {
+    if v.tag >= TAG_TEXT { h.mem.view_of()[v.x.to_u64()..v.x.to_u64() + v.len.to_u64()] } else if v.tag == TAG_BIG { h.big[v.x.to_u64()].view_of() } else { h.mem.view_of()[0..0] }
+}
+
+pub fn Heap.make(mut h: Heap, b: [u8]) -> Val {
+    let n = b.len()
+    if n == 0 { return EMPTY }
+    if n > BIG {
+        let t = std.bytes.Bytes.with_capacity(n)
+        t.push_bytes(b)
+        return h.keep_big(move t)
+    }
+    let k: u32 = 0
+    while (16u64 << k) < n { k += 1 }
+    let at = h.free[k.to_u64()]
+    if at != 0 {
+        h.free[k.to_u64()] = std.bytes.load_i64_le(h.mem, at.to_u64())
+    } else {
+        at = h.mem.len().to_i64()
+        h.mem.resize(h.mem.len() + (16u64 << k), 0)
+    }
+    h.mem.copy_from_slice(at.to_u64(), b, 0, n)
+    Val { tag: TAG_TEXT + k, len: n.to_u32(), x: at }
+}
+
+pub fn Heap.keep_big(mut h: Heap, move t: std.bytes.Bytes) -> Val {
+    let len = t.len().to_u32()
+    if h.spare.len() > 0 {
+        let i = h.spare[h.spare.len() - 1]
+        h.spare.truncate(h.spare.len() - 1)
+        h.big[i] = move t
+        return Val { tag: TAG_BIG, len, x: i.to_i64() }
+    }
+    h.big.push(move t)
+    Val { tag: TAG_BIG, len, x: (h.big.len() - 1).to_i64() }
+}
+
+pub fn Heap.drop(mut h: Heap, v: Val) {
+    if v.tag >= TAG_TEXT {
+        let k = (v.tag - TAG_TEXT).to_u64()
+        h.mem.put_u64_le(v.x.to_u64(), h.free[k].to_u64())
+        h.free[k] = v.x
+    } else if v.tag == TAG_BIG {
+        h.big[v.x.to_u64()] = std.bytes.Bytes.new()
+        h.spare.push(v.x.to_u64())
+    }
+}
+
+pub fn Heap.dup(mut h: Heap, v: Val) -> Val {
+    if v.tag < TAG_BIG { return v }
+    if v.tag == TAG_BIG {
+        let t = h.big[v.x.to_u64()].clone()
+        return h.keep_big(move t)
+    }
+    let k = v.tag - TAG_TEXT
+    let at = h.free[k.to_u64()]
+    if at != 0 { h.free[k.to_u64()] = std.bytes.load_i64_le(h.mem, at.to_u64()) } else {
+        at = h.mem.len().to_i64()
+        h.mem.resize(h.mem.len() + (16u64 << k), 0)
+    }
+    h.mem.copy_within(at.to_u64(), v.x.to_u64(), v.len.to_u64())
+    Val { tag: v.tag, len: v.len, x: at }
+}
+
+/// `v` with `b` behind it. `v` itself is used up.
+pub fn Heap.join(mut h: Heap, v: Val, b: [u8]) -> Val {
+    if b.len() == 0 { return if v.tag == TAG_UNSET { EMPTY } else { v } }
+    if v.tag == TAG_BIG {
+        h.big[v.x.to_u64()].push_bytes(b)
+        return Val { tag: TAG_BIG, len: h.big[v.x.to_u64()].len().to_u32(), x: v.x }
+    }
+    if v.tag >= TAG_TEXT && v.len.to_u64() + b.len() <= (16u64 << (v.tag - TAG_TEXT)) {
+        h.mem.copy_from_slice(v.x.to_u64() + v.len.to_u64(), b, 0, b.len())
+        return Val { tag: v.tag, len: v.len + b.len().to_u32(), x: v.x }
+    }
+    let t = std.bytes.Bytes.with_capacity(v.len.to_u64() + b.len() + 24)
+    push_val(mut t, h, v)
+    t.push_bytes(b)
+    h.drop(v)
+    if t.len() > BIG { h.keep_big(move t) } else { h.make(t) }
+}
+
+/// The text of a value, wherever it lies.
+@inline
+pub fn push_val(mut out: std.bytes.Bytes, h: Heap, v: Val) {
+    if v.tag == TAG_INT { push_int(mut out, v.x) } else if v.tag >= TAG_BIG { out.push_bytes(h.view(v)) }
+}
+
+pub fn push_int(mut out: std.bytes.Bytes, v: i64) {
+    if v >= 0 && v < 10 { out.push_byte((v + 48).to_u8()) } else { out.push_i64(v) }
+}
+
+/// Text that is a number just as the shell would write it.
+pub fn plain_int(b: [u8]) -> Option<i64> {
+    let n = b.len()
+    if n == 0 || n > 19 { return .None }
+    let i: u64 = 0
+    let minus = b[0] == '-'
+    if minus { i = 1 }
+    if n - i > 18 || n == i { return .None }
+    if b[i] == '0' && (n > i + 1 || minus) { return .None }
+    let v: i64 = 0
+    while i < n {
+        let d = b[i]
+        if d < '0' || d > '9' { return .None }
+        v = v * 10 + (d - '0').to_i64()
+        i += 1
+    }
+    .Some(if minus { -v } else { v })
+}
+
+/// An array. Indexed ones are a plain list while they are dense enough, with TAG_UNSET for holes, and a sorted list of
+/// indexes otherwise. Associative ones keep 1024 chains, whose order is the order bash lists the keys in.
+pub struct Arr { vals: Vec<Val>, idx: Vec<i64>, sparse: bool, count: u64, keys: Vec<Val>, hash: Vec<u32>, next: Vec<u32>, heads: Vec<u32>, gone: Vec<u32> }
+
+pub fn Arr.new() -> Arr { Arr { vals: [], idx: [], sparse: false, count: 0, keys: [], hash: [], next: [], heads: [], gone: [] } }
+
+// What a variable is
+pub const F_EXPORT: u32 = 1
+pub const F_RO: u32 = 2
+pub const F_INT: u32 = 4
+pub const F_LOWER: u32 = 8
+pub const F_UPPER: u32 = 16
+pub const F_REF: u32 = 32
+pub const F_ARR: u32 = 64
+pub const F_ASSOC: u32 = 128
+pub const F_DYN: u32 = 512 // worked out when read
+pub const F_HOOK: u32 = 1024 // setting it changes the shell
+pub const F_DECL: u32 = 2048 // declared, perhaps without a value
+pub const F_LOCAL: u32 = 4096
+pub const F_SLOW: u32 = 0x6fe // anything that a plain assignment must look at
+
+@derive(Copy)
+pub struct Var { flags: u32, arr: u32, mark: u32, depth: u32, val: Val }
+
+pub const NO_VAR: Var = Var { flags: 0, arr: NONE, mark: 0, depth: 0, val: UNSET }
+
+/// A variable or function as it was before a function's local or a subshell changed it.
+@derive(Copy)
+pub struct Save { kind: u32, id: u32, var: Var }
+pub const SV_LOCAL: u32 = 1
+pub const SV_VIRT: u32 = 2
+pub const SV_FUNC: u32 = 3
+
+/// A piece of `Sh.tmp`, one argument of a command.
+@derive(Copy)
+pub struct Span { at: u64, len: u64 }
+pub const ASSIGN_LEN: u64 = 0xffff_ffff_ffff_ffff // the argument is the assignment node `at`
+
+/// One function call, sourced file or script.
+@derive(Copy)
+pub struct Frame { func: u32, line: u32, source: u32 }
+
+@derive(Copy)
+pub struct Func { node: u32, at: u32, len: u32, line: u32, source: u32, flags: u32 }
+
+/// The open script or string.
+pub struct Input { buf: std.bytes.Bytes, p: Parse, fd: i64, ended: bool, bytewise: bool, start: u64 }
+
+/// A descriptor the shell moved away while a redirection lasts.
+@derive(Copy)
+pub struct Moved { fd: i64, kept: i64, ofd: i64, obase: u64, efd: i64 }
+
+@derive(Copy)
+pub struct Job { pid: i64, status: i32, done: bool, text: u32, len: u32, num: u32, told: bool, group: bool }
+
+// Why commands stop
+pub const J_NONE: u32 = 0
+pub const J_BREAK: u32 = 1
+pub const J_CONTINUE: u32 = 2
+pub const J_RETURN: u32 = 3
+pub const J_EXIT: u32 = 4
+pub const J_AWAY: u32 = 5 // a real process has taken over this subshell
+pub const J_LINE: u32 = 6 // an error that ends the whole line
+
+@derive(Copy)
+pub struct Options {
+    errexit: bool, nounset: bool, xtrace: bool, noglob: bool, noexec: bool, verbose: bool, allexport: bool, noclobber: bool, pipefail: bool, posix: bool
+    monitor: bool, notify: bool, hashall: bool, braces: bool, physical: bool, functrace: bool, errtrace: bool, ignoreeof: bool, privileged: bool, keyword: bool, onecmd: bool, vi: bool, emacs: bool, history: bool, histexpand: bool
+    nullglob: bool, failglob: bool, dotglob: bool, globstar: bool, extglob: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit: bool, xpg_echo: bool, shift_verbose: bool, sourcepath: bool, patsub: bool, globasciiranges: bool, localvar_inherit: bool, localvar_unset: bool
+}
+
+pub struct Sh {
+    c: Code
+    heap: Heap
+    vars: Vec<Var>
+    arrs: Vec<Arr>
+    arr_free: Vec<u32>
+    saves: Vec<Save>
+    funcs: Vec<Func>
+    frames: Vec<Frame>
+    tmp: std.bytes.Bytes
+    mk: std.bytes.Bytes
+    args: Vec<Span>
+    pat: std.bytes.Bytes
+    out: std.bytes.Bytes
+    ofd: i64 // where builtins write: a descriptor, or -1 for the substitution being gathered
+    obase: u64 // where its part of `out` begins
+    efd: i64
+    ifd: i64
+    lazy: u32 // 1: output may wait a little; 2: only when nobody looks at the status
+    waited: u32
+    moved: Vec<Moved>
+    // Reading from a descriptor
+    rfd: i64
+    rbuf: std.bytes.Bytes
+    rpos: u64
+    rkind: u32
+    // Parameters: words of the caller, or values of its own after `set`
+    zero: std.bytes.Bytes
+    pos_at: u64
+    pos_n: u64
+    pos_own: bool
+    pos: Vec<Val>
+    status: i32
+    line: u32
+    jump: u32
+    jn: u32
+    loops: u32
+    quiet: u32
+    depth: u32 // function calls
+    sourced: u32
+    virt: u32
+    virts: u32
+    sub: u32
+    away: i64
+    real: bool // this process is a subshell
+    pid: i64
+    ppid: i64
+    last_bg: i64
+    pipe_r: i64 // the pipe of the substitution being gathered, once a program needs it
+    pipe_w: i64
+    cwd: std.bytes.Bytes
+    home_fd: i64
+    o: Options
+    ifs: [u8; 256]
+    ifs_first: u8
+    ifs_none: bool
+    utf8: bool
+    envp: std.bytes.Bytes
+    envat: Vec<u64>
+    env_old: bool
+    pipestatus: Vec<i32>
+    jobs: Vec<Job>
+    traps: Vec<u32> // by signal: the text's place in `trap_text`, or NONE
+    trap_text: Vec<std.bytes.Bytes>
+    in_trap: bool
+    err_trap: bool
+    paths: Vec<std.bytes.Bytes> // where hashed programs are
+    hits: Vec<u32>
+    aliases: Vec<std.bytes.Bytes>
+    dirs: Vec<std.bytes.Bytes>
+    sources: Vec<std.bytes.Bytes>
+    source: u32
+    aerr: bool
+    amsg: bool
+    adepth: u32
+    seed: u32
+    seconds: i64
+    started: i64
+    opt_at: u64
+    keep_code: bool
+    interactive: bool
+    login: bool
+    how: u8 // c: -c, s: standard input, f: a file
+    last_arg: Val
+    match_at: u64
+    cond_err: bool
+    tail: bool // nothing comes after the command that runs now
+    execfail: bool
+    errline: std.bytes.Bytes
+    ps4_deep: bool
+    procs: Vec<i64> // descriptors of process substitutions, to be closed after the command
+    lineno_base: u32
+    cmd_node: u32
+    subst_status: bool
+    trap_line: u32
+    last_dyn: Val
+    away_cwd: std.bytes.Bytes
+    pin: i64 // for the program that starts next: its input and output in a pipeline, and whether to wait for it
+    pout: i64
+    nowait: bool
+    background: bool
+    started_pid: i64
+    argbuf: std.bytes.Bytes
+    argptr: Vec<u64>
+    out_name: u32
+    out_line: u32
+    parse_line: u32
+    no_exec: bool
+    dollar_line: u32
+    exiting: bool
+    devnull: i64
+    killed: std.bytes.Bytes
+    pbuf: std.bytes.Bytes
+    born: i64
+    linebuf: std.bytes.Bytes
+    peek_r: i64
+    peek_w: i64
+    read_err: i64
+    fork_ok: bool
+}

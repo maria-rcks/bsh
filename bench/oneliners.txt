@@ -1,0 +1,343 @@
+# Short commands like the ones people and agents type. Written for this benchmark. Each line is one `-c`, run in a small
+# made-up project (bench/setup.py makes it). Lines before "== bash" run in any POSIX shell.
+== posix
+ls
+ls src
+ls -1 src | wc -l
+ls -a | sort
+cat README.md
+cat README.md | head -3
+head -n 5 src/main.c
+tail -n 5 src/main.c
+sed -n '1,10p' src/main.c
+sed -n 3p src/util.c
+wc -l src/*.c
+wc -l < src/main.c
+cat src/*.c | wc -l
+grep -n main src/main.c
+grep -rn TODO src
+grep -rl include src | sort
+grep -c return src/util.c
+grep -i error logs/app.log | tail -5
+grep -v '^#' conf/app.conf
+grep -E '^(name|port)=' conf/app.conf
+find . -name '*.c' | sort
+find src -type f -name '*.h' | sort | head -5
+find . -type d | sort
+find logs -name '*.log' -exec wc -l {} +
+echo hello
+echo "hello   world"
+echo 'single $HOME'
+echo a b c | tr ' ' '\n'
+printf '%s\n' one two three
+printf '%d items\n' 42
+printf '%-10s|%5d|\n' name 7
+cd src && ls
+cd src && pwd | sed 's,.*/,,'
+cd src; ls *.c
+(cd src && ls | wc -l); ls | wc -l
+cd nowhere 2>/dev/null || echo missing
+test -f README.md && echo yes
+test -d nope || echo no
+[ -f Makefile ] && echo has make
+[ -s logs/app.log ] && echo not empty
+[ 3 -gt 2 ] && echo bigger
+[ "$HOME" != "" ] && echo home set
+if [ -d src ]; then echo dir; else echo none; fi
+if grep -q main src/main.c; then echo found; fi
+if ! grep -q zebra src/main.c; then echo no zebra; fi
+for f in src/*.c; do echo $f; done
+for f in src/*.c; do echo "$(basename $f) $(wc -l < $f)"; done
+for f in src/*.c; do echo "${f##*/}"; done
+for i in 1 2 3; do echo $i; done
+for i in 1 2 3; do echo "line $i"; done | tail -1
+for d in src logs conf; do echo "$d: $(ls $d | wc -l)"; done
+for f in *; do [ -d "$f" ] && echo "$f/"; done
+i=0; while [ $i -lt 5 ]; do echo $i; i=$((i+1)); done
+while read -r l; do echo "> $l"; done < conf/app.conf
+cat conf/app.conf | while IFS='=' read -r k v; do echo "$k is $v"; done
+cut -d, -f1 data/people.csv
+cut -d, -f2 data/people.csv | sort | uniq -c | sort -rn
+cut -d: -f1 data/passwd | sort
+awk -F, '{print $2}' data/people.csv | sort -u
+awk '{s+=$1} END {print s}' data/numbers.txt
+awk 'NR>1 && $3>30' FS=, data/people.csv
+awk 'length > 60' src/main.c | head -3
+sort data/numbers.txt | head -3
+sort -n data/numbers.txt | tail -3
+sort -t, -k3 -n data/people.csv | head -4
+sort -u data/words.txt | wc -l
+uniq -c data/words.txt | head -4
+tr a-z A-Z < data/words.txt | head -2
+tr -d '\r' < data/words.txt | wc -c
+tr -s ' ' < README.md | head -2
+x=5; echo $((x*2))
+echo $((7/2)) $((7%2)) $((1<<4))
+echo $(( (3+4)*5 ))
+n=$(wc -l < data/words.txt); echo $((n+1))
+name=world; echo "hello $name"
+name=world; echo "hello ${name}s"
+f=archive.tar.gz; echo ${f%.gz} ${f%%.*} ${f#*.} ${f##*.}
+p=/usr/local/bin/tool; echo ${p##*/} ${p%/*}
+echo ${UNSET_THING:-default}
+echo ${UNSET_THING:+set}end
+s=hello; echo ${#s}
+set -- a b c; echo $# $1 $3
+set -- a b c; shift; echo "$@"
+set -- "a b" c; for x in "$@"; do echo "[$x]"; done
+set -- "a b" c; for x in $*; do echo "[$x]"; done
+set -e; false || true; echo still here
+set -e; true && echo fine; echo after
+set -u; echo ${NOPE-unset}
+set -eu; x=1; echo $x
+sh -c 'exit 3'; echo $?
+false; echo $?
+true && echo a || echo b
+false && echo a || echo b
+! true; echo $?
+exit 0
+exit 7
+ls nowhere 2>/dev/null; echo $?
+ls nowhere 2>&1 | wc -l
+ls src >/dev/null 2>&1 && echo ok
+echo to stderr >&2
+{ echo one; echo two; } | wc -l
+{ echo out; echo err >&2; } 2>/dev/null
+( echo sub; exit 4 ); echo $?
+echo one > tmp/a; cat tmp/a
+echo one > tmp/b; echo two >> tmp/b; cat tmp/b
+printf 'b\na\n' > tmp/c; sort tmp/c -o tmp/c; cat tmp/c
+mkdir -p tmp/x/y/z && ls tmp/x/y
+touch tmp/new && ls tmp/new && rm tmp/new
+cp README.md tmp/copy && cmp README.md tmp/copy && echo same
+mv tmp/copy tmp/moved 2>/dev/null; ls tmp/moved 2>/dev/null | wc -l
+rm -rf tmp/x; ls tmp | wc -l > /dev/null
+ln -sf ../README.md tmp/link && readlink tmp/link
+diff src/util.h src/util.h && echo no change
+diff conf/app.conf conf/other.conf | head -4
+command -v sh
+command -v nothing_here || echo not found
+command -v ls >/dev/null && echo have ls
+type cd >/dev/null && echo builtin
+echo "$(echo nested $(echo deeper))"
+echo `echo old style`
+today=$(date +%Y); [ "$today" -gt 2000 ] && echo modern
+v=$(cat conf/app.conf | grep '^port' | cut -d= -f2); echo "port $v"
+v=$(sed -n 's/^name=//p' conf/app.conf); echo "$v"
+eval "x=9"; echo $x
+x='a b   c'; echo $x; echo "$x"
+x='*.md'; echo $x; echo "$x"
+echo *.md
+echo src/*.h
+echo nothing*here
+echo src/[mu]*.c
+echo {a,b} | wc -w
+echo a\ b "c d" 'e f'
+echo "tab	here"
+echo "quote \" inside"
+echo 'it'\''s'
+echo "a\\b"
+echo $'x' | wc -l
+cat <&- 2>/dev/null; echo $?
+case README.md in *.md) echo markdown;; *) echo other;; esac
+case $(uname) in Linux) echo linux;; Darwin) echo mac;; esac
+f() { echo "f got $1"; }; f x
+f() { return 3; }; f; echo $?
+f() { echo $#; }; f a "b c" d
+greet() { for n in "$@"; do echo "hi $n"; done; }; greet ann bob
+yes | head -3
+seq 5 | tail -2
+seq 1 10 | paste -sd+ -
+seq 3 | while read n; do echo $((n*n)); done
+seq 10 | sed -n '3,5p'
+echo abc | sed 's/b/X/'
+echo a.b.c | tr . /
+echo "3 4" | { read a b; echo $((a+b)); }
+echo x | cat -n
+echo hello | wc -c
+echo hello | cut -c2-4
+echo hello world | awk '{print $2}'
+echo hello | grep -o l | wc -l
+basename src/main.c .c
+dirname src/main.c
+expr 3 + 4
+date +%s | grep -qE '^[0-9]+$' && echo number
+env | grep -c '^PATH='
+FOO=bar env | grep '^FOO='
+FOO=bar; export FOO; sh -c 'echo $FOO'
+FOO=bar sh -c 'echo $FOO'; echo "[$FOO]"
+unset FOO; echo "[$FOO]"
+export A=1 B=2; echo $A$B
+readonly R=1; echo $R
+pwd >/dev/null; echo $?
+umask 022; umask
+trap 'echo bye' EXIT; echo work
+trap '' INT; echo ignored
+sleep 0; echo slept
+true & wait; echo waited
+(sleep 0; echo bg) & wait; echo done
+git log --oneline | head -3
+git status --short
+git rev-parse --abbrev-ref HEAD
+git diff --stat HEAD~1 | tail -1
+git log --format=%s -n 2
+git ls-files | wc -l
+git show HEAD:README.md | head -2
+git branch --list | wc -l
+git log --oneline -- src | wc -l
+cd src && git ls-files | head -2
+xargs -n1 echo < data/words.txt | head -2
+find src -name '*.c' | xargs wc -l | tail -1
+find src -name '*.c' -print0 | xargs -0 grep -l main
+ls src | grep '\.c$' | sed 's/\.c$//'
+ls -l README.md | awk '{print $5}'
+du -s src >/dev/null && echo measured
+stat -c %s README.md
+file=README.md; [ -r "$file" ] && [ ! -x "$file" ] && echo plain
+md5sum README.md | cut -c1-8
+base64 < data/words.txt | head -1
+od -c data/words.txt | head -1
+tee tmp/tee < data/words.txt | wc -l
+comm -12 data/sorted1.txt data/sorted2.txt
+join data/sorted1.txt data/sorted2.txt | head -2
+nl -ba src/main.c | sed -n '5,8p'
+head -c 20 README.md; echo
+cat src/main.c src/util.c | grep -c ';'
+grep -n 'int ' src/*.c | cut -d: -f1 | sort | uniq -c
+tail -n +2 data/people.csv | cut -d, -f3 | sort -n | head -1
+cat logs/*.log | grep ERROR | cut -d' ' -f3 | sort | uniq -c
+sed 's/#.*//' conf/app.conf | grep -v '^$'
+sed -e 's/a/A/g' -e 's/b/B/g' data/words.txt | head -2
+test "$(cat conf/app.conf | wc -l)" -gt 2 && echo long enough
+echo "$(cd src && ls | head -1)"
+if [ -f a ] || [ -f README.md ]; then echo either; fi
+[ -z "$NOPE" ] && echo empty
+[ -n "x" ] && [ "a" = "a" ] && echo both
+x=3; [ $x -ge 1 ] && [ $x -le 5 ] && echo in range
+x=1; x=$((x+1)); x=$((x+1)); echo $x
+a=1 b=2; echo $a $b
+IFS=,; set -- $(head -n 2 data/people.csv | tail -1); echo $2
+echo a; echo b; echo c
+printf 'a\tb\n' | cut -f2
+printf '%s=%s\n' k v k2 v2
+printf '%x %o %c\n' 255 8 z
+printf '\101\n'
+nohup true >/dev/null 2>&1; echo $?
+kill -0 $$ && echo alive
+echo $$ | grep -qE '^[0-9]+$' && echo pid
+wait; echo $?
+: ; echo colon
+== bash
+[[ -f README.md ]] && echo yes
+[[ README.md == *.md ]] && echo markdown
+[[ abc =~ ^a(.)c$ ]] && echo ${BASH_REMATCH[1]}
+[[ -d src && -f Makefile ]] && echo project
+[[ ! -e nope ]] && echo gone
+[[ 10 -gt 9 ]] && echo more
+[[ a < b ]] && echo before
+if [[ $OSTYPE == linux* ]]; then echo linux; fi
+echo {1..5}
+echo {a..e}
+echo {01..03}
+echo file{1,2,3}.txt
+echo {a,b}{1,2}
+mkdir -p tmp/{one,two} && ls -d tmp/one tmp/two
+for i in {1..3}; do echo $i; done
+for ((i=0;i<3;i++)); do echo $i; done
+for f in src/*.{c,h}; do echo "$f"; done
+a=(x y z); echo ${a[1]} ${#a[@]}
+a=(x y z); for v in "${a[@]}"; do echo "$v"; done
+a=(1 2 3); a+=(4); echo "${a[@]}"
+a=(x y z); echo "${a[@]:1}"
+a=(x y z); echo "${!a[@]}"
+a=("a b" c); printf '<%s>\n' "${a[@]}"
+files=(src/*.c); echo ${#files[@]}
+declare -A m; m[k]=v; m[j]=w; echo ${m[k]}${m[j]}
+declare -A m=([a]=1 [b]=2); echo $((m[a]+m[b]))
+mapfile -t l < data/words.txt; echo ${#l[@]} ${l[0]}
+readarray -t l < <(ls src); echo "${l[0]}"
+read -r a b <<< "one two"; echo $b
+IFS=, read -r n c a <<< "ann,oslo,31"; echo "$n is $a"
+IFS=: read -ra p <<< "/bin:/usr/bin"; echo ${#p[@]}
+while read -r l; do echo "- $l"; done < <(head -2 data/words.txt)
+grep main <<< "int main"
+cat <<< "here string"
+wc -w <<< "one two three"
+x=hello; echo ${x^} ${x^^} ${x:1:3}
+x=HELLO; echo ${x,,}
+x=a-b-c; echo ${x//-/_}
+x=a-b-c; echo ${x/-/_}
+x=file.txt; echo ${x/%.txt/.md}
+x=hello; echo ${x: -2}
+x="a b"; echo ${x@Q}
+v=x; x=5; echo ${!v}
+((3 > 2)) && echo true
+((x = 5 * 3)); echo $x
+x=5; ((x++)); echo $x
+x=5; ((x += 10)); echo $x
+echo $((2**10))
+echo $((0xff)) $((8#17)) $((2#101))
+let x=3+4; echo $x
+set -o pipefail; false | true; echo $?
+set -o pipefail; grep zebra README.md | cat; echo $?
+set -euo pipefail; x=$(echo ok); echo "$x"
+set -euo pipefail; for f in src/*.c; do wc -l < "$f"; done
+false | true | false; echo "${PIPESTATUS[@]}"
+ls nowhere &>/dev/null; echo $?
+ls nowhere src |& grep -c main
+echo x &> tmp/amp; cat tmp/amp
+diff <(ls src) <(ls src) && echo same
+diff <(sort data/sorted1.txt) <(sort data/sorted2.txt) | head -2
+comm -12 <(sort data/words.txt | uniq) <(sort data/sorted1.txt) | wc -l
+paste <(echo a) <(echo b)
+function f { echo "f $1"; }; f x
+f() { local x=1; echo $x; }; x=0; f; echo $x
+f() { local -a a=(1 2); echo ${#a[@]}; }; f
+f() { local -n r=$1; r=5; }; f y; echo $y
+printf -v s '%03d' 7; echo $s
+printf '%q\n' "a b"
+printf '%s\n' {1..3} | paste -sd,
+printf '%(%Y)T\n' 0
+echo -e 'a\tb'
+echo -n x; echo y
+echo $'tab\there'
+echo "${BASH_VERSION%%.*}"
+echo "$BASH_SUBSHELL"; (echo "$BASH_SUBSHELL")
+type -t cd; type -t ls; type -t if
+type -P sh >/dev/null && echo found
+shopt -s nullglob; echo nothing*here; echo end
+shopt -s globstar; echo **/*.h
+shopt -s extglob; echo src/!(*.h)
+shopt -s dotglob; echo .g* | wc -w
+shopt -s nocasematch; [[ ABC == abc ]] && echo same
+compgen -c 2>/dev/null | head -c 0; echo ok
+declare -i n=5; n+=3; echo $n
+declare -r c=1; echo $c
+declare -x E=1; env | grep '^E='
+declare -p BASH_VERSINFO >/dev/null && echo array
+trap 'echo err' ERR; false; echo after
+trap 'echo bye' EXIT; exit 2
+set -x; echo traced
+set -- a b c; echo "${@:2}"
+set -- a b c; echo "${!#}"
+set -- a b c; echo "${*: -1}"
+time -p true 2>/dev/null; echo $?
+{ time true; } 2>/dev/null; echo $?
+until [[ $((++n)) -ge 3 ]]; do :; done; echo $n
+select x in a b; do echo $x; break; done <<< 1 2>/dev/null
+case abc in a*) echo one;;& *c) echo two;; esac
+case a in a) echo one;& b) echo two;; esac
+coproc cat; echo hi >&${COPROC[1]}; read -r l <&${COPROC[0]}; echo $l
+exec 3<README.md; read -r l <&3; echo "$l"; exec 3<&-
+exec {fd}<README.md; read -r l <&$fd; echo "$l"
+read -t 0.01 x < /dev/zero; echo $?
+read -n 3 x <<< abcdef; echo $x
+read -d : x <<< a:b; echo $x
+test -v HOME && echo set
+[ -v NOPE ] || echo unset
+unset -f nope; echo $?
+hash -r; echo $?
+pushd src >/dev/null; ls | head -1; popd >/dev/null; ls | head -1
+x=(src/*); echo "${x[0]##*/}"
+echo "${PATH//:/ }" | wc -w | grep -q . && echo split
+for v in "${!BASH_VERS@}"; do echo $v; done

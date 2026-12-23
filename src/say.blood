@@ -1,0 +1,540 @@
+/// Messages, and text written so that a shell can read it back.
+namespace bsh
+
+/// Writes to where errors go, after everything printed so far.
+pub fn err_text(mut sh: Sh, t: [u8]) needs { Sys } {
+    if sh.efd == -1 {
+        // Errors go into the substitution, in front of anything a redirected builtin is still gathering.
+        if sh.ofd == -1 { sh.out.push_bytes(t) } else {
+            settle(mut sh)
+            sh.out.push_bytes(t)
+            sh.obase = sh.out.len()
+        }
+        return
+    }
+    settle(mut sh)
+    if sh.efd >= 0 { let _ = write_all(sh.efd, t) }
+}
+
+/// `name: line N: message`
+pub fn complain(mut sh: Sh, m: [u8]) needs { Sys } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(if sh.source == 0 { sh.zero.view_of() } else { sh.sources[sh.source.to_u64()].view_of() })
+    if !sh.interactive {
+        b.push_str(": line ")
+        b.push_u64(sh.line.to_u64())
+    }
+    b.push_str(": ")
+    b.push_bytes(m)
+    b.push_byte('\n')
+    err_text(mut sh, b)
+}
+
+pub fn complain_name(mut sh: Sh, id: u32, m: str) needs { Sys } {
+    let b = bytes_of(sh.c.name(id))
+    b.push_str(m)
+    complain(mut sh, b)
+}
+
+pub fn flush_err_name(mut sh: Sh, a: str, id: u32, m: str) needs { Sys } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(a)
+    b.push_bytes(sh.c.name(id))
+    b.push_str(m)
+    complain(mut sh, b)
+}
+
+/// `name: line N: command: what: message`
+pub fn complain_at(mut sh: Sh, cmd: str, what: [u8], m: str) needs { Sys } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(cmd)
+    b.push_str(": ")
+    b.push_bytes(what)
+    b.push_str(m)
+    complain(mut sh, b)
+}
+
+/// Something bash can do and bsh can't yet. Nothing of the command has run; the shell stops.
+pub fn refuse(mut sh: Sh, what: str) -> i32 needs { Sys } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("bsh can't do this yet: ")
+    b.push_str(what)
+    complain(mut sh, b)
+    sh.status = 125
+    sh.jump = J_EXIT
+    sh.no_exec = true
+    125
+}
+
+priv fn control(b: [u8], utf8: bool) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        let ch = b[i]
+        if ch < 32 || ch == 127 { return true }
+        if ch >= 0x80 {
+            let n = char_len(b, i, utf8)
+            if n == 1 { return true }
+            i += n
+        } else { i += 1 }
+    }
+    false
+}
+
+/// $'..'
+pub fn quote_ansi(mut o: std.bytes.Bytes, b: [u8]) {
+    o.push_str("$$'")
+    let i: u64 = 0
+    while i < b.len() {
+        let ch = b[i]
+        let n = char_len(b, i, true)
+        if n > 1 { o.push_bytes(b[i..i + n]) } else {
+            match ch {
+                7 => o.push_str("\\a"), 8 => o.push_str("\\b"), 9 => o.push_str("\\t"), 10 => o.push_str("\\n"), 11 => o.push_str("\\v"), 12 => o.push_str("\\f"), 13 => o.push_str("\\r"), 27 => o.push_str("\\E"),
+                '\\' => o.push_str("\\\\"), '\'' => o.push_str("\\'"),
+                _ => if ch < 32 || ch >= 127 {
+                    o.push_byte('\\')
+                    o.push_byte('0' + (ch >> 6))
+                    o.push_byte('0' + ((ch >> 3) & 7))
+                    o.push_byte('0' + (ch & 7))
+                } else { o.push_byte(ch) }
+            }
+        }
+        i += n
+    }
+    o.push_byte('\'')
+}
+
+/// '..', with a quote inside written as '\''
+pub fn quote_single(mut o: std.bytes.Bytes, b: [u8]) {
+    o.push_byte('\'')
+    for ch in b { if ch == '\'' { o.push_str("'\\''") } else { o.push_byte(ch) } }
+    o.push_byte('\'')
+}
+
+/// ${x@Q}
+pub fn quote_value(mut o: std.bytes.Bytes, b: [u8]) { if control(b, true) { quote_ansi(mut o, b) } else { quote_single(mut o, b) } }
+
+/// As `declare -p` writes values.
+pub fn quote_double(mut o: std.bytes.Bytes, b: [u8]) {
+    if control(b, true) {
+        quote_ansi(mut o, b)
+        return
+    }
+    o.push_byte('"')
+    for ch in b {
+        if ch == '"' || ch == '\\' || ch == '$' || ch == '`' { o.push_byte('\\') }
+        o.push_byte(ch)
+    }
+    o.push_byte('"')
+}
+
+priv fn needs_quotes(b: [u8]) -> bool {
+    if b.len() == 0 { return true }
+    for i in 0..b.len() {
+        let ch = b[i]
+        if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\'' || ch == '"' || ch == '\\' || ch == '|' || ch == '&' || ch == ';' || ch == '(' || ch == ')' || ch == '<' || ch == '>' || ch == '!' || ch == '{' || ch == '}' || ch == '*' || ch == '[' || ch == '?' || ch == ']' || ch == '^' || ch == '$' || ch == '`' { return true }
+        if ch == '#' && i == 0 { return true }
+        if ch == '~' && (i == 0 || b[i - 1] == '=' || b[i - 1] == ':') { return true }
+    }
+    false
+}
+
+/// As `set` lists values and `set -x` writes words: quotes only where they are needed.
+pub fn quote_if(mut o: std.bytes.Bytes, b: [u8]) {
+    if b.len() == 0 { o.push_str("''") } else if control(b, true) { quote_ansi(mut o, b) } else if needs_quotes(b) { quote_single(mut o, b) } else { o.push_bytes(b) }
+}
+
+/// printf %q
+pub fn quote_back(mut o: std.bytes.Bytes, b: [u8]) {
+    if b.len() == 0 {
+        o.push_str("''")
+        return
+    }
+    if control(b, true) {
+        quote_ansi(mut o, b)
+        return
+    }
+    for i in 0..b.len() {
+        let ch = b[i]
+        let bad = ch == ' ' || ch == '\'' || ch == '"' || ch == '\\' || ch == '|' || ch == '&' || ch == ';' || ch == '(' || ch == ')' || ch == '<' || ch == '>' || ch == '!' || ch == '{' || ch == '}' || ch == '*' || ch == '[' || ch == '?' || ch == ']' || ch == '^' || ch == '$' || ch == '`' || ch == ','
+        if bad || (ch == '#' && i == 0) || (ch == '~' && (i == 0 || b[i - 1] == '=' || b[i - 1] == ':')) { o.push_byte('\\') }
+        o.push_byte(ch)
+    }
+}
+
+// Attributes and `declare -p`
+
+pub fn attribute_letters(mut o: std.bytes.Bytes, f: u32) {
+    if (f & F_ARR) != 0 { o.push_byte('a') }
+    if (f & F_ASSOC) != 0 { o.push_byte('A') }
+    if (f & F_INT) != 0 { o.push_byte('i') }
+    if (f & F_REF) != 0 { o.push_byte('n') }
+    if (f & F_RO) != 0 { o.push_byte('r') }
+    if (f & F_EXPORT) != 0 { o.push_byte('x') }
+    if (f & F_LOWER) != 0 { o.push_byte('l') }
+    if (f & F_UPPER) != 0 { o.push_byte('u') }
+}
+
+/// ( .. ) with the elements of an array, as `declare -p` and `set` write it.
+pub fn push_elements(mut sh: Sh, id: u32) needs { Sys } {
+    let l = list_of(mut sh, id, false)
+    let assoc = (sh.vars[id.to_u64()].flags & F_ASSOC) != 0
+    sh.tmp.push_byte('(')
+    for i in 0..l.n {
+        if i > 0 && !assoc { sh.tmp.push_byte(' ') }
+        sh.tmp.push_byte('[')
+        let v = UNSET
+        if l.kind == L_VALS {
+            let k = place_key(sh, l.arr, l.places[i])
+            let b = std.bytes.Bytes.new()
+            push_val(mut b, sh.heap, k)
+            if assoc && (needs_quotes(b) || b.len() == 0) { quote_double(mut sh.tmp, b) } else { sh.tmp.push_bytes(b) }
+            v = sh.arrs[l.arr.to_u64()].vals[l.places[i].to_u64()]
+        } else { sh.tmp.push_u64(i) }
+        sh.tmp.push_str("]=")
+        let b = std.bytes.Bytes.new()
+        if l.kind == L_VALS { push_val(mut b, sh.heap, v) } else {
+            let m = sh.tmp.len()
+            push_dyn_item(mut sh, id, i)
+            b.push_bytes(sh.tmp.view_of()[m..])
+            sh.tmp.truncate(m)
+        }
+        quote_double(mut sh.tmp, b)
+        if assoc { sh.tmp.push_byte(' ') }
+    }
+    sh.tmp.push_byte(')')
+}
+
+/// `declare -x name="value"`, at the end of `sh.tmp`.
+pub fn declare_text(mut sh: Sh, id: u32) needs { Sys } {
+    let f = sh.vars[id.to_u64()].flags
+    if is_dyn_array(id) { f |= F_ARR }
+    sh.tmp.push_str("declare -")
+    let at = sh.tmp.len()
+    attribute_letters(mut sh.tmp, f)
+    if sh.tmp.len() == at { sh.tmp.push_byte('-') }
+    sh.tmp.push_byte(' ')
+    sh.tmp.push_bytes(sh.c.name(id))
+    let v = sh.vars[id.to_u64()]
+    if v.arr != NONE || ((f & F_DYN) != 0 && is_dyn_array(id)) {
+        if v.arr != NONE && sh.arrs[v.arr.to_u64()].count == 0 && (f & F_DECL) == 0 { return }
+        sh.tmp.push_byte('=')
+        push_elements(mut sh, id)
+        return
+    }
+    let b = std.bytes.Bytes.new()
+    if (f & F_DYN) != 0 {
+        let m = sh.tmp.len()
+        let _ = push_dynamic(mut sh, id)
+        b.push_bytes(sh.tmp.view_of()[m..])
+        sh.tmp.truncate(m)
+    } else if v.val.tag == TAG_UNSET { return } else { push_val(mut b, sh.heap, v.val) }
+    sh.tmp.push_byte('=')
+    quote_double(mut sh.tmp, b)
+}
+
+/// ${a[*]@K}
+pub fn pairs_text(mut sh: Sh, id: u32) needs { Sys } {
+    let l = list_of(mut sh, id, false)
+    for i in 0..l.n {
+        if i > 0 { sh.tmp.push_byte(' ') }
+        if l.kind != L_VALS { continue }
+        let b = std.bytes.Bytes.new()
+        push_val(mut b, sh.heap, place_key(sh, l.arr, l.places[i]))
+        sh.tmp.push_bytes(b)
+        sh.tmp.push_byte(' ')
+        b.clear()
+        push_val(mut b, sh.heap, sh.arrs[l.arr.to_u64()].vals[l.places[i].to_u64()])
+        quote_double(mut sh.tmp, b)
+    }
+}
+
+/// ${x@A}
+pub fn assign_text(mut sh: Sh, id: u32, v: [u8], set: bool) {
+    let f = sh.vars[id.to_u64()].flags & (F_INT | F_REF | F_RO | F_EXPORT | F_LOWER | F_UPPER | F_ARR | F_ASSOC)
+    if f != 0 {
+        sh.tmp.push_str("declare -")
+        attribute_letters(mut sh.tmp, f)
+        sh.tmp.push_byte(' ')
+    }
+    if !set && f == 0 { return }
+    sh.tmp.push_bytes(sh.c.name(id))
+    if set {
+        sh.tmp.push_byte('=')
+        quote_value(mut sh.tmp, v)
+    }
+}
+
+// Where a call came from
+
+pub fn frame_count(sh: Sh) -> u64 { sh.frames.len() + (if sh.how == 'f' { 1 } else { 0 }) }
+
+priv fn frame(sh: Sh, i: u64) -> Option<Frame> {
+    let n = sh.frames.len()
+    if i < n { .Some(sh.frames[n - 1 - i]) } else { .None }
+}
+
+pub fn push_frame_name(mut sh: Sh, i: u64) {
+    if frame(sh, i) is .Some(f) { if f.func == NONE { sh.tmp.push_str("source") } else { sh.tmp.push_bytes(sh.c.name(f.func)) } } else if i == sh.frames.len() && sh.how == 'f' { sh.tmp.push_str("main") }
+}
+pub fn push_frame_source(mut sh: Sh, i: u64) {
+    if frame(sh, i) is .Some(f) { if f.source == 0 && sh.how != 'f' { sh.tmp.push_str("environment") } else { sh.tmp.push_bytes(sh.sources[f.source.to_u64()]) } } else if i == sh.frames.len() && sh.how == 'f' { sh.tmp.push_bytes(sh.sources[0]) }
+}
+pub fn push_frame_line(mut sh: Sh, i: u64) {
+    if frame(sh, i) is .Some(f) { sh.tmp.push_u64(f.line.to_u64()) } else if i == sh.frames.len() { sh.tmp.push_byte('0') }
+}
+
+// set -x
+
+priv fn trace_start(mut sh: Sh) -> std.bytes.Bytes needs { Sys } {
+    let o = std.bytes.Bytes.new()
+    let v = sh.vars[V_PS4.to_u64()].val
+    if v.tag == TAG_UNSET || sh.ps4_deep { return o }
+    let p = bytes_of(sh.heap.view(v))
+    let status = sh.status
+    let subst = sh.subst_status
+    if std.bytes.find_byte(p, 0, p.len(), '$') < p.len() || std.bytes.find_byte(p, 0, p.len(), '`') < p.len() {
+        sh.ps4_deep = true
+        prompt_words(mut sh, p, mut o)
+        sh.ps4_deep = false
+    } else { o.push_bytes(p) }
+    sh.status = status
+    sh.subst_status = subst
+    // The first character shows how deep the substitutions go.
+    if o.len() > 0 && sh.sub > 0 {
+        let first = o.byte(0)
+        let t = std.bytes.Bytes.new()
+        for _ in 0..sh.sub { t.push_byte(first) }
+        t.push_bytes(o)
+        return t
+    }
+    o
+}
+
+/// Expands the text of a prompt as if it were in double quotes.
+pub fn prompt_words(mut sh: Sh, p: [u8], mut o: std.bytes.Bytes) needs { Sys } {
+    let q = Parse.new(0, p.len(), sh.line)
+    let mark = sh.c.ops.len()
+    let text = sh.c.text.len()
+    let w = text_word(mut sh.c, mut q, p, M_DOC)
+    grow_vars(mut sh)
+    if w != NONE {
+        let at = sh.tmp.len()
+        let x = sh.o.xtrace
+        sh.o.xtrace = false
+        expand_text(mut sh, w)
+        sh.o.xtrace = x
+        o.push_bytes(sh.tmp.view_of()[at..])
+        sh.tmp.truncate(at)
+    }
+    sh.c.ops.truncate(mark)
+    sh.c.text.truncate(text)
+}
+
+/// ${x@P}: only the escapes that don't need a terminal.
+pub fn prompt_text(mut sh: Sh, v: [u8]) needs { Sys } {
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < v.len() {
+        if v[i] == '\\' && i + 1 < v.len() {
+            i += 1
+            match v[i] {
+                'n' => o.push_byte('\n'), '\\' => o.push_byte('\\'), 'e' => o.push_byte(27), 'a' => o.push_byte(7), 'r' => o.push_byte('\r'), '[' | ']' => {}
+                '$' => o.push_byte(if Sys.sc0(SYS_GETEUID) == 0 { '#' } else { '$' })
+                's' => o.push_str("bash"), 'v' => o.push_str("5.2"), 'V' => o.push_str("5.2.21")
+                'w' => o.push_bytes(sh.cwd)
+                'W' => {
+                    let at = std.bytes.rfind_byte(sh.cwd, '/') ?? 0
+                    o.push_bytes(sh.cwd.view_of()[(if sh.cwd.len() > 1 { at + 1 } else { 0 })..])
+                }
+                _ => {
+                    o.push_byte('\\')
+                    o.push_byte(v[i])
+                }
+            }
+        } else { o.push_byte(v[i]) }
+        i += 1
+    }
+    let r = std.bytes.Bytes.new()
+    prompt_words(mut sh, o, mut r)
+    sh.tmp.push_bytes(r)
+}
+
+pub fn trace_words(mut sh: Sh, am: u64) needs { Sys } {
+    let o = trace_start(mut sh)
+    for i in am..sh.args.len() {
+        if i > am { o.push_byte(' ') }
+        if sh.args[i].len == ASSIGN_LEN {
+            let node = sh.args[i].at.to_u32()
+            o.push_bytes(sh.c.name(sh.c.at(node + 1)))
+            continue
+        }
+        quote_if(mut o, arg(sh, i))
+    }
+    o.push_byte('\n')
+    err_text(mut sh, o)
+}
+
+pub fn trace_assign(mut sh: Sh, a: u32, at: u64) needs { Sys } {
+    let o = trace_start(mut sh)
+    o.push_bytes(sh.c.name(sh.c.at(a + 1)))
+    let sub = sh.c.at(a + 2)
+    if sub != NONE && sub < SUB_JOIN {
+        let e = sh.c.at(sub + 2)
+        o.push_byte('[')
+        if e != NONE { o.push_bytes(sh.c.lit(sh.c.at(e + 3), sh.c.at(e + 4))) }
+        o.push_byte(']')
+    }
+    if (sh.c.at(a) & AF_ADD) != 0 { o.push_byte('+') }
+    o.push_byte('=')
+    if sh.tmp.len() > at { quote_if(mut o, sh.tmp.view_of()[at..]) }
+    o.push_byte('\n')
+    err_text(mut sh, o)
+}
+
+pub fn trace_list(mut sh: Sh, id: u32, am: u64, add: bool) needs { Sys } {
+    let o = trace_start(mut sh)
+    o.push_bytes(sh.c.name(id))
+    if add { o.push_byte('+') }
+    o.push_str("=(")
+    for i in am..sh.args.len() {
+        if i > am { o.push_byte(' ') }
+        quote_if(mut o, arg(sh, i))
+    }
+    o.push_str(")\n")
+    err_text(mut sh, o)
+}
+
+pub fn trace_arith(mut sh: Sh, e: u32) needs { Sys } {
+    let o = trace_start(mut sh)
+    o.push_str("(( ")
+    let at = sh.tmp.len()
+    if sh.c.at(e + 2) != NONE { expand_text(mut sh, sh.c.at(e + 2)) } else { sh.tmp.push_bytes(sh.c.lit(sh.c.at(e + 3), sh.c.at(e + 4))) }
+    o.push_bytes(sh.tmp.view_of()[at..])
+    sh.tmp.truncate(at)
+    o.push_str(" ))\n")
+    err_text(mut sh, o)
+}
+
+pub fn trace_for(mut sh: Sh, n: u32, am: u64, end: u64) needs { Sys } {
+    let o = trace_start(mut sh)
+    o.push_str("for ")
+    o.push_bytes(sh.c.name(sh.c.at(n + 2)))
+    o.push_str(" in")
+    for i in am..end {
+        o.push_byte(' ')
+        quote_if(mut o, arg(sh, i))
+    }
+    o.push_byte('\n')
+    err_text(mut sh, o)
+}
+
+pub fn trace_case(mut sh: Sh, at: u64) needs { Sys } {
+    let o = trace_start(mut sh)
+    o.push_str("case ")
+    quote_if(mut o, sh.tmp.view_of()[at..])
+    o.push_str(" in\n")
+    err_text(mut sh, o)
+}
+
+pub fn trace_cond(mut sh: Sh, op: [u8], a: [u8], b: [u8], one: bool) needs { Sys } {
+    let o = trace_start(mut sh)
+    o.push_str("[[ ")
+    if one {
+        o.push_bytes(op)
+        o.push_byte(' ')
+        quote_if(mut o, a)
+    } else {
+        quote_if(mut o, a)
+        o.push_byte(' ')
+        o.push_bytes(op)
+        o.push_byte(' ')
+        if b.len() == 0 { o.push_str("''") } else { o.push_bytes(b) }
+    }
+    o.push_str(" ]]\n")
+    err_text(mut sh, o)
+}
+
+/// What `time` prints.
+pub fn time_text(mut sh: Sh, real: i64, user: i64, sys: i64, posix: bool) needs { Sys } {
+    let f = std.bytes.Bytes.new()
+    if posix || sh.o.posix { f.push_str("real %2R\nuser %2U\nsys %2S") } else {
+        let v = sh.vars[V_TIMEFORMAT.to_u64()].val
+        if v.tag == TAG_UNSET { f.push_str("\nreal\t%3lR\nuser\t%3lU\nsys\t%3lS") } else { push_val(mut f, sh.heap, v) }
+        if f.len() == 0 { return }
+    }
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let b = f.view_of()
+    while i < b.len() {
+        if b[i] != '%' || i + 1 >= b.len() {
+            o.push_byte(b[i])
+            i += 1
+            continue
+        }
+        i += 1
+        if b[i] == '%' {
+            o.push_byte('%')
+            i += 1
+            continue
+        }
+        let prec: i64 = 3
+        let long = false
+        if is_digit(b[i]) {
+            prec = (b[i] - '0').to_i64()
+            if prec > 3 { prec = 3 }
+            i += 1
+        }
+        if i < b.len() && b[i] == 'l' {
+            long = true
+            i += 1
+        }
+        if i >= b.len() { break }
+        if b[i] == 'P' {
+            let v = if real > 0 { (user + sys) * 10000 / real } else { 0 }
+            push_fraction(mut o, v * 10000, 2)
+        } else { push_seconds(mut o, if b[i] == 'R' { real } else if b[i] == 'U' { user } else { sys }, prec, long) }
+        i += 1
+    }
+    o.push_byte('\n')
+    err_text(mut sh, o)
+}
+
+priv fn push_seconds(mut o: std.bytes.Bytes, us: i64, prec: i64, long: bool) {
+    let v = us
+    if long {
+        o.push_i64(v / 60000000)
+        o.push_byte('m')
+        v = v % 60000000
+    }
+    push_fraction(mut o, v, prec)
+    if long { o.push_byte('s') }
+}
+
+priv fn push_fraction(mut o: std.bytes.Bytes, us: i64, prec: i64) {
+    o.push_i64(us / 1000000)
+    if prec == 0 { return }
+    o.push_byte('.')
+    let t = std.bytes.Bytes.new()
+    t.push_i64(us % 1000000 + 1000000)
+    o.push_bytes(t.view_of()[1..1 + prec.to_u64()])
+}
+
+pub fn say_killed(mut sh: Sh, pid: i64, raw: i32) needs { Sys } {
+    let m = std.bytes.Bytes.new()
+    m.push_i64(pid)
+    m.push_byte(' ')
+    let s = signal_text(raw & 0x7f)
+    m.push_str(s)
+    for _ in s.len()..(if s.len() < 24 { 24 } else { s.len() }) { m.push_byte(' ') }
+    if (raw & 0x80) != 0 { m.push_str("(core dumped) ") }
+    m.push_bytes(sh.killed)
+    complain(mut sh, m)
+}
+
+pub fn signal_text(s: i32) -> str {
+    match s {
+        1 => "Hangup", 3 => "Quit", 4 => "Illegal instruction", 5 => "Trace/breakpoint trap", 6 => "Aborted", 7 => "Bus error", 8 => "Floating point exception", 9 => "Killed", 10 => "User defined signal 1",
+        11 => "Segmentation fault", 12 => "User defined signal 2", 14 => "Alarm clock", 15 => "Terminated", 16 => "Stack fault", 24 => "CPU time limit exceeded", 25 => "File size limit exceeded", 31 => "Bad system call", _ => "Unknown signal"
+    }
+}

@@ -1,0 +1,789 @@
+/// Background commands, signals and traps, and builtins about processes.
+namespace bsh
+
+const SIGNALS: [str; 32] = ["EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"]
+pub const TR_ERR: u64 = 65
+pub const TR_RETURN: u64 = 66
+pub const TR_DEBUG: u64 = 67
+
+/// The number of a signal by name or number; None for anything else.
+priv fn signal_number(t: [u8]) -> Option<u64> {
+    if is_number(t) {
+        let v = number_of(t)
+        return if v < 65 { .Some(v.to_u64()) } else { .None }
+    }
+    let up = std.bytes.Bytes.new()
+    change_case(mut up, t, true, true)
+    let b = up.view_of()
+    let n = if b.starts_with(b"SIG") { b[3..] } else { b }
+    for i in 0..32 { if std.bytes.eq(n, SIGNALS[i]) { return .Some(i) } }
+    if std.bytes.eq(n, b"ERR") { return .Some(TR_ERR) }
+    if std.bytes.eq(n, b"RETURN") { return .Some(TR_RETURN) }
+    if std.bytes.eq(n, b"DEBUG") { return .Some(TR_DEBUG) }
+    .None
+}
+
+pub fn has_traps(sh: Sh) -> bool { sh.traps.len() > 0 }
+
+priv fn trap_name(i: u64) -> str {
+    if i < 32 { return if i == 0 { "EXIT" } else { join_str("SIG", SIGNALS[i].clone()) } }
+    if i == TR_ERR { "ERR" } else if i == TR_RETURN { "RETURN" } else if i == TR_DEBUG { "DEBUG" } else { "SIGRT" }
+}
+
+pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    let end = sh.args.len()
+    if i < end && std.bytes.eq(arg(sh, i), b"-l") {
+        list_signals(mut sh)
+        return 0
+    }
+    let print = i < end && std.bytes.eq(arg(sh, i), b"-p")
+    if print { i += 1 } else if i < end && std.bytes.eq(arg(sh, i), b"--") { i += 1 } else if i < end && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
+        let a = bytes_of(arg(sh, i)[0..2])
+        complain_at(mut sh, "trap", a, ": invalid option")
+        err_text(mut sh, b"trap: usage: trap [-lp] [[arg] signal_spec ...]\n")
+        return 2
+    }
+    if print || i >= end {
+        for k in 0..sh.traps.len() {
+            if sh.traps[k] == NONE { continue }
+            if i < end {
+                let wanted = false
+                for j in i..end { if signal_number(arg(sh, j)) is .Some(n) { if n == k { wanted = true } } }
+                if !wanted { continue }
+            }
+            sh.out.push_str("trap -- ")
+            quote_single(mut sh.out, sh.trap_text[sh.traps[k].to_u64()])
+            sh.out.push_byte(' ')
+            sh.out.push_str(trap_name(k))
+            sh.out.push_byte('\n')
+        }
+        return 0
+    }
+    // A lone signal name, or a number first, means: back to the default.
+    let reset = false
+    let text = std.bytes.Bytes.new()
+    if end - i == 1 && signal_number(arg(sh, i)) is .Some(_) { reset = true } else if is_number(arg(sh, i)) && signal_number(arg(sh, i)) is .Some(_) { reset = true } else {
+        text.push_bytes(arg(sh, i))
+        reset = std.bytes.eq(text, b"-")
+        i += 1
+        if i >= end {
+            err_text(mut sh, b"trap: usage: trap [-lp] [[arg] signal_spec ...]\n")
+            return 2
+        }
+    }
+    let st: i32 = 0
+    if sh.traps.len() == 0 { sh.traps = Vec.filled(68, NONE) }
+    while i < end {
+        let t = bytes_of(arg(sh, i))
+        i += 1
+        let .Some(n) = signal_number(t) else {
+            complain_at(mut sh, "trap", t, ": invalid signal specification")
+            st = 1
+            continue
+        }
+        if reset { sh.traps[n] = NONE } else {
+            sh.trap_text.push(text.clone())
+            sh.traps[n] = (sh.trap_text.len() - 1).to_u32()
+        }
+        if n == TR_ERR { sh.err_trap = !reset && text.len() > 0 }
+        if n > 0 && n < 65 && n != 9 && n != 19 { let _ = Sys.g_signal(n.to_i32(), if reset { 0 } else if text.len() == 0 { 1 } else { 2 }) }
+    }
+    let any = false
+    for k in sh.traps { if k != NONE { any = true } }
+    if !any { sh.traps.clear() }
+    st
+}
+
+priv fn list_signals(mut sh: Sh) {
+    for i in 1..32 {
+        let n = std.bytes.Bytes.new()
+        n.push_u64(i)
+        for _ in n.len()..2 { sh.out.push_byte(' ') }
+        sh.out.push_bytes(n)
+        sh.out.push_str(") ")
+        sh.out.push_str(trap_name(i))
+        sh.out.push_byte(if i % 5 == 0 { '\n' } else { '\t' })
+    }
+    for i in 34..65 {
+        sh.out.push_u64(i)
+        sh.out.push_str(") SIGRTMIN")
+        sh.out.push_byte(if i % 5 == 0 || i == 64 { '\n' } else { '\t' })
+    }
+}
+
+/// A new subshell keeps only the signals that are ignored.
+pub fn reset_traps(mut sh: Sh) needs { Sys } {
+    if sh.traps.len() == 0 { return }
+    for i in 0..sh.traps.len() {
+        let t = sh.traps[i]
+        if t == NONE { continue }
+        if i > 0 && i < 65 {
+            if sh.trap_text[t.to_u64()].len() == 0 { continue }
+            let _ = Sys.g_signal(i.to_i32(), 0)
+        }
+        if (i == TR_ERR && sh.o.errtrace) || ((i == TR_DEBUG || i == TR_RETURN) && sh.o.functrace) { continue }
+        sh.traps[i] = NONE
+    }
+    if !sh.o.errtrace { sh.err_trap = false }
+}
+
+/// Runs the command of a trap. `$?` is afterwards what it was before.
+pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
+    if sh.traps.len() <= i { return }
+    let t = sh.traps[i]
+    if t == NONE || sh.trap_text[t.to_u64()].len() == 0 { return }
+    let text = sh.trap_text[t.to_u64()].clone()
+    let status = sh.status
+    let line = sh.line
+    let inside = sh.in_trap
+    let ps = sh.pipestatus.clone()
+    if i >= 65 { sh.in_trap = true }
+    run_text(mut sh, text, if i >= 65 { line } else { 1 }, "trap")
+    sh.in_trap = inside
+    if sh.jump == 0 {
+        sh.status = status
+        sh.line = line
+    }
+    sh.pipestatus = move ps
+}
+
+@inline
+pub fn debug_trap(mut sh: Sh) needs { Sys } {
+    if sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE && !sh.in_trap && (sh.depth == 0 || sh.o.functrace) { special_trap(mut sh, TR_DEBUG) }
+}
+
+pub fn run_traps(mut sh: Sh) needs { Sys } {
+    while true {
+        let s = Sys.g_next_signal()
+        if s == 0 { return }
+        special_trap(mut sh, s.to_u64())
+        if sh.jump != 0 { return }
+    }
+}
+
+/// The end of this process: the EXIT trap, waiting output, and the place in the input.
+pub fn leave_shell(mut sh: Sh, code: i32) needs { Sys } {
+    sh.status = code
+    sh.jump = 0
+    if !sh.exiting && sh.traps.len() > 0 {
+        sh.exiting = true
+        let t = sh.traps[0]
+        if t != NONE && sh.trap_text[t.to_u64()].len() > 0 {
+            let text = sh.trap_text[t.to_u64()].clone()
+            sh.traps[0] = NONE
+            sh.quiet = 0
+            run_text(mut sh, text, 1, "exit trap")
+            if sh.jump != J_EXIT { sh.status = code }
+        }
+    }
+    settle(mut sh)
+    sync_in(mut sh)
+    exit_now(sh.status & 255)
+}
+
+// Jobs
+
+pub fn add_job(mut sh: Sh, pid: i64, at: u32, len: u32) {
+    let num: u32 = 0
+    for j in sh.jobs { if !j.told && j.num > num { num = j.num } }
+    sh.jobs.push(Job { pid, status: 0, done: false, text: at, len, num: num + 1, told: false, group: false })
+}
+
+/// Waits for one child, any if `pid` is -1. Answers its number, or 0 when a trap has to run first, or -1.
+priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
+    let st: [i32; 1] = [0]
+    let r = Sys.sc_wait(SYS_WAIT4, pid, mut st, 0, 0)
+    if r == -4 { return 0 }
+    if r < 0 { return -1 }
+    for i in 0..sh.jobs.len() {
+        if sh.jobs[i].pid == r {
+            sh.jobs[i].done = true
+            sh.jobs[i].status = status_of(st[0])
+        }
+    }
+    r
+}
+
+priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
+    if t.len() > 0 && t[0] == '%' {
+        let w = t[1..]
+        let last: Option<u64> = .None
+        for i in 0..sh.jobs.len() { if !sh.jobs[i].told { last = .Some(i) } }
+        if w.len() == 0 || std.bytes.eq(w, b"%") || std.bytes.eq(w, b"+") { return last }
+        if is_number(w) { for i in 0..sh.jobs.len() { if !sh.jobs[i].told && sh.jobs[i].num.to_i64() == number_of(w) { return .Some(i) } } }
+        return .None
+    }
+    let i = sh.jobs.len()
+    while i > 0 {
+        i -= 1
+        if sh.jobs[i].pid == number_of(t) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    settle(mut sh)
+    let i = am + 1
+    let next = false
+    let into = NONE
+    while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
+        let ch = arg(sh, i)[1]
+        i += 1
+        if ch == 'n' { next = true } else if ch == 'p' && i < sh.args.len() {
+            let s = sh.args[i]
+            into = name_in_tmp(mut sh, s.at, s.len)
+            i += 1
+        } else if ch == '-' { break } else if ch != 'f' { return refuse(mut sh, "this option of wait") }
+    }
+    if next {
+        // A job that ended already counts, once.
+        while true {
+            let running = false
+            for k in 0..sh.jobs.len() {
+                if sh.jobs[k].told { continue }
+                if i < sh.args.len() {
+                    let listed = false
+                    for j in i..sh.args.len() { if job_of(sh, arg(sh, j)) is .Some(x) { if x == k { listed = true } } }
+                    if !listed { continue }
+                }
+                if sh.jobs[k].done {
+                    sh.jobs[k].told = true
+                    if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
+                    return sh.jobs[k].status
+                }
+                running = true
+            }
+            if !running { return 127 }
+            if wait_one(mut sh, -1) == 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
+        }
+    }
+    if i >= sh.args.len() {
+        for k in 0..sh.jobs.len() {
+            while !sh.jobs[k].done {
+                let r = wait_one(mut sh, sh.jobs[k].pid)
+                if r == 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
+                if r < 0 { break }
+            }
+            sh.jobs[k].told = true
+        }
+        sh.jobs.clear()
+        return 0
+    }
+    let st: i32 = 0
+    while i < sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        i += 1
+        if t.len() == 0 || !(t.byte(0) == '%' || is_number(t)) {
+            complain_at(mut sh, "wait", bytes_of(join_bytes(b"`", t)), "': not a pid or valid job spec")
+            st = 1
+            continue
+        }
+        let .Some(k) = job_of(sh, t) else {
+            if t.byte(0) == '%' { complain_at(mut sh, "wait", t, ": no such job") } else {
+                let b = bytes_of(b"pid ")
+                b.push_bytes(t)
+                complain_at(mut sh, "wait", b, " is not a child of this shell")
+            }
+            st = 127
+            continue
+        }
+        while !sh.jobs[k].done {
+            let r = wait_one(mut sh, sh.jobs[k].pid)
+            if r == 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
+            if r < 0 {
+                sh.jobs[k].done = true
+                sh.jobs[k].status = 127
+            }
+        }
+        sh.jobs[k].told = true
+        if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
+        st = sh.jobs[k].status
+    }
+    st
+}
+
+/// A signal with a trap ends `wait` early, with 128 and the signal's number.
+priv fn trapped(mut sh: Sh) -> i32 needs { Sys } {
+    let s = Sys.g_next_signal()
+    if s == 0 { return 0 }
+    sh.status = 128 + s
+    special_trap(mut sh, s.to_u64())
+    if sh.jump != 0 { return sh.status }
+    128 + s
+}
+
+pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let pids = sh.args.len() > am + 1 && std.bytes.eq(arg(sh, am + 1), b"-p")
+    if sh.args.len() > am + 1 && !pids { return refuse(mut sh, "jobs with options other than -p") }
+    let last: u64 = 0
+    let before: u64 = 0
+    for k in 0..sh.jobs.len() {
+        if sh.jobs[k].told { continue }
+        let st: [i32; 1] = [0]
+        if !sh.jobs[k].done && Sys.sc_wait(SYS_WAIT4, sh.jobs[k].pid, mut st, 1, 0) > 0 {
+            sh.jobs[k].done = true
+            sh.jobs[k].status = status_of(st[0])
+        }
+        before = last
+        last = k + 1
+    }
+    for k in 0..sh.jobs.len() {
+        let j = sh.jobs[k]
+        if j.told { continue }
+        if pids {
+            sh.out.push_i64(j.pid)
+            sh.out.push_byte('\n')
+            continue
+        }
+        sh.out.push_byte('[')
+        sh.out.push_u64(j.num.to_u64())
+        sh.out.push_byte(']')
+        sh.out.push_byte(if k + 1 == last { '+' } else if k + 1 == before { '-' } else { ' ' })
+        sh.out.push_str("  ")
+        let state = std.bytes.Bytes.new()
+        if !j.done { state.push_str("Running") } else if j.status == 0 { state.push_str("Done") } else if j.status > 128 { state.push_str(signal_text(j.status - 128)) } else {
+            state.push_str("Exit ")
+            state.push_i64(j.status.to_i64())
+        }
+        for _ in state.len()..24 { state.push_byte(' ') }
+        sh.out.push_bytes(state)
+        sh.out.push_bytes(sh.c.lit(j.text, j.len))
+        if !j.done { sh.out.push_str(" &") }
+        sh.out.push_byte('\n')
+        if j.done { sh.jobs[k].told = true }
+    }
+    0
+}
+
+pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    let end = sh.args.len()
+    let sig: u64 = 15
+    if i >= end {
+        err_text(mut sh, b"kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n")
+        return 2
+    }
+    let a = bytes_of(arg(sh, i))
+    if a.len() > 1 && a.byte(0) == '-' {
+        i += 1
+        if std.bytes.eq(a, b"-l") || std.bytes.eq(a, b"-L") {
+            if i >= end {
+                list_signals(mut sh)
+                return 0
+            }
+            let st: i32 = 0
+            while i < end {
+                let t = bytes_of(arg(sh, i))
+                i += 1
+                if is_number(t) {
+                    let n = number_of(t)
+                    if n > 128 { n -= 128 }
+                    if n < 32 { sh.out.push_str(SIGNALS[n.to_u64()].clone()) } else { sh.out.push_i64(n) }
+                    sh.out.push_byte('\n')
+                } else if signal_number(t) is .Some(n) {
+                    sh.out.push_u64(n)
+                    sh.out.push_byte('\n')
+                } else {
+                    complain_at(mut sh, "kill", t, ": invalid signal specification")
+                    st = 1
+                }
+            }
+            return st
+        }
+        let t = bytes_of(a.view_of()[1..])
+        if std.bytes.eq(a, b"-s") || std.bytes.eq(a, b"-n") {
+            if i >= end { return 2 }
+            t = bytes_of(arg(sh, i))
+            i += 1
+        }
+        if !std.bytes.eq(a, b"--") {
+            let .Some(n) = signal_number(t) else {
+                complain_at(mut sh, "kill", t, ": invalid signal specification")
+                return 1
+            }
+            sig = n
+        }
+    }
+    if i < end && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    settle(mut sh)
+    let st: i32 = 0
+    while i < end {
+        let t = bytes_of(arg(sh, i))
+        i += 1
+        let pid: i64 = 0
+        if t.len() > 0 && t.byte(0) == '%' {
+            let .Some(k) = job_of(sh, t) else {
+                complain_at(mut sh, "kill", t, ": no such job")
+                st = 1
+                continue
+            }
+            pid = sh.jobs[k].pid
+        } else {
+            let minus = t.len() > 1 && t.byte(0) == '-'
+            if !is_number(if minus { t.view_of()[1..] } else { t.view_of() }) {
+                complain_at(mut sh, "kill", t, ": arguments must be process or job IDs")
+                st = 1
+                continue
+            }
+            pid = if minus { 0 - number_of(t) } else { number_of(t) }
+        }
+        let r = Sys.sc2(SYS_KILL, pid, sig.to_i64())
+        if r < 0 {
+            let b = std.bytes.Bytes.new()
+            b.push_byte('(')
+            b.push_i64(pid)
+            b.push_str(") - ")
+            b.push_str(error_text(-r))
+            complain_at(mut sh, "kill", b, "")
+            st = 1
+        }
+    }
+    st
+}
+
+pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    let clear = false
+    let name = std.bytes.Bytes.new()
+    let login = false
+    while i < sh.args.len() {
+        let a = arg(sh, i)
+        if a.len() < 2 || a[0] != '-' { break }
+        if a.len() == 2 && a[1] == '-' {
+            i += 1
+            break
+        }
+        if a.len() == 2 && a[1] == 'c' { clear = true } else if a.len() == 2 && a[1] == 'l' { login = true } else if a.len() == 2 && a[1] == 'a' && i + 1 < sh.args.len() {
+            i += 1
+            name.push_bytes(arg(sh, i))
+        } else { return refuse(mut sh, "this option of exec") }
+        i += 1
+    }
+    if i >= sh.args.len() { return 0 }
+    if sh.ofd == -1 { if !go_real(mut sh) { return 0 } }
+    settle(mut sh)
+    sync_in(mut sh)
+    let s = sh.args[i]
+    let id = name_in_tmp(mut sh, s.at, s.len)
+    let .Some(p) = find_program(mut sh, id) else {
+        complain_at(mut sh, "exec", bytes_of(arg(sh, i)), ": not found")
+        if !sh.execfail && !sh.interactive { sh.jump = J_EXIT }
+        return 127
+    }
+    if clear { for k in 0..sh.vars.len() { sh.vars[k].flags &= ~F_EXPORT } }
+    sh.env_old = sh.env_old || clear
+    if login && name.len() == 0 { name.push_bytes(arg(sh, i)) }
+    if name.len() > 0 {
+        let at = sh.tmp.len()
+        if login { sh.tmp.push_byte('-') }
+        sh.tmp.push_bytes(name)
+        sh.args[i] = Span { at, len: sh.tmp.len() - at }
+    }
+    make_argv(mut sh, i)
+    make_env(mut sh)
+    for k in 1..sh.traps.len() { if k < 65 && sh.traps[k] != NONE && sh.trap_text[sh.traps[k].to_u64()].len() > 0 { let _ = Sys.g_signal(k.to_i32(), 0) } }
+    let c = cpath(p)
+    let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
+    if r == -8 {
+        let pid = run_as_script(mut sh, p, [], 0)
+        if pid > 0 {
+            let st = wait_for(mut sh, pid)
+            sh.jump = J_EXIT
+            return st
+        }
+    }
+    let st: i32 = if r == -2 { 127 } else { 126 }
+    let m = p.clone()
+    m.push_str(": ")
+    m.push_str(error_text(-r))
+    complain(mut sh, m)
+    if r == -13 || r == -8 || r == -2 {
+        let b = bytes_of(b"exec: ")
+        b.push_bytes(p)
+        b.push_str(": cannot execute: ")
+        b.push_str(if r == -2 { "required file not found" } else if stat_path(p, true).kind() == 0x4000 { "Is a directory" } else { error_text(-r) })
+        let _ = b
+    }
+    if !sh.execfail && !sh.interactive { sh.jump = J_EXIT }
+    st
+}
+
+pub fn program(mut sh: Sh, id: u32, am: u64, tail: bool) needs { Sys } { external(mut sh, id, am, 0, 0, tail) }
+
+pub fn umask(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    let words = false
+    let reuse = false
+    while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
+        if arg(sh, i)[1] == 'S' { words = true } else if arg(sh, i)[1] == 'p' { reuse = true }
+        i += 1
+    }
+    let now = Sys.sc1(SYS_UMASK, 0x3f)
+    let _ = Sys.sc1(SYS_UMASK, now)
+    if i >= sh.args.len() {
+        if reuse { sh.out.push_str(if words { "umask -S " } else { "umask " }) }
+        if words { show_symbolic(mut sh, now) } else {
+            for s in [9i64, 6, 3, 0] { sh.out.push_byte('0' + ((now >> s) & 7).to_u8()) }
+        }
+        sh.out.push_byte('\n')
+        return 0
+    }
+    let t = bytes_of(arg(sh, i))
+    let v: i64 = 0
+    if is_digit(t.byte(0)) {
+        for ch in t.view_of() {
+            if ch < '0' || ch > '7' {
+                complain_at(mut sh, "umask", t, ": octal number out of range")
+                return 1
+            }
+            v = v * 8 + (ch - '0').to_i64()
+        }
+        if v > 0x1ff {
+            complain_at(mut sh, "umask", t, ": octal number out of range")
+            return 1
+        }
+    } else {
+        // u=rwx,g=rx,o=  — what is allowed, not what is masked.
+        let allow = ~now & 0x1ff
+        let k: u64 = 0
+        let b = t.view_of()
+        while k < b.len() {
+            let who: i64 = 0
+            while k < b.len() && (b[k] == 'u' || b[k] == 'g' || b[k] == 'o' || b[k] == 'a') {
+                who |= if b[k] == 'u' { 0x1c0 } else if b[k] == 'g' { 0x38 } else if b[k] == 'o' { 7 } else { 0x1ff }
+                k += 1
+            }
+            if who == 0 { who = 0x1ff }
+            if k >= b.len() || (b[k] != '=' && b[k] != '+' && b[k] != '-') {
+                let m = bytes_of(b"`")
+                m.push_byte(if k < b.len() { b[k] } else { 0 })
+                complain_at(mut sh, "umask", m, "': invalid symbolic mode operator")
+                return 1
+            }
+            let op = b[k]
+            k += 1
+            let bits: i64 = 0
+            while k < b.len() && b[k] != ',' {
+                if b[k] == 'r' { bits |= 0x124 } else if b[k] == 'w' { bits |= 0x92 } else if b[k] == 'x' { bits |= 0x49 } else {
+                    let m = bytes_of(b"`")
+                    m.push_byte(b[k])
+                    complain_at(mut sh, "umask", m, "': invalid symbolic mode character")
+                    return 1
+                }
+                k += 1
+            }
+            k += 1
+            bits &= who
+            allow = if op == '=' { (allow & ~who) | bits } else if op == '+' { allow | bits } else { allow & ~bits }
+        }
+        v = ~allow & 0x1ff
+    }
+    let _ = Sys.sc1(SYS_UMASK, v)
+    if words {
+        show_symbolic(mut sh, v)
+        sh.out.push_byte('\n')
+    }
+    0
+}
+priv fn show_symbolic(mut sh: Sh, mask: i64) {
+    let first = true
+    for s in [6i64, 3, 0] {
+        if !first { sh.out.push_byte(',') }
+        first = false
+        sh.out.push_byte(if s == 6 { 'u' } else if s == 3 { 'g' } else { 'o' })
+        sh.out.push_byte('=')
+        let b = ~(mask >> s) & 7
+        if (b & 4) != 0 { sh.out.push_byte('r') }
+        if (b & 2) != 0 { sh.out.push_byte('w') }
+        if (b & 1) != 0 { sh.out.push_byte('x') }
+    }
+}
+
+const LIMITS: [str; 16] = ["real-time non-blocking time  (microseconds, -R) ", "core file size              (blocks, -c) ", "data seg size               (kbytes, -d) ", "scheduling priority                 (-e) ", "file size                   (blocks, -f) ", "pending signals                     (-i) ", "max locked memory           (kbytes, -l) ", "max memory size             (kbytes, -m) ", "open files                          (-n) ", "pipe size                (512 bytes, -p) ", "POSIX message queues         (bytes, -q) ", "real-time priority                  (-r) ", "stack size                  (kbytes, -s) ", "cpu time                   (seconds, -t) ", "max user processes                  (-u) ", "virtual memory              (kbytes, -v) "]
+
+/// The kernel's number for a letter, and the unit it is counted in.
+priv fn limit_of(ch: u8) -> (i32, i64) {
+    match ch { 'R' => (15, 1), 'c' => (4, 512), 'd' => (2, 1024), 'e' => (13, 1), 'f' => (1, 1024), 'i' => (11, 1), 'l' => (8, 1024), 'm' => (5, 1024), 'n' => (7, 1), 'q' => (12, 1), 'r' => (14, 1), 's' => (3, 1024), 't' => (0, 1), 'u' => (6, 1), 'v' => (9, 1024), 'x' => (10, 1), _ => (-1, 1) }
+}
+
+pub fn ulimit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let hard = false
+    let soft = false
+    let all = false
+    let what: u8 = 'f'
+    let i = am + 1
+    while i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
+        let a = bytes_of(arg(sh, i))
+        for k in 1..a.len() {
+            let ch = a.byte(k)
+            if ch == 'H' { hard = true } else if ch == 'S' { soft = true } else if ch == 'a' { all = true } else if limit_of(ch).0 >= 0 || ch == 'p' { what = ch } else {
+                let b = bytes_of(b"-")
+                b.push_byte(ch)
+                complain_at(mut sh, "ulimit", b, ": invalid option")
+                err_text(mut sh, b"ulimit: usage: ulimit [-SHabcdefiklmnpqrstuvxPRT] [limit]\n")
+                return 2
+            }
+        }
+        i += 1
+    }
+    if all {
+        let order = b"RcdefilmnpqrstuvX"
+        for k in 0..16 {
+            sh.out.push_str(LIMITS[k].clone())
+            show_limit(mut sh, order[k], hard)
+        }
+        sh.out.push_str("file locks                          (-x) ")
+        show_limit(mut sh, 'x', hard)
+        return 0
+    }
+    if i >= sh.args.len() {
+        show_limit(mut sh, what, hard)
+        return 0
+    }
+    let t = bytes_of(arg(sh, i))
+    let (n, unit) = limit_of(what)
+    let v: i64 = -1
+    if std.bytes.eq(t, b"hard") { v = Sys.g_limit(n, 1, 0, 0) } else if std.bytes.eq(t, b"soft") { v = Sys.g_limit(n, 0, 0, 0) } else if !std.bytes.eq(t, b"unlimited") {
+        if !is_number(t) {
+            complain_at(mut sh, "ulimit", t, ": invalid number")
+            return 1
+        }
+        v = number_of(t) * unit
+    }
+    let r = Sys.g_limit(n, if hard && !soft { 1 } else if soft && !hard { 2 } else { 3 }, v, 1)
+    if r < 0 {
+        let k: u64 = 0
+        let order = b"RcdefilmnpqrstuvX"
+        while order[k] != what && k < 15 { k += 1 }
+        let name = bytes_of(LIMITS[k][0..27].trim())
+        complain_at(mut sh, "ulimit", name, join_str(": cannot modify limit: ", error_text(-r)))
+        return 1
+    }
+    0
+}
+priv fn show_limit(mut sh: Sh, ch: u8, hard: bool) needs { Sys } {
+    if ch == 'p' {
+        sh.out.push_str("8\n")
+        return
+    }
+    let (n, unit) = limit_of(ch)
+    let v = Sys.g_limit(n, if hard { 1 } else { 0 }, 0, 0)
+    if v < 0 { sh.out.push_str("unlimited") } else { sh.out.push_i64(v / unit) }
+    sh.out.push_byte('\n')
+}
+
+pub fn alias(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"-p") { i += 1 }
+    let st: i32 = 0
+    if i >= sh.args.len() {
+        let ids: Vec<u32> = []
+        for k in 0..sh.c.names.len() { if sh.c.names[k].alias != NONE { ids.push(k.to_u32()) } }
+        sort_names(sh, mut ids)
+        for id in ids { show_alias(mut sh, id) }
+        return 0
+    }
+    while i < sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        i += 1
+        let eq = std.bytes.find_byte(t, 0, t.len(), '=')
+        if eq == t.len() || eq == 0 {
+            let id = sh.c.find(t)
+            if id == NONE || sh.c.names[id.to_u64()].alias == NONE {
+                complain_at(mut sh, "alias", t, ": not found")
+                st = 1
+            } else { show_alias(mut sh, id) }
+            continue
+        }
+        let id = sh.c.intern(t.view_of()[0..eq])
+        grow_vars(mut sh)
+        sh.aliases.push(bytes_of(t.view_of()[eq + 1..]))
+        sh.c.names[id.to_u64()].alias = (sh.aliases.len() - 1).to_u32()
+    }
+    st
+}
+priv fn show_alias(mut sh: Sh, id: u32) {
+    sh.out.push_str("alias ")
+    sh.out.push_bytes(sh.c.name(id))
+    sh.out.push_byte('=')
+    quote_single(mut sh.out, sh.aliases[sh.c.names[id.to_u64()].alias.to_u64()])
+    sh.out.push_byte('\n')
+}
+pub fn unalias(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let st: i32 = 0
+    for i in am + 1..sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        if std.bytes.eq(t, b"-a") {
+            for k in 0..sh.c.names.len() { sh.c.names[k].alias = NONE }
+            return 0
+        }
+        let id = sh.c.find(t)
+        if id == NONE || sh.c.names[id.to_u64()].alias == NONE {
+            complain_at(mut sh, "unalias", t, ": not found")
+            st = 1
+        } else { sh.c.names[id.to_u64()].alias = NONE }
+    }
+    st
+}
+
+pub fn times_(mut sh: Sh) -> i32 needs { Sys } {
+    let t: [i64; 5] = [0; 5]
+    Sys.g_times(mut t)
+    for i in 0..4 {
+        sh.out.push_i64(t[i] / 60000000)
+        sh.out.push_byte('m')
+        sh.out.push_i64(t[i] % 60000000 / 1000000)
+        sh.out.push_byte('.')
+        let b = std.bytes.Bytes.new()
+        b.push_i64(t[i] % 1000000 / 1000 + 1000)
+        sh.out.push_bytes(b.view_of()[1..])
+        sh.out.push_byte('s')
+        sh.out.push_byte(if i % 2 == 0 { ' ' } else { '\n' })
+    }
+    0
+}
+
+pub fn select_menu(mut sh: Sh, am: u64, end: u64) needs { Sys } {
+    let o = std.bytes.Bytes.new()
+    let n = end - am
+    let digits = std.bytes.Bytes.new()
+    digits.push_u64(n)
+    let most: u64 = 0
+    for i in am..end { if sh.args[i].len > most { most = sh.args[i].len } }
+    // Columns as wide as the longest entry, filled downwards, on 80 columns.
+    let width = most + digits.len() + 2 + 2
+    let cols = 80 / width
+    if cols == 0 { cols = 1 }
+    let rows = (n + cols - 1) / cols
+    if rows == 1 || cols == 1 { rows = n }
+    for r in 0..rows {
+        let i = r
+        let pos: u64 = 0
+        while i < n {
+            let k = std.bytes.Bytes.new()
+            k.push_u64(i + 1)
+            for _ in k.len()..digits.len() { o.push_byte(' ') }
+            o.push_bytes(k)
+            o.push_str(") ")
+            o.push_bytes(arg(sh, am + i))
+            pos += digits.len() + 2 + sh.args[am + i].len
+            i += rows
+            if i < n {
+                let to = (i / rows) * width
+                while pos < to {
+                    let tab = pos + 8 - pos % 8
+                    if tab <= to {
+                        o.push_byte('\t')
+                        pos = tab
+                    } else {
+                        o.push_byte(' ')
+                        pos += 1
+                    }
+                }
+            }
+        }
+        o.push_byte('\n')
+    }
+    err_text(mut sh, o)
+}

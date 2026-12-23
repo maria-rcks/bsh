@@ -1,0 +1,406 @@
+/// `test`, `[` and `[[`.
+namespace bsh
+
+/// The answer of `-x name`. None for a letter that isn't a test.
+pub fn file_test(mut sh: Sh, op: u8, t: [u8]) -> Option<bool> needs { Sys } {
+    match op {
+        'n' => .Some(t.len() > 0), 'z' => .Some(t.len() == 0)
+        'r' | 'w' | 'x' => {
+            let c = cpath(t)
+            .Some(t.len() > 0 && Sys.sc_at(SYS_FACCESSAT2, AT_CWD, c.view_of(), if op == 'r' { 4 } else if op == 'w' { 2 } else { 1 }, 0x200) == 0)
+        }
+        'h' | 'L' => .Some(stat_path(t, false).kind() == 0xa000)
+        'e' | 'a' => .Some(stat_path(t, true).ok)
+        'f' => .Some(stat_path(t, true).kind() == 0x8000), 'd' => .Some(stat_path(t, true).kind() == 0x4000)
+        'b' => .Some(stat_path(t, true).kind() == 0x6000), 'c' => .Some(stat_path(t, true).kind() == 0x2000), 'p' => .Some(stat_path(t, true).kind() == 0x1000), 'S' => .Some(stat_path(t, true).kind() == 0xc000)
+        's' => {
+            let s = stat_path(t, true)
+            .Some(s.ok && s.size > 0)
+        }
+        'u' => .Some((stat_path(t, true).mode & 0x800) != 0 && stat_path(t, true).ok), 'g' => .Some((stat_path(t, true).mode & 0x400) != 0 && stat_path(t, true).ok), 'k' => .Some((stat_path(t, true).mode & 0x200) != 0 && stat_path(t, true).ok)
+        'O' => {
+            let s = stat_path(t, true)
+            .Some(s.ok && s.uid == Sys.sc0(SYS_GETEUID))
+        }
+        'G' => {
+            let s = stat_path(t, true)
+            .Some(s.ok && s.gid == Sys.sc0(SYS_GETEGID))
+        }
+        'N' => {
+            let s = stat_path(t, true)
+            .Some(s.ok && s.mtime > s.atime)
+        }
+        't' => .Some(is_number(t) && is_tty(number_of(t)))
+        'v' => .Some(is_set(mut sh, t))
+        'R' => {
+            let id = sh.c.find(t)
+            .Some(id != NONE && (sh.vars[id.to_u64()].flags & F_REF) != 0)
+        }
+        'o' => .Some(option_on(sh, t))
+        _ => .None
+    }
+}
+
+pub fn is_tty(fd: i64) -> bool needs { Sys } {
+    let b: [i64; 16] = [0; 16]
+    Sys.sc_ioctl(SYS_IOCTL, fd, 0x5401, mut b) == 0
+}
+
+pub fn is_number(t: [u8]) -> bool {
+    if t.len() == 0 { return false }
+    for ch in t { if !is_digit(ch) { return false } }
+    true
+}
+
+pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
+    let open = std.bytes.find_byte(t, 0, t.len(), '[')
+    if open < t.len() && open > 0 && t[t.len() - 1] == ']' {
+        let id = sh.c.find(t[0..open])
+        if id == NONE { return false }
+        grow_vars(mut sh)
+        let k = t[open + 1..t.len() - 1]
+        if k.len() == 1 && (k[0] == '@' || k[0] == '*') { return list_of(mut sh, id, false).n > 0 }
+        let key = sh.heap.make(k)
+        let r = target(mut sh, id)
+        if r == NONE { return false }
+        let v = get_key(mut sh, r, key)
+        sh.heap.drop(key)
+        sh.aerr = false
+        return v.tag != TAG_UNSET
+    }
+    if is_number(t) { return number_of(t).to_u64() <= sh.pos_n }
+    let id = sh.c.find(t)
+    if id == NONE { return false }
+    grow_vars(mut sh)
+    let at = sh.tmp.len()
+    let r = push_var(mut sh, id)
+    sh.tmp.truncate(at)
+    r
+}
+
+priv fn times(p: [u8]) -> Stat needs { Sys } { stat_path(p, true) }
+
+/// Files compared: -nt, -ot, -ef.
+priv fn file_pair(op: u32, a: [u8], b: [u8]) -> bool needs { Sys } {
+    let x = times(a)
+    let y = times(b)
+    if op == TB_EF { return x.ok && y.ok && x.dev == y.dev && x.ino == y.ino }
+    let newer = x.mtime > y.mtime || (x.mtime == y.mtime && x.mtime_ns > y.mtime_ns)
+    let older = x.mtime < y.mtime || (x.mtime == y.mtime && x.mtime_ns < y.mtime_ns)
+    if op == TB_NT { x.ok && (!y.ok || newer) } else { y.ok && (!x.ok || older) }
+}
+
+priv fn compare(op: u32, a: i64, b: i64) -> bool {
+    match op { TB_IEQ => a == b, TB_INE => a != b, TB_ILT => a < b, TB_ILE => a <= b, TB_IGT => a > b, _ => a >= b }
+}
+
+/// A whole number as `test` reads it, or None after the message.
+priv fn test_number(mut sh: Sh, t: [u8], name: str) -> Option<i64> needs { Sys } {
+    let b = t.trim_ascii()
+    if plain_int(b) is .Some(v) { return .Some(v) }
+    let i: u64 = 0
+    let minus = b.len() > 0 && b[0] == '-'
+    if b.len() > 1 && (b[0] == '-' || b[0] == '+') { i = 1 }
+    if i < b.len() && is_number(b[i..]) && b.len() - i < 40 {
+        let k = i
+        while k + 1 < b.len() && b[k] == '0' { k += 1 }
+        if b.len() - k <= 18 {
+            let v = number_of(b[k..])
+            return .Some(if minus { -v } else { v })
+        }
+        if b.len() - k == 19 {
+            let v = (try std.bytes.to_str(b[k..])).ok()
+            if v is .Some(s) { if (try std.num.parse_i64(s)).ok() is .Some(n) { return .Some(if minus { -n } else { n }) } }
+        }
+    }
+    complain_at(mut sh, name, t, ": integer expression expected")
+    .None
+}
+
+// [[ ]]
+
+pub fn cond(mut sh: Sh, n: u32) -> bool needs { Sys } {
+    let head = sh.c.at(n)
+    match head & 0xff {
+        T_AND => cond(mut sh, sh.c.at(n + 1)) && sh.jump == 0 && !sh.cond_err && cond(mut sh, sh.c.at(n + 2))
+        T_OR => {
+            if cond(mut sh, sh.c.at(n + 1)) { return true }
+            if sh.jump != 0 || sh.cond_err { return false }
+            cond(mut sh, sh.c.at(n + 2))
+        }
+        T_NOT => !cond(mut sh, sh.c.at(n + 1))
+        T_STR => {
+            let at = sh.tmp.len()
+            expand_text(mut sh, sh.c.at(n + 1))
+            if sh.o.xtrace { trace_cond(mut sh, b"-n", bytes_of(sh.tmp.view_of()[at..]), b"", true) }
+            let r = sh.tmp.len() > at
+            sh.tmp.truncate(at)
+            r
+        }
+        T_UN => {
+            let at = sh.tmp.len()
+            expand_text(mut sh, sh.c.at(n + 1))
+            if sh.jump != 0 { return false }
+            let op = (head >> 8).to_u8()
+            // The common ones need no copy.
+            let r = if op == 'n' || op == 'z' { (sh.tmp.len() > at) == (op == 'n') } else {
+                let t = bytes_of(sh.tmp.view_of()[at..])
+                file_test(mut sh, op, t) ?? false
+            }
+            if sh.o.xtrace { trace_cond(mut sh, letter(op), bytes_of(sh.tmp.view_of()[at..]), b"", true) }
+            sh.tmp.truncate(at)
+            r
+        }
+        _ => cond_pair(mut sh, n, head >> 8)
+    }
+}
+
+priv fn letter(op: u8) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('-')
+    b.push_byte(op)
+    b
+}
+
+priv fn op_text(op: u32) -> str {
+    match op { TB_EQ => "==", TB_NE => "!=", TB_LT => "<", TB_GT => ">", TB_RE => "=~", TB_IEQ => "-eq", TB_INE => "-ne", TB_ILT => "-lt", TB_ILE => "-le", TB_IGT => "-gt", TB_IGE => "-ge", TB_NT => "-nt", TB_OT => "-ot", _ => "-ef" }
+}
+
+priv fn cond_pair(mut sh: Sh, n: u32, op: u32) -> bool needs { Sys } {
+    let at = sh.tmp.len()
+    expand_text(mut sh, sh.c.at(n + 1))
+    if sh.jump != 0 { return false }
+    let mid = sh.tmp.len()
+    let w = sh.c.at(n + 2)
+    let r = false
+    if op == TB_EQ || op == TB_NE {
+        expand_pattern(mut sh, w)
+        if sh.jump != 0 { return false }
+        let m = Match { utf8: sh.utf8, nocase: sh.o.nocasematch, ext: true, path: false }
+        let b = sh.tmp.view_of()
+        r = matches(b[mid..], b[at..mid], m) == (op == TB_EQ)
+    } else if op == TB_RE { r = regex(mut sh, at, mid, w) } else {
+        expand_text(mut sh, w)
+        if sh.jump != 0 { return false }
+        let b = sh.tmp.view_of()
+        if op == TB_LT { r = std.bytes.cmp(b[at..mid], b[mid..]) is .Less } else if op == TB_GT { r = std.bytes.cmp(b[at..mid], b[mid..]) is .Greater } else if op >= TB_NT { r = file_pair(op, b[at..mid], b[mid..]) } else {
+            let x = bytes_of(b[at..mid])
+            let y = bytes_of(b[mid..])
+            let p = number_in(mut sh, x)
+            let q = if sh.aerr { 0 } else { number_in(mut sh, y) }
+            if sh.aerr {
+                sh.aerr = false
+                sh.tmp.truncate(at)
+                sh.cond_err = false
+                return false
+            }
+            r = compare(op, p, q)
+        }
+    }
+    if sh.o.xtrace { trace_cond(mut sh, op_text(op), bytes_of(sh.tmp.view_of()[at..mid]), bytes_of(sh.tmp.view_of()[mid..]), false) }
+    sh.tmp.truncate(at)
+    r
+}
+
+priv fn number_in(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
+    if t.len() == 0 { return 0 }
+    arith_text(mut sh, t)
+}
+
+/// `=~`: the pattern is a POSIX extended regular expression, in which quoted characters stand for themselves.
+priv fn regex(mut sh: Sh, at: u64, mid: u64, w: u32) -> bool needs { Sys } {
+    let mb = sh.mk.len()
+    pieces(mut sh, w, Fx { on: true, raw: mid, mb, lit: MK_LIT })
+    if sh.jump != 0 { return false }
+    let p = std.bytes.Bytes.new()
+    let class = false
+    for i in mid..sh.tmp.len() {
+        let m = sh.mk.byte(mb + i - mid)
+        let ch = sh.tmp.byte(i)
+        if m == MK_NULL { continue }
+        if m != MK_QUOTED {
+            if ch == '[' { class = true } else if ch == ']' { class = false }
+        }
+        if m == MK_QUOTED && !class && std.bytes.find_byte(b".[]*^$()+?{}|\\", 0, 14, ch) < 14 { p.push_byte('\\') }
+        p.push_byte(ch)
+    }
+    sh.mk.truncate(mb)
+    p.push_byte(0)
+    let s = cpath(sh.tmp.view_of()[at..mid])
+    let hits: [i32; 128] = [0; 128]
+    let r = Sys.g_regex(p.view_of(), s.view_of(), if sh.o.nocasematch { 1 } else { 0 }, mut hits)
+    if r == 2 {
+        sh.cond_err = true
+        return false
+    }
+    let v = sh.vars[V_REMATCH.to_u64()]
+    touch(mut sh, V_REMATCH, true)
+    if v.arr != NONE { arr_free(mut sh, sh.vars[V_REMATCH.to_u64()].arr) }
+    let a = arr_new(mut sh)
+    sh.vars[V_REMATCH.to_u64()].arr = a
+    sh.vars[V_REMATCH.to_u64()].flags = F_ARR | F_DECL
+    if r != 0 { return false }
+    for i in 0..64 {
+        let x = hits[2 * i]
+        if x == -2 { break }
+        let v = if x < 0 { EMPTY } else { sh.heap.make(s.view_of()[x.to_u64()..hits[2 * i + 1].to_u64()]) }
+        arr_set(mut sh, V_REMATCH, i.to_i64(), v)
+    }
+    true
+}
+
+// test and [
+
+/// The reader of a `test` with more than four words.
+struct Tests { at: u64, end: u64, name: str, bad: bool }
+
+pub fn test_builtin(mut sh: Sh, am: u64, bracket: bool) -> i32 needs { Sys } {
+    let from = am + 1
+    let end = sh.args.len()
+    let name = if bracket { "[" } else { "test" }
+    if bracket {
+        if end == from || !std.bytes.eq(arg(sh, end - 1), b"]") {
+            complain(mut sh, b"[: missing `]'")
+            return 2
+        }
+        end -= 1
+    }
+    let t = Tests { at: from, end, name: name.clone(), bad: false }
+    let n = end - from
+    let r = if n == 0 { false } else if n == 1 { arg(sh, from).len() > 0 } else if n == 2 { test_two(mut sh, mut t, from) } else if n == 3 { test_three(mut sh, mut t, from) } else if n == 4 && std.bytes.eq(arg(sh, from), b"!") { !test_three(mut sh, mut t, from + 1) } else if n == 4 && std.bytes.eq(arg(sh, from), b"(") && std.bytes.eq(arg(sh, end - 1), b")") { test_two(mut sh, mut t, from + 1) } else {
+        let v = test_or(mut sh, mut t)
+        if !t.bad && t.at < end {
+            complain(mut sh, join_text(name, ": too many arguments"))
+            t.bad = true
+        }
+        v
+    }
+    if t.bad { return 2 }
+    if r { 0 } else { 1 }
+}
+
+pub fn join_text(a: str, b: str) -> std.bytes.Bytes {
+    let m = std.bytes.Bytes.new()
+    m.push_str(a)
+    m.push_str(b)
+    m
+}
+
+priv fn test_two(mut sh: Sh, mut t: Tests, at: u64) -> bool needs { Sys } {
+    let a = arg(sh, at)
+    if std.bytes.eq(a, b"!") { return arg(sh, at + 1).len() == 0 }
+    if a.len() == 2 && a[0] == '-' {
+        let op = a[1]
+        if op == 'n' { return arg(sh, at + 1).len() > 0 }
+        if op == 'z' { return arg(sh, at + 1).len() == 0 }
+        let x = bytes_of(arg(sh, at + 1))
+        if file_test(mut sh, op, x) is .Some(v) { return v }
+    }
+    let what = bytes_of(arg(sh, at))
+    complain_at(mut sh, t.name, what, ": unary operator expected")
+    t.bad = true
+    false
+}
+
+priv fn test_pair(mut sh: Sh, mut t: Tests, at: u64) -> Option<bool> needs { Sys } {
+    let op = cond_op(arg(sh, at + 1))
+    let o = arg(sh, at + 1)
+    if o.len() == 1 && o[0] == '<' { op = TB_LT } else if o.len() == 1 && o[0] == '>' { op = TB_GT }
+    if op == 0 || op == TB_RE { return .None }
+    if op == TB_EQ { return .Some(std.bytes.eq(arg(sh, at), arg(sh, at + 2))) }
+    if op == TB_NE { return .Some(!std.bytes.eq(arg(sh, at), arg(sh, at + 2))) }
+    if op == TB_LT { return .Some(std.bytes.cmp(arg(sh, at), arg(sh, at + 2)) is .Less) }
+    if op == TB_GT { return .Some(std.bytes.cmp(arg(sh, at), arg(sh, at + 2)) is .Greater) }
+    if op >= TB_NT { return .Some(file_pair(op, arg(sh, at), arg(sh, at + 2))) }
+    let a = plain_int(arg(sh, at))
+    let b = plain_int(arg(sh, at + 2))
+    if a is .Some(x) && b is .Some(y) { return .Some(compare(op, x, y)) }
+    let p = bytes_of(arg(sh, at))
+    let q = bytes_of(arg(sh, at + 2))
+    let .Some(x) = test_number(mut sh, p, t.name) else {
+        t.bad = true
+        return .Some(false)
+    }
+    let .Some(y) = test_number(mut sh, q, t.name) else {
+        t.bad = true
+        return .Some(false)
+    }
+    .Some(compare(op, x, y))
+}
+
+priv fn test_three(mut sh: Sh, mut t: Tests, at: u64) -> bool needs { Sys } {
+    if test_pair(mut sh, mut t, at) is .Some(v) { return v }
+    let o = arg(sh, at + 1)
+    if std.bytes.eq(o, b"-a") { return arg(sh, at).len() > 0 && arg(sh, at + 2).len() > 0 }
+    if std.bytes.eq(o, b"-o") { return arg(sh, at).len() > 0 || arg(sh, at + 2).len() > 0 }
+    if std.bytes.eq(arg(sh, at), b"!") { return !test_two(mut sh, mut t, at + 1) }
+    if std.bytes.eq(arg(sh, at), b"(") && std.bytes.eq(arg(sh, at + 2), b")") { return arg(sh, at + 1).len() > 0 }
+    let what = bytes_of(o)
+    complain_at(mut sh, t.name, what, ": binary operator expected")
+    t.bad = true
+    false
+}
+
+priv fn is_word(sh: Sh, t: Tests, w: [u8]) -> bool { t.at < t.end && std.bytes.eq(arg(sh, t.at), w) }
+
+priv fn test_or(mut sh: Sh, mut t: Tests) -> bool needs { Sys } {
+    let v = test_and(mut sh, mut t)
+    while !t.bad && is_word(sh, t, b"-o") {
+        t.at += 1
+        let r = test_and(mut sh, mut t)
+        v = v || r
+    }
+    v
+}
+
+priv fn test_and(mut sh: Sh, mut t: Tests) -> bool needs { Sys } {
+    let v = test_not(mut sh, mut t)
+    while !t.bad && is_word(sh, t, b"-a") {
+        t.at += 1
+        let r = test_not(mut sh, mut t)
+        v = v && r
+    }
+    v
+}
+
+priv fn test_not(mut sh: Sh, mut t: Tests) -> bool needs { Sys } {
+    if t.at >= t.end {
+        complain(mut sh, join_text(t.name, ": argument expected"))
+        t.bad = true
+        return false
+    }
+    if is_word(sh, t, b"!") && t.at + 1 < t.end {
+        t.at += 1
+        return !test_not(mut sh, mut t)
+    }
+    if is_word(sh, t, b"(") {
+        t.at += 1
+        let v = test_or(mut sh, mut t)
+        if t.bad { return false }
+        if !is_word(sh, t, b")") {
+            complain(mut sh, join_text(t.name, ": `)' expected"))
+            t.bad = true
+            return false
+        }
+        t.at += 1
+        return v
+    }
+    if t.at + 2 < t.end && (cond_op(arg(sh, t.at + 1)) != 0 || std.bytes.eq(arg(sh, t.at + 1), b"<") || std.bytes.eq(arg(sh, t.at + 1), b">")) {
+        let at = t.at
+        t.at += 3
+        return test_pair(mut sh, mut t, at) ?? false
+    }
+    let a = arg(sh, t.at)
+    if a.len() == 2 && a[0] == '-' && t.at + 1 < t.end && !(is_binary_word(arg(sh, t.at + 1)) && t.at + 2 < t.end) {
+        let op = a[1]
+        let x = bytes_of(arg(sh, t.at + 1))
+        if file_test(mut sh, op, x) is .Some(v) {
+            t.at += 2
+            return v
+        }
+    }
+    t.at += 1
+    arg(sh, t.at - 1).len() > 0
+}
+
+priv fn is_binary_word(w: [u8]) -> bool { std.bytes.eq(w, b"-a") || std.bytes.eq(w, b"-o") }

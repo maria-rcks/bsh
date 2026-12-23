@@ -1,0 +1,143 @@
+Every row is one script. `=== group | name | mode` starts it: mode `c` runs it as `SHELL -c`, `file` as a script, `mem` prints
+the shell's own peak memory at the end. A shell whose output differs from bash's gets no time. $D is the folder of test data.
+=== start-up | nothing: `-c :` | c
+:
+=== start-up | one builtin: `-c 'echo hi'` | c
+echo hi
+=== start-up | one program: `-c /bin/true` | c
+/bin/true
+=== start-up | two programs: `-c '/bin/true; /bin/true'` | c
+/bin/true; /bin/true
+=== start-up | an empty script file | file
+=== parsing | 20,000 lines of functions, never called | file:big-functions.sh
+=== parsing | 20,000 plain commands | file:big-plain.sh
+=== parsing | 6,000 lines of case, if and here-documents | file:big-mixed.sh
+=== loops | while with [ ] and $(( )) | file
+i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done; echo $i
+=== loops | for over 30,000 words | file
+w="a b c d e f g h i j k l m n o p q r s t u v w x y z 1 2 3 4"
+for a in $w; do for b in $w; do for c in $w; do n=$c; done; done; done; echo $n
+=== loops | for ((;;)) | file
+for ((i=0; i<50000; i++)); do :; done; echo $i
+=== loops | until, nested, with break and continue | file
+i=0; t=0
+until [ $i -ge 300 ]; do i=$((i+1)); j=0
+  while :; do j=$((j+1)); [ $j -gt 60 ] && break; [ $((j%2)) = 0 ] && continue; t=$((t+j)); done
+done; echo $t
+=== variables | assign and join | file
+i=0; a=x; while [ $i -lt 20000 ]; do b=$a$i; c="$b-$a"; d=${c}end; i=$((i+1)); done; echo $d
+=== variables | build a 100 KB string | file
+s=; i=0; while [ $i -lt 10000 ]; do s="${s}0123456789"; i=$((i+1)); done; echo ${#s}
+=== variables | s+=text, 50,000 times | file
+s=; for ((i=0; i<50000; i++)); do s+=ab; done; echo ${#s}
+=== variables | ${x#..} ${x%..} ${x##..} ${x%%..} | file
+p=/usr/local/share/doc/readme.tar.gz; i=0
+while [ $i -lt 10000 ]; do a=${p##*/}; b=${p%/*}; c=${a%%.*}; d=${a#*.}; i=$((i+1)); done; echo $a $b $c $d
+=== variables | ${x:-..} ${x:+..} ${#x} | file
+x=hello; i=0
+while [ $i -lt 10000 ]; do a=${x:-no}; b=${y:-yes}; c=${x:+set}; d=${#x}; i=$((i+1)); done; echo $a $b $c $d
+=== variables | ${x/a/b} ${x//a/b} ${x:1:3} | file
+x="the cat sat on the mat"
+for ((i=0; i<10000; i++)); do a=${x/cat/dog}; b=${x//t/T}; c=${x:4:3}; done; echo "$a $b $c"
+=== variables | split on IFS | file
+l=root:x:0:0:root:/root:/bin/bash; i=0; IFS=:
+while [ $i -lt 10000 ]; do set -- $l; i=$((i+1)); done; echo $# "$7"
+=== variables | case with patterns | file
+i=0; n=0
+while [ $i -lt 5000 ]; do for f in main.c lib.h note.txt a.tar.gz x; do
+  case $f in *.c|*.h) n=$((n+1));; *.t?t) n=$((n+2));; *.tar.*) n=$((n+3));; *) n=$((n+4));; esac; done; i=$((i+1)); done; echo $n
+=== variables | [[ == ]] and [[ =~ ]] | file
+n=0; for ((i=0; i<10000; i++)); do [[ file$i.txt == *9.txt ]] && ((n++)); [[ file$i.txt =~ ^file([0-9]+)5\.txt$ ]] && ((n++)); done; echo $n
+=== arithmetic | $(( )) with six operators | file
+i=0; x=1; while [ $i -lt 20000 ]; do x=$(( (x*31+i)%65521 ^ (i&255) )); i=$((i+1)); done; echo $x
+=== arithmetic | (( )) | file
+x=1; for ((i=0; i<30000; i++)); do ((x = (x*31+i)%65521, x ^= i&255)); done; echo $x
+=== arithmetic | primes below 3,000 by division | file
+n=2; c=0
+while [ $n -lt 3000 ]; do d=2; p=1
+  while [ $((d*d)) -le $n ]; do if [ $((n%d)) -eq 0 ]; then p=0; break; fi; d=$((d+1)); done
+  c=$((c+p)); n=$((n+1)); done; echo $c
+=== arrays | append, sum and copy 20,000 | file
+a=(); for ((i=0; i<20000; i++)); do a+=($i); done; s=0; for x in "${a[@]}"; do ((s+=x)); done; b=("${a[@]}"); echo $s ${#b[@]}
+=== arrays | sieve to 20,000 | file
+n=20000; c=0; for ((i=2; i<=n; i++)); do if [[ -z ${s[i]} ]]; then ((c++)); for ((j=i*i; j<=n; j+=i)); do s[j]=1; done; fi; done; echo $c
+=== arrays | associative, 5,000 keys | file
+typeset -A m; for ((i=0; i<5000; i++)); do m[key$i]=$i; done; s=0; for ((i=0; i<5000; i++)); do ((s+=${m[key$i]})); done; echo $s ${#m[@]}
+=== functions | call with two arguments | file
+f() { r=$2; }; i=0; while [ $i -lt 20000 ]; do f a $i; i=$((i+1)); done; echo $r
+=== functions | recursion: fib 17 with local | file
+fib() { typeset a b; if [ $1 -lt 2 ]; then r=$1; return; fi; fib $(($1-1)); a=$r; fib $(($1-2)); b=$r; r=$((a+b)); }
+fib 17; echo $r
+=== output | echo 30,000 lines | file
+i=0; while [ $i -lt 30000 ]; do echo "line $i of the output"; i=$((i+1)); done
+=== output | printf with four fields | file
+i=0; while [ $i -lt 10000 ]; do printf '%5d|%-10s|%04x|%s\n' $i name $i end; i=$((i+1)); done
+=== output | echo into a file, opened each time | file
+i=0; while [ $i -lt 5000 ]; do echo $i >>out.txt; i=$((i+1)); done; read -r l <out.txt; echo $l; : >out.txt
+=== command substitution | $(echo) | file
+i=0; while [ $i -lt 1000 ]; do x=$(echo $i); i=$((i+1)); done; echo $x
+=== command substitution | $(function) with a local change | file
+f() { v=$1; echo "<$v>"; }; v=keep; i=0; while [ $i -lt 1000 ]; do x=$(f $i); i=$((i+1)); done; echo $x $v
+=== command substitution | $(/bin/true) | file
+i=0; while [ $i -lt 300 ]; do x=$(/bin/true); i=$((i+1)); done; echo "$x$i"
+=== command substitution | $(basename) and $(dirname) | file
+i=0; while [ $i -lt 100 ]; do a=$(basename /usr/lib/file.c .c); b=$(dirname /usr/lib/file.c); i=$((i+1)); done; echo $a $b
+=== command substitution | $(cat file) of 1 MB | file
+i=0; while [ $i -lt 10 ]; do x=$(cat $D/1mb.txt); i=$((i+1)); done; echo ${#x}
+=== command substitution | subshell ( ) | file
+x=1; i=0; while [ $i -lt 1000 ]; do (x=2; :); i=$((i+1)); done; echo $x
+=== pipelines | echo into read | file
+i=0; while [ $i -lt 500 ]; do echo $i | { read x; [ $x = $i ]; }; i=$((i+1)); done; echo $i
+=== pipelines | echo | /bin/cat | file
+i=0; while [ $i -lt 200 ]; do echo $i | /bin/cat; i=$((i+1)); done
+=== pipelines | three programs | file
+i=0; while [ $i -lt 100 ]; do /bin/cat $D/small.txt | /usr/bin/sort | /usr/bin/head -n 1; i=$((i+1)); done
+=== pipelines | cat into while read, 20,000 lines | file
+cat $D/lines.txt | while read -r l; do x=$l; done; echo done
+=== globbing | * over 2,000 names | file
+i=0; while [ $i -lt 20 ]; do set -- $D/many/*; i=$((i+1)); done; echo $#
+=== globbing | */[a-c]*.txt over 50 folders | file
+i=0; while [ $i -lt 20 ]; do set -- $D/tree/*/[a-c]*.txt; i=$((i+1)); done; echo $# $1
+=== reading | while read -r, 20,000 lines | file
+n=0; while read -r l; do n=$((n+1)); done <$D/lines.txt; echo $n $l
+=== reading | while IFS=: read -r a b c | file
+while IFS=: read -r a b c; do x=$c; done <$D/fields.txt; echo $x
+=== reading | a here-document of 200 lines, 50 times | file:heredoc.sh
+=== programs | /bin/true, 500 times | file
+i=0; while [ $i -lt 500 ]; do /bin/true; i=$((i+1)); done
+=== programs | found in PATH, with a variable and a redirection | file
+i=0; while [ $i -lt 300 ]; do A=$i env >/dev/null; i=$((i+1)); done
+=== programs | ten in the background, then wait | file
+i=0; while [ $i -lt 30 ]; do for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true & done; wait; i=$((i+1)); done
+=== programs | cat, head, wc, grep, sed, cut, tr, sort on a small file | file
+i=0; f=$D/small.txt; while [ $i -lt 20 ]; do cat $f; head -n 2 $f; wc -l <$f; grep -c a $f; sed -n 2p $f; cut -c1-3 $f; tr a-z A-Z <$f; sort $f; i=$((i+1)); done
+=== other | eval | file
+i=0; while [ $i -lt 10000 ]; do eval "x$((i%10))=\$i"; i=$((i+1)); done; echo $x9
+=== other | getopts | file
+i=0; while [ $i -lt 3000 ]; do OPTIND=1; while getopts ab:c o -a -b 1 -c; do :; done; i=$((i+1)); done; echo $OPTIND
+=== other | test -f, -d, -s | file
+i=0; n=0; while [ $i -lt 5000 ]; do [ -f $D/small.txt ] && [ -d $D ] && [ -s $D/small.txt ] && n=$((n+1)); i=$((i+1)); done; echo $n
+=== memory (KB) | at start | mem
+=== memory (KB) | after 100,000 loops with strings | mem
+i=0; while [ $i -lt 100000 ]; do a=x$i; b=${a#x}; i=$((i+1)); done
+=== memory (KB) | with 20,000 lines of functions loaded | mem:big-functions.sh
+=== memory (KB) | with a 1 MB variable | mem
+x=$(cat $D/1mb.txt)
+=== real scripts | autoconf's config.sub, 60 systems | real
+cd $S/autoconf; for t in x86_64-linux arm-linux-gnueabihf i386-freebsd aarch64-apple-darwin mips-sgi-irix6.5 sparc-sun-solaris2.10 powerpc-ibm-aix riscv64-linux-musl s390x-linux m68k-atari; do for v in 1 2 3 4 5 6; do $SH build-aux/config.sub $t; done; done
+=== real scripts | GNU hello: configure --help | real
+cd $S/hello; $SH ./configure --help
+=== real scripts | GNU hello: configure, answers cached | real
+rm -rf $W/h; mkdir $W/h; cd $W/h; cp $S/hello.cache config.cache; CONFIG_SHELL=$SHPATH $SH $S/hello/configure -q --cache-file=config.cache >/dev/null 2>&1; echo $?; grep -c define config.h
+=== real scripts | zlib: configure | real
+rm -rf $W/z; mkdir $W/z; cd $W/z; $SH $S/zlib/configure >/dev/null 2>&1; echo $?; grep -c = Makefile
+=== real scripts | ffmpeg: configure --list-decoders | real
+cd $S/ffmpeg; $SH ./configure --list-decoders
+=== real scripts | git's tests: t0000-basic | real
+cd $S/git/t; TEST_SHELL_PATH=$SHPATH $SH ./t0000-basic.sh --root=$W/t0 2>&1 | grep -v '^#'
+=== real scripts | git's tests: t3070-wildmatch, 40 of them | real
+cd $S/git/t; TEST_SHELL_PATH=$SHPATH $SH ./t3070-wildmatch.sh --run=1-40 --root=$W/t1 2>&1 | grep -c '^ok'
+=== real scripts | testssl.sh, 25,000 lines of bash: --help | real
+cd $S/testssl; $SH ./testssl.sh --help
+=== real scripts | 220 one-liners any shell runs | lines:posix
+=== real scripts | 110 one-liners for bash | lines:bash
