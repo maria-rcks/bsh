@@ -120,6 +120,19 @@ pub fn arith_parse(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
     a_skip(mut a, s)
     if a.pos < a.end {
         let ch = s[a.pos]
+        if is_name_start(ch) {
+            // A name looks at what follows it, so a character that fits nowhere is found through a row of names.
+            let i = a.pos
+            while i < a.end && is_name_start(s[i]) {
+                while i < a.end && is_name_char(s[i]) { i += 1 }
+                while i < a.end && (is_blank(s[i]) || s[i] == '\n') { i += 1 }
+            }
+            if i < a.end && !is_digit(s[i]) && std.bytes.find_byte(b"=><+-*/%!()&|^~?:,[", 0, 19, s[i]) == 19 {
+                a.tok = i
+                let _ = a_fail(mut a, AE_TOKEN)
+                return NONE
+            }
+        }
         let _ = a_fail(mut a, if ch == '=' || a_setter(a, s).0 > 0 { AE_LVALUE } else if is_name_char(ch) || ch == ')' || ch == '(' || ch == '!' || ch == '~' || ch == '+' || ch == '-' || ch == ':' { AE_EXPR } else { AE_TOKEN })
         return NONE
     }
@@ -216,7 +229,7 @@ priv fn a_unary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
         a.pos += 1
         let x = a_unary(mut c, mut a, s)
         if a.bad != 0 { return NONE }
-        return match ch { '-' => c.put2(E_NEG, x), '!' => c.put2(E_NOT, x), '~' => c.put2(E_INV, x), _ => x }
+        return match ch { '-' => c.put2(E_NEG, x), '!' => c.put2(E_NOT, x), '~' => c.put2(E_INV, x), _ => c.put2(E_PLUS, x) }
     }
     let t = a_primary(mut c, mut a, s)
     if a.bad != 0 { return NONE }
@@ -308,7 +321,9 @@ priv fn a_primary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
         a_skip(mut a, s)
         if a.pos >= a.end || s[a.pos] != ')' { return a_fail(mut a, AE_PAREN) }
         a.pos += 1
-        return e
+        // `(x) = 1` assigns to nothing.
+        let k = c.at(e) & 0xff
+        return if k == E_VAR || k == E_ELEM { c.put2(E_PLUS, e) } else { e }
     }
     if ch == '$' && a.dollar_ok {
         // $name, ${name}, $1, $# and $? stand for a number when their value is one; that is checked before use.

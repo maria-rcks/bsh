@@ -1,7 +1,7 @@
 /// File names that match a pattern.
 namespace bsh
 
-pub struct Glob { out: std.bytes.Bytes, at: Vec<Span>, utf8: bool, nocase: bool, ext: bool, dots: bool, all: bool, star: bool }
+pub struct Glob { out: std.bytes.Bytes, at: Vec<Span>, utf8: bool, nocase: bool, ext: bool, dots: bool, all: bool, star: bool, buf: std.bytes.Bytes }
 
 pub fn glob(mut g: Glob, p: [u8]) needs { Sys } {
     let from: u64 = 0
@@ -218,7 +218,9 @@ priv fn walk(mut g: Glob, dir: std.bytes.Bytes, p: [u8], from: u64) needs { Sys 
     if fd < 0 { return }
     let names = std.bytes.Bytes.new()
     let kinds: Vec<(u64, u64, u8)> = []
-    let b = std.bytes.Bytes.zeroed(32768)
+    // One buffer serves every folder: the names are copied out before the next one is opened.
+    if g.buf.len() == 0 { g.buf = std.bytes.Bytes.zeroed(32768) }
+    let b = std.mem.replace(mut g.buf, std.bytes.Bytes.new())
     while true {
         let n = Sys.sc_read(SYS_GETDENTS, fd, mut b.slice_mut(0, 32768))
         if n <= 0 { break }
@@ -244,6 +246,7 @@ priv fn walk(mut g: Glob, dir: std.bytes.Bytes, p: [u8], from: u64) needs { Sys 
         }
     }
     close_fd(fd)
+    g.buf = move b
     for k in kinds {
         let name = names.view_of()[k.0..k.1]
         let d = dir.clone()

@@ -68,7 +68,9 @@ pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
             while i > 0 && (is_blank(t[i - 1]) || t[i - 1] == '\n') { i -= 1 }
             tok = if i > 0 { i - 1 } else { 0 }
         }
-        arith_error(mut sh, t, why, t[tok..])
+        // For a number that is wrong only the text up to its end is shown.
+        let end = if a.bad == AE_BASE || a.bad == AE_RADIX || a.bad == AE_NUMBER || a.bad == AE_CONST { a.pos } else { t.len() }
+        arith_error(mut sh, t[0..end], why, t[tok..end])
         return 0
     }
     // The node that a message can take the text from
@@ -104,7 +106,17 @@ priv fn arith_error(mut sh: Sh, t: [u8], why: str, tok: [u8]) needs { Sys } {
 
 priv fn eval_error(mut sh: Sh, top: u32, off: u32, why: str) needs { Sys } {
     let t = bytes_of(sh.c.lit(sh.c.at(top + 3), sh.c.at(top + 4)))
-    let tok = bytes_of(t.view_of()[off.to_u64()..])
+    let at = off.to_u64()
+    if sh.c.at(top + 5) > 0 {
+        // The message shows values, not the `$x` they came from.
+        let head = std.bytes.Bytes.new()
+        text_words(mut sh, t.view_of()[0..at], mut head, M_ARITH)
+        let all = std.bytes.Bytes.new()
+        text_words(mut sh, t, mut all, M_ARITH)
+        at = head.len()
+        t = move all
+    }
+    let tok = bytes_of(t.view_of()[(if at < t.len() { at } else { t.len() })..])
     arith_error(mut sh, t, why, tok)
 }
 
@@ -215,11 +227,12 @@ priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
         E_SET => {
             let t = sh.c.at(n + 1)
             let op = head >> 8
+            // The old value counts from before the right side is worked out.
+            let old = if op != 0 { eval(mut sh, t, top) } else { 0 }
+            if sh.aerr { return 0 }
             let v = eval(mut sh, sh.c.at(n + 2), top)
             if sh.aerr { return 0 }
             if op != 0 {
-                let old = eval(mut sh, t, top)
-                if sh.aerr { return 0 }
                 v = apply(mut sh, op, old, v, top, sh.c.at(n + 3))
                 if sh.aerr { return 0 }
             }
@@ -238,6 +251,7 @@ priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
         E_OR => if eval(mut sh, sh.c.at(n + 1), top) != 0 || eval(mut sh, sh.c.at(n + 2), top) != 0 { 1 } else { 0 }
         E_NOT => if eval(mut sh, sh.c.at(n + 1), top) == 0 { 1 } else { 0 }
         E_NEG => 0 - eval(mut sh, sh.c.at(n + 1), top)
+        E_PLUS => eval(mut sh, sh.c.at(n + 1), top)
         E_INV => ~eval(mut sh, sh.c.at(n + 1), top)
         E_COND => if eval(mut sh, sh.c.at(n + 1), top) != 0 { eval(mut sh, sh.c.at(n + 2), top) } else { eval(mut sh, sh.c.at(n + 3), top) }
         E_COMMA => {

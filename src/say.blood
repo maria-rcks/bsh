@@ -339,11 +339,14 @@ priv fn trace_start(mut sh: Sh) -> std.bytes.Bytes needs { Sys } {
 }
 
 /// Expands the text of a prompt as if it were in double quotes.
-pub fn prompt_words(mut sh: Sh, p: [u8], mut o: std.bytes.Bytes) needs { Sys } {
+pub fn prompt_words(mut sh: Sh, p: [u8], mut o: std.bytes.Bytes) needs { Sys } { text_words(mut sh, p, mut o, M_DOC) }
+
+/// Expands a text that is read as `mode` says.
+pub fn text_words(mut sh: Sh, p: [u8], mut o: std.bytes.Bytes, mode: u32) needs { Sys } {
     let q = Parse.new(0, p.len(), sh.line)
     let mark = sh.c.ops.len()
     let text = sh.c.text.len()
-    let w = text_word(mut sh.c, mut q, p, M_DOC)
+    let w = text_word(mut sh.c, mut q, p, mode)
     grow_vars(mut sh)
     if w != NONE {
         let at = sh.tmp.len()

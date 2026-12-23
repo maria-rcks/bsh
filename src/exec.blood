@@ -1002,8 +1002,7 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             if sh.jump != 0 { return }
             if sh.status == 0 { run(mut sh, sh.c.at(n + 2), tail) } else {
                 let no = sh.c.at(n + 3)
-                sh.status = 0
-                if no != NONE { run(mut sh, no, tail) }
+                if no != NONE { run(mut sh, no, tail) } else { sh.status = 0 }
             }
         }
         C_WHILE | C_UNTIL => while_loop(mut sh, n, (head & 0xff) == C_UNTIL)
@@ -1152,7 +1151,7 @@ priv fn for_loop(mut sh: Sh, n: u32) needs { Sys } {
         }
     }
     let end = sh.args.len()
-    sh.status = 0
+    if end == am { sh.status = 0 }
     if !is_name(sh.c.name(id)) {
         complain_name_quoted(mut sh, id)
         sh.args.truncate(am)
@@ -1241,8 +1240,8 @@ priv fn case_of(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     if sh.o.xtrace { trace_case(mut sh, n, tm) }
     let end = sh.tmp.len()
     let m = how_to_match(sh, sh.o.nocasematch)
-    sh.status = 0
     let fall = false
+    let ran = false
     let i: u32 = 0
     while i < k {
         let cl = sh.c.at(n + 6 + i)
@@ -1267,6 +1266,8 @@ priv fn case_of(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         }
         if hit {
             let body = sh.c.at(cl + 2)
+            ran = (sh.c.at(body) & 0xff) != C_LIST || sh.c.at(body + 1) > 0
+            if !ran { sh.status = 0 }
             if how == 0 {
                 sh.tmp.truncate(tm)
                 run(mut sh, body, tail)
@@ -1278,6 +1279,7 @@ priv fn case_of(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         }
         i += 1
     }
+    if !ran && sh.jump == 0 { sh.status = 0 }
     sh.tmp.truncate(tm)
 }
 
@@ -1774,10 +1776,11 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         return
     }
     let saves = sh.saves.len()
-    if ns > 0 && !assign_for(mut sh, n, ns) {
+    if (nr == 0 || (b == 0 && !fun)) && ns > 0 && !assign_for(mut sh, n, ns) {
         end_locals(mut sh, saves, true)
         return
     }
+    let later = nr > 0 && ns > 0 && (b != 0 || fun)
     if fun || b != 0 && (b >= B_REAL || !all_soft(sh, redirs, nr)) {
         if b >= B_FORK && !fun && sh.virt != 0 && needs_process(sh, b, am) && !go_real(mut sh) { return }
         let mark = sh.moved.len()
@@ -1786,7 +1789,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
                 sh.status = 1
                 if b == B_EXEC && !fun && !sh.interactive { sh.jump = J_EXIT }
             }
-        } else if fun { call(mut sh, id, am) } else {
+        } else if later && !assign_for(mut sh, n, ns) { } else if fun { call(mut sh, id, am) } else {
             let st = builtin(mut sh, b, am, tail)
             if sh.jump != J_AWAY { sh.status = after_output(mut sh, id, st) }
         }
@@ -1801,7 +1804,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
             settle(mut sh)
             let ends = Ends { ofd: sh.ofd, obase: sh.obase, efd: sh.efd, ifd: sh.ifd }
             let opened: Vec<i64> = []
-            if soft_redirect(mut sh, redirs, nr, mut opened) {
+            if soft_redirect(mut sh, redirs, nr, mut opened) && (!later || assign_for(mut sh, n, ns)) {
                 sh.where = id
                 let st = builtin(mut sh, b, am, tail)
                 sh.where = NONE

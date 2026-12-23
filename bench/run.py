@@ -77,7 +77,7 @@ def measure(r):
             for _ in range(reps):
                 outs = []
                 for c in cs:
-                    s, o, x = run(*c, limit=5 if len(cs) > 1 else 60); t += s; outs.append((o, x))
+                    s, o, x = run(*c, limit=1 if len(cs) > 1 else 60); t += s; outs.append((o, x))
             mem = r['mode'].startswith('mem')
             if n < 0:
                 if k == 'bash': want = outs

@@ -28,7 +28,8 @@ priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
     } else if sh.how == 'c' && sh.source == 0 { head.push_str("-c: ") }
     head.push_str("line ")
     let m = head.clone()
-    m.push_u64((if p.err == PE_EOF { p.line } else { p.eline }).to_u64())
+    let open = s.len() > 0 && s[s.len() - 1] != '\n'
+    m.push_u64((if p.err == PE_EOF { if open { p.line + 1 } else { p.line } } else { p.eline }).to_u64())
     m.push_str(": ")
     match p.err {
         PE_REFUSE => {

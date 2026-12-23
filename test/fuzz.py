@@ -52,11 +52,12 @@ class Gen:
 
     def arith(s, d=0):
         k = s.r.random()
+        if d == 0 and k > .9: return s.pick('n', 'c') + s.pick('=', '+=', '-=', '*=', '|=') + s.arith(1)
         if d > 2 or k < .35: return s.pick('1', '2', '7', '0', '10', 'n', 'x', 'c', '$n', '${n}', '$1', '0x1f', '010', 'arr[1]', '3')
         if k < .7: return s.arith(d + 1) + s.pick('+', '-', '*', '/', '%', '<', '>', '<=', '==', '!=', '&', '|', '^', '&&', '||', '<<', '>>', '**', ',', ' + ', ' - ') + s.arith(d + 1)
         if k < .8: return '(' + s.arith(d + 1) + ')'
         if k < .87: return s.pick('-', '!', '~', '+', ' - ') + s.arith(d + 1)
-        if k < .93: return s.pick('n', 'c') + s.pick('=', '+=', '-=', '*=', '|=') + s.arith(d + 1)
+        if k < .9: return '(' + s.pick('n', 'c') + s.pick('=', '+=', '-=', '*=', '|=') + s.arith(d + 1) + ')'
         if k < .97: return s.pick('n++', 'n--', '++n', '--c')
         return s.arith(d + 1) + '?' + s.arith(d + 1) + ':' + s.arith(d + 1)
 

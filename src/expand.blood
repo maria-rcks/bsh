@@ -220,9 +220,9 @@ pub fn element(mut sh: Sh, name: u32, sub: u32) -> Val needs { Sys } {
         sh.last_dyn = r
         return r
     }
-    if v.arr == NONE { return if i == 0 || i == -1 { v.val } else { UNSET } }
+    if v.arr == NONE && (i >= 0 || v.val.tag != TAG_UNSET) { return if i == 0 || i == -1 { v.val } else { UNSET } }
     if i < 0 {
-        i += arr_top(sh, v.arr)
+        i = if v.arr == NONE { -1 } else { i + arr_top(sh, v.arr) }
         if i < 0 {
             let m = bytes_of(sh.c.name(name))
             m.push_str(": bad array subscript")
@@ -239,6 +239,15 @@ pub fn set_element(mut sh: Sh, id: u32, sub: u32, v: Val) -> bool needs { Sys } 
     if (f & F_ASSOC) != 0 {
         let mark = sh.tmp.len()
         if sub == SUB_ALL { sh.tmp.push_byte('@') } else if sub == SUB_JOIN { sh.tmp.push_byte('*') } else { expand_text(mut sh, sh.c.at(sub + 1)) }
+        if sh.tmp.len() == mark {
+            sh.heap.drop(v)
+            let m = bytes_of(sh.c.name(id))
+            m.push_byte('[')
+            if sub < SUB_JOIN && sh.c.at(sub + 2) != NONE { m.push_bytes(sh.c.lit(sh.c.at(sh.c.at(sub + 2) + 3), sh.c.at(sh.c.at(sub + 2) + 4))) }
+            m.push_str("]: bad array subscript")
+            complain(mut sh, m)
+            return false
+        }
         let k = sh.heap.make(sh.tmp.view_of()[mark..])
         sh.tmp.truncate(mark)
         return arr_set_key(mut sh, id, k, v)
@@ -434,7 +443,6 @@ priv fn bad_substitution(mut sh: Sh, n: u32) needs { Sys } {
     m.push_str(": bad substitution")
     complain(mut sh, m)
     fail_line(mut sh)
-    if !sh.interactive { sh.jump = J_EXIT }
 }
 
 /// The parameter's own value at the end of `sh.tmp`; false when it has none.
@@ -577,7 +585,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
         }
         if n == NONE - 2 {
             // Nothing to point at: the default applies.
-            if op == O_MINUS { pieces(mut sh, sh.c.at(at + 5), Fx { lit: MK_EXP, ..f }) }
+            if op == O_MINUS { pieces(mut sh, sh.c.at(at + 5), Fx { lit: kind, ..f }) }
             return
         }
         head = sh.c.at(n)
@@ -659,13 +667,13 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
         }
         O_MINUS => if !good {
             sh.tmp.truncate(s)
-            pieces(mut sh, w, Fx { lit: MK_EXP, ..f })
+            pieces(mut sh, w, Fx { lit: kind, ..f })
             if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
             return
         }
         O_PLUS => {
             sh.tmp.truncate(s)
-            if good { pieces(mut sh, w, Fx { lit: MK_EXP, ..f }) }
+            if good { pieces(mut sh, w, Fx { lit: kind, ..f }) }
             if quoted && sh.tmp.len() == s { note(mut sh, f, MK_NULL) }
             marks(mut sh, f, kind)
             return
@@ -824,8 +832,8 @@ priv fn cut_list(mut sh: Sh, n: u32, mut l: List, pos: bool) -> bool needs { Sys
         return true
     }
     let total = l.n.to_i64()
+    if from < 0 { from += total + (if l.kind == L_VALS { 1 } else { 0 }) }
     if l.kind == L_VALS && from > 0 { from -= 1 }
-    if from < 0 { from += total }
     if from < 0 || from >= total {
         l.n = 0
         return true
@@ -964,7 +972,6 @@ priv fn replace(mut sh: Sh, n: u32, s: u64) needs { Sys } {
                 if hit { put_replacement(mut o, w, v[v.len() - cut..], amp) }
             }
         } else {
-            if v.len() == 0 && matches(p, v, m) { put_replacement(mut o, w, v, amp) }
             while at < v.len() {
                 let .Some(hit) = find_match(p, v, at, m) else { break }
                 o.push_bytes(v[at..hit.0])
@@ -1121,7 +1128,7 @@ priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys }
         p.push_byte(ch)
     }
     if !has_glob(p, sh.o.extglob) { return false }
-    let g = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob || sh.vars[V_GLOBIGNORE.to_u64()].val.tag >= TAG_BIG, all: !sh.skipdots && sh.vars[V_GLOBIGNORE.to_u64()].val.tag < TAG_BIG, star: sh.o.globstar }
+    let g = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob || sh.vars[V_GLOBIGNORE.to_u64()].val.tag >= TAG_BIG, all: !sh.skipdots && sh.vars[V_GLOBIGNORE.to_u64()].val.tag < TAG_BIG, star: sh.o.globstar, buf: std.bytes.Bytes.new() }
     glob(mut g, p)
     let hide = sh.vars[V_GLOBIGNORE.to_u64()].val
     if hide.tag >= TAG_BIG {
