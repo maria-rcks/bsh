@@ -1,6 +1,7 @@
 import shlex,sys,json,gzip,collections,re,os
 import tree_sitter_bash as b, tree_sitter as t
-host=sys.argv[1]; part=int(sys.argv[2]); parts=int(sys.argv[3])
+# shapes.py FILE.jsonl.gz PART PARTS OUT : counts only, one {"cmd": ...} per line. Names it doesn't know are counted as 'other'.
+file=sys.argv[1]; part=int(sys.argv[2]); parts=int(sys.argv[3])
 P=t.Parser(t.Language(b.language()))
 BUILT=set('. : [ alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo enable eval exec exit export false fc fg getopts hash help history jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly return set shift shopt source suspend test times trap true type typeset ulimit umask unalias unset wait'.split())
 KNOWN=set('cat head tail sed sort uniq wc cut tr grep rg egrep fgrep find ls git gh jq awk xargs node npx npm pnpm bun python python3 uv vp curl ssh scp rsync mkdir rm cp mv touch chmod ln tee sleep date timeout env nl diff stat file du df ps pgrep pkill lsof tar which bash sh zsh perl sqlite3 readlink realpath basename dirname seq md5sum sha256sum shasum base64 cmp comm paste od xxd strings make cargo tmux docker systemctl journalctl launchctl adb xcrun boat blacksmith fd bfd bgrep mktemp nohup nice id uname hostname tsc tsx yarn cmake gcc clang blood printenv test'.split())
@@ -59,7 +60,7 @@ def walk(n,src,seen,st,inpipe,loop,insub):
         if v in s: seen.add('v:'+v.decode())
     kids=n.children
     for c in kids: stack.append((c, ty=='pipeline' or (pipe and ty in('redirected_statement','negated_command')), loop, fn))
-for i,l in enumerate(gzip.open(os.path.expanduser(f'~/tools-corpus/{host}.jsonl.gz'),'rt')):
+for i,l in enumerate(gzip.open(file,'rt')):
   if i%parts!=part: continue
   src=json.loads(l)['cmd'].encode(errors='replace'); C['n']+=1; C['bytes']+=len(src)
   if b'\n' in src.strip(): C['multiline']+=1
@@ -91,4 +92,4 @@ for i,l in enumerate(gzip.open(os.path.expanduser(f'~/tools-corpus/{host}.jsonl.
   if left==0: C['all_absorbable']+=1
   if left<=1 and st['ext']>1: C['one_left']+=1
   if len(src)<4000: shapes[shape(tr,src)[:160]]+=1
-json.dump({k:dict(v) for k,v in dict(C=C,cmds=cmds,shapes=dict(shapes.most_common(3000)),feat=feat,built=built,procs=procs,ext=ext,opts=opts).items()},open(f'{host}.{part}.out','w'))
+json.dump({k:dict(v) for k,v in dict(C=C,cmds=cmds,shapes=dict(shapes.most_common(3000)),feat=feat,built=built,procs=procs,ext=ext,opts=opts).items()},open(sys.argv[4],'w'))

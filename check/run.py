@@ -1,3 +1,5 @@
+# run.py FILE RUNS K/M|ablation [trace] : bash beside the best case. Needs a home in /home/user/h with the agent's start-up files,
+# the wrapper it puts before a command in ~/bsh-vm/env/wrap_head, and a clone of a git repository in ~/blood. Run it on a VM.
 import os,subprocess,sys,shutil,json
 H='/home/user/h'; R=os.path.expanduser('~/blood'); B=os.path.expanduser('~/bsh-vm'); F=sys.argv[1]; N=sys.argv[2]; W=sys.argv[3]
 head=open(B+'/env/wrap_head').read().rstrip()
