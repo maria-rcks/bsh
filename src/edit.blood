@@ -183,10 +183,12 @@ priv fn key(mut sh: Sh) -> i64 needs { Sys } {
         let n = Sys.sc_read(SYS_READ, 0, mut one)
         if n > 0 { return one[0].to_i64() }
         if n != -4 { return -1 }
-        // A signal for the shell itself, such as one from `kill`.
-        if Sys.g_pending() != 0 { return 3 }
+        if Sys.g_pending() != 0 {
+            // A signal for the shell itself. Its trap runs, and the line stays.
+            run_traps(mut sh)
+            if sh.jump != 0 { return if sh.jump == J_EXIT { -1 } else { 3 } }
+        }
     }
-    let _ = sh
     -1
 }
 

@@ -32,8 +32,14 @@ priv fn most(mut sh: Sh) -> u64 {
 pub fn load_history(mut sh: Sh) needs { Sys } {
     let name = setting(mut sh, b"HISTFILE")
     if name.len() == 0 || !sh.o.history { return }
+    let _ = read_lines(mut sh, name)
+    trim_history(mut sh)
+    sh.saved = sh.past.len()
+}
+
+priv fn read_lines(mut sh: Sh, name: [u8]) -> bool needs { Sys } {
     let f = open_at(name, 0)
-    if f < 0 { return }
+    if f < 0 { return false }
     if stat_fd(f).kind() == 0x8000 {
         let t = whole_file(f)
         let i: u64 = 0
@@ -44,8 +50,7 @@ pub fn load_history(mut sh: Sh) needs { Sys } {
         }
     }
     close_fd(f)
-    trim_history(mut sh)
-    sh.saved = sh.past.len()
+    true
 }
 
 priv fn trim_history(mut sh: Sh) {
@@ -118,20 +123,25 @@ pub fn save_history(mut sh: Sh) needs { Sys } {
     if !sh.o.history || sh.saved >= sh.past.len() { return }
     let name = setting(mut sh, b"HISTFILE")
     if name.len() == 0 { return }
+    if write_lines(sh, name, sh.saved, true) { sh.saved = sh.past.len() }
+}
+
+/// Writes the lines from `from` on, behind what the file holds or in its place.
+priv fn write_lines(sh: Sh, name: [u8], from: u64, add: bool) -> bool needs { Sys } {
     let c = cpath(name)
-    let f = Sys.sc_at(SYS_OPENAT, AT_CWD, c.view_of(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0x180)
-    if f < 0 { return }
+    let f = Sys.sc_at(SYS_OPENAT, AT_CWD, c.view_of(), O_WRONLY | O_CREAT | O_CLOEXEC | (if add { O_APPEND } else { O_TRUNC }), 0x180)
+    if f < 0 { return false }
     let o = std.bytes.Bytes.new()
-    for i in sh.saved..sh.past.len() {
+    for i in from..sh.past.len() {
         o.push_bytes(sh.past[i])
         o.push_byte('\n')
     }
-    let _ = write_all(f, o)
+    let r = write_all(f, o)
     close_fd(f)
-    sh.saved = sh.past.len()
+    r == 0
 }
 
-/// `history`, `history 5` and `history -c`.
+/// `history`, `history 5`, and `-c`, `-a`, `-w` and `-r` with or without a file.
 pub fn history(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let n = sh.past.len()
     let show = n
@@ -141,6 +151,16 @@ pub fn history(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.past.clear()
             sh.past_from = 0
             sh.saved = 0
+            return 0
+        }
+        if a.len() == 2 && a.byte(0) == '-' && (a.byte(1) == 'a' || a.byte(1) == 'w' || a.byte(1) == 'r') {
+            let own = sh.args.len() == am + 2
+            let file = if own { setting(mut sh, b"HISTFILE") } else { bytes_of(arg(sh, am + 2)) }
+            if file.len() == 0 { return 0 }
+            if a.byte(1) == 'r' { return if read_lines(mut sh, file) { 0 } else { 1 } }
+            let add = a.byte(1) == 'a'
+            if !write_lines(sh, file, if add { sh.saved } else { 0 }, add) { return 1 }
+            if add || own { sh.saved = n }
             return 0
         }
         if a.len() > 0 && a.byte(0) == '-' { return refuse(mut sh, "this option of history") }

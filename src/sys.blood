@@ -26,6 +26,7 @@ pub shareable extern service Sys {
     fn sc_int_at(n: i64, fd: i64, op: i64, @ptr mut v: [i32]) -> i64 = "bsh_sys";
     fn sc_poll(n: i64, @ptr mut v: [i32], c: i64, wait: i64) -> i64 = "bsh_sys";
     fn g_pending() -> i32 = "bsh_pending";
+    fn g_got(sig: i32) -> i32 = "bsh_got";
     fn g_next_signal() -> i32 = "bsh_next_signal";
     fn g_signal(sig: i32, how: i32) -> i32 = "bsh_signal";
     fn g_ignored(sig: i32) -> i32 = "bsh_ignored";

@@ -165,6 +165,39 @@ pub fn run_prompt(mut sh: Sh) needs { Sys } {
     load_history(mut sh)
     prompt_loop(mut sh)
     save_history(mut sh)
+    if sh.hung { hang_up(mut sh) }
+}
+
+/// $PROMPT_COMMAND, one command or an array of them. Each sees the status of the line before, and so does the prompt.
+priv fn before_prompt(mut sh: Sh) needs { Sys } {
+    let id = sh.c.find(b"PROMPT_COMMAND")
+    if id == NONE { return }
+    grow_vars(mut sh)
+    let v = sh.vars[id.to_u64()]
+    if v.val.tag == TAG_UNSET && v.arr == NONE { return }
+    let texts: Vec<std.bytes.Bytes> = []
+    if v.arr != NONE {
+        let l = list_of(mut sh, id, false)
+        for i in 0..l.n {
+            let at = sh.tmp.len()
+            push_item(mut sh, l, i)
+            texts.push(bytes_of(sh.tmp.view_of()[at..]))
+            sh.tmp.truncate(at)
+        }
+    } else {
+        let t = std.bytes.Bytes.new()
+        push_val(mut t, sh.heap, v.val)
+        texts.push(move t)
+    }
+    let status = sh.status
+    for t in texts {
+        sh.status = status
+        run_text(mut sh, t.clone(), 1, "PROMPT_COMMAND")
+        settle(mut sh)
+        if sh.jump == J_EXIT { return }
+        sh.jump = 0
+    }
+    sh.status = status
 }
 
 priv fn prompt_loop(mut sh: Sh) needs { Sys } {
@@ -176,6 +209,7 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
     grow_vars(mut sh)
     if sh.vars[ps1.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, ps1, b"\\s-\\v\\$ ") }
     if sh.vars[ps2.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, ps2, b"> ") }
+    if sh.traps.len() == 0 || sh.traps[1] == NONE { let _ = Sys.g_signal(1, 2) }
     let _ = Sys.g_signal(2, 2)
     let _ = Sys.g_signal(3, 1)
     let _ = Sys.g_signal(15, 1)
@@ -189,6 +223,9 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
         let got = Typed.Line
         let from: u64 = 0
         if sh.jobs.len() > 0 { tell_jobs(mut sh) }
+        before_prompt(mut sh)
+        if sh.jump == J_EXIT { return }
+        sh.jump = 0
         while true {
             if can_edit(sh) {
                 let p = typed_prompt(mut sh, if first { ps1 } else { ps2 })
@@ -215,7 +252,9 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
             if whole(mut sh, text) { break }
         }
         if got == .Cut {
-            let _ = Sys.g_next_signal()
+            if Sys.g_pending() != 0 { run_traps(mut sh) }
+            sh.cut = false
+            if sh.jump == J_EXIT { return }
             if text.len() > 0 {
                 let l = bytes_of(text.view_of()[0..text.len() - 1])
                 remember(mut sh, l)
@@ -224,6 +263,7 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
             sh.status = 130
             continue
         }
+        if sh.jump == J_EXIT { return }
         if got == .End && text.len() == 0 {
             err_text(mut sh, b"exit\n")
             sh.typed += 1
@@ -246,8 +286,11 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
         }
         run_text(mut sh, text.clone(), 1, "")
         settle(mut sh)
-        if sh.jump == J_EXIT { return }
-        if Sys.g_pending() != 0 { run_traps(mut sh) }
+        if sh.jump == J_EXIT || sh.hung { return }
+        if Sys.g_pending() != 0 {
+            run_traps(mut sh)
+            if sh.jump == J_EXIT { return }
+        }
         if sh.cut {
             sh.cut = false
             err_text(mut sh, b"\n")

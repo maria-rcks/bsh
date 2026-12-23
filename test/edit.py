@@ -6,6 +6,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -27,6 +28,13 @@ CASES = {
     'a line longer than the screen': ['echo ' + 'abcdefghij' * 19, '\x01', '\x05', '\x7f\r'],
     'Ctrl+C': ['echo no\x03', 'echo $?\r', 'if true\r', '\x03', 'echo ok\r'],
     'pasting': ['\x1b[200~echo a\necho b\x1b[201~', '\r'],
+    'SIGHUP at the prompt': ['echo 1\r', signal.SIGHUP],
+    'SIGHUP while a program runs': ['echo 1\r', 'sleep 9\r', signal.SIGHUP],
+    'SIGHUP with a trap for EXIT': ["trap 'echo T >h' EXIT\r", 'echo 1\r', signal.SIGHUP],
+    'SIGTERM is ignored': ['echo 1\r', signal.SIGTERM, 'echo 2\r'],
+    'a trap while typing': ["trap 'x=5' USR1\r", 'echo a', signal.SIGUSR1, 'b $x\r'],
+    'history -a before every prompt': ["PROMPT_COMMAND='history -a'\r", 'echo 1\r', 'echo 2\r', signal.SIGKILL],
+    'PROMPT_COMMAND': ["PROMPT_COMMAND='echo \"p $?\"'\r", 'false\r', 'echo $?\r', 'if true\r', 'then :; fi\r', "PROMPT_COMMAND=(false 'echo b $?')\r", 'false\r', 'echo $?\r', 'unset PROMPT_COMMAND\r'],
     'a program gets its keys': ['cat\r', 'typed\r', '\x04', 'read x; echo "<$x>"\r', 'val\r'],
 }
 
@@ -40,18 +48,21 @@ def one(c):
             os.chdir(d)
             os.execve(argv[0], ['bash'] + argv[1:], {'PATH': '/usr/bin:/bin', 'HOME': d, 'PS1': '$ ', 'LC_ALL': 'C.UTF-8', 'TERM': 'xterm', 'INPUTRC': '/dev/null'})
         out = b''
-        for k in [''] + c[1] + ['exit\r']:
-            os.write(fd, k.encode())
+        for k in [''] + c[1] + ([] if isinstance(c[1][-1], int) else ['exit\r']):
+            if isinstance(k, str): os.write(fd, k.encode())
+            else: os.kill(pid, k)
             end = time.time() + (0.6 if k == '' else 0.15)
             while time.time() < end:
                 if select.select([fd], [], [], 0.03)[0]:
                     try: out += os.read(fd, 65536)
                     except OSError: break
-        os.waitpid(pid, 0)
+        end = time.time() + 3
+        while not (gone := os.waitpid(pid, os.WNOHANG))[0] and time.time() < end: time.sleep(0.02)
+        if not gone[0]: os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0)
         # Between these two marks a program has the terminal, not the editor.
         ran = re.findall(rb'\x1b\[\?2004l\r?(.*?)(?=\x1b\[\?2004h|$)', out, flags=re.S)
         f = d + '/.bash_history'
-        r.append([x.decode(errors='replace').replace('\r\n', '\n') for x in ran if x.strip()] + ['-- history file\n' + (open(f).read() if os.path.exists(f) else 'none')])
+        r.append([x.decode(errors='replace').replace('\r\n', '\n') for x in ran if x.strip()] + [f'-- ended with {gone[1] if gone[0] else "nothing, it still ran"}\n-- history file\n' + (open(f).read() if os.path.exists(f) else 'none')])
         shutil.rmtree(d, ignore_errors=True)
     return c[0], *r
 

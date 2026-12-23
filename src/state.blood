@@ -387,6 +387,7 @@ pub struct Sh {
     plain: bool // no line editor
     past: Vec<std.bytes.Bytes> // the history
     killring: std.bytes.Bytes
+    hung: bool // SIGHUP came: the prompt is over
     saved: u64 // how many lines of `past` are in the file
     err_at: u32 // the function depth at which the ERR and DEBUG traps were set: functions called from there don't have them
     debug_at: u32

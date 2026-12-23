@@ -90,6 +90,32 @@ pub fn control_off(sh: Sh) needs { Sys } {
     if sh.home_pgrp != sh.pgrp { give_terminal(sh, sh.home_pgrp) }
 }
 
+/// While a program runs in front, SIGHUP doesn't wait for its end.
+pub fn hung_up(mut sh: Sh) needs { Sys } {
+    if !sh.interactive || sh.real || Sys.g_got(1) == 0 || (sh.traps.len() > 0 && sh.traps[1] != NONE) { return }
+    save_history(mut sh)
+    hang_up(mut sh)
+}
+
+/// After SIGHUP: all jobs get it too, and the shell ends by it.
+pub fn hang_up(mut sh: Sh) needs { Sys } {
+    for k in 0..sh.jobs.len() {
+        let j = sh.jobs[k]
+        if j.done || j.told { continue }
+        let _ = signal_job(sh, k, 1)
+        if j.stopped { let _ = signal_job(sh, k, 18) }
+    }
+    if sh.traps.len() > 0 && sh.traps[0] != NONE && !sh.exiting {
+        sh.exiting = true
+        sh.jump = 0
+        special_trap(mut sh, 0)
+    }
+    settle(mut sh)
+    control_off(sh)
+    let _ = Sys.g_signal(1, 0)
+    let _ = Sys.sc2(SYS_KILL, sh.pid, 1)
+}
+
 /// Forks. The child joins `group`, a new one if that is 0, none if -1, and with `front` it gets the terminal.
 pub fn fork_in(sh: Sh, group: i64, front: bool) -> i64 needs { Sys } {
     let pid = Sys.g_fork()
@@ -116,7 +142,10 @@ priv fn wait_front(mut sh: Sh, mut pids: Vec<i64>, mut done: Vec<i32>) -> i32 ne
     for i in 0..pids.len() {
         while pids[i] > 0 {
             let r = Sys.sc_wait(SYS_WAIT4, pids[i], mut st, WUNTRACED, 0)
-            if r == -4 { continue }
+            if r == -4 {
+                hung_up(mut sh)
+                continue
+            }
             if r >= 0 && (st[0] & 0xff) == 0x7f {
                 take_terminal(sh)
                 reset_terminal(mut sh)

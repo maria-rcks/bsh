@@ -214,6 +214,13 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
             sh.cut = true
             return
         }
+        if s == 1 && sh.interactive && !sh.real && (sh.traps.len() == 0 || sh.traps[1] == NONE) {
+            sh.hung = true
+            sh.jump = J_EXIT
+            // A subshell without a process ends here, but the shell has to hear of it too.
+            if sh.virt != 0 { let _ = Sys.sc2(SYS_KILL, sh.pid, 1) }
+            return
+        }
         special_trap(mut sh, s.to_u64())
         if sh.jump != 0 { return }
     }

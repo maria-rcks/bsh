@@ -36,6 +36,7 @@ static void on_signal(int s) {
   got[s] = 1; any = 1;
 }
 int bsh_pending(void) { return any; }
+int bsh_got(int s) { return got[s]; }
 int bsh_next_signal(void) {
   any = 0;
   for (int i = 1; i < 65; i++) if (got[i]) {

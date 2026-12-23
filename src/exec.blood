@@ -639,7 +639,10 @@ pub fn wait_for(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
     let _ = sh.line
     loop {
         let r = Sys.sc_wait(SYS_WAIT4, pid, mut st, 0, 0)
-        if r == -4 { continue() }
+        if r == -4 {
+            hung_up(mut sh)
+            continue()
+        }
         if r < 0 { return 127 }
         break
     }
