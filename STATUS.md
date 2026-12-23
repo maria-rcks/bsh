@@ -68,7 +68,7 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 
 ## Measured
 
-[docs/numbers.md](docs/numbers.md) has every row, every shell, the machine, the noise and the commands to repeat it.
+[docs/numbers.md](docs/numbers.md) has every test, every shell, the machine, the noise and the commands to repeat it.
 
 ## Check
 
