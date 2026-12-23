@@ -14,7 +14,7 @@ priv fn new_shell() -> Sh {
         virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], in_trap: false, err_trap: false
         paths: [], hits: [], aliases: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: 0, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
         away_cwd: b.clone(), pin: -1, pout: -1, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, cut: false, norc: false, turned: false, spare: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
-        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), comps: [], completing: false, comp_opts: 0, hung: false, saved: 0, past_from: 0, mute: 0, raw: 0, words_of: 0, stage: false, globs: new_glob(), unbound: 0, virt_at: 0, strict: false, return_at: 0, err_at: 0, debug_at: 0, rmw: false, rmw_at: 0, rmw_key: b.clone(), rmw_sub: NONE, raw_tilde: false
+        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), comps: [], completing: false, comp_opts: 0, hung: false, saved: 0, past_from: 0, mute: 0, raw: 0, words_of: 0, stage: false, globs: new_glob(), unbound: 0, once_n: NONE, once: b.clone(), once_len: 0, once_amp: false, virt_at: 0, strict: false, return_at: 0, err_at: 0, debug_at: 0, rmw: false, rmw_at: 0, rmw_key: b.clone(), rmw_sub: NONE, raw_tilde: false
     }
 }
 
@@ -125,6 +125,8 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
         let ops = sh.c.ops.len()
         let lits = sh.c.text.len()
         let marks = sh.mk.len()
+        let tmp = sh.tmp.len()
+        let args = sh.args.len()
         p.aliases = sh.o.aliases
         p.extglob = sh.o.extglob
         p.brace = sh.o.braces
@@ -206,8 +208,11 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             } else { run(mut sh, n, false) }
         }
         if sh.jump == J_LINE {
-            // An error in the middle of a word leaves its marks behind.
+            // An error in the middle of a word leaves its marks behind, and what there was of the text.
             sh.mk.truncate(marks)
+            sh.tmp.truncate(tmp)
+            sh.args.truncate(args)
+            sh.aerr = false
             one_status(mut sh)
             if sh.o.errexit && sh.strict {
                 sh.jump = J_EXIT
@@ -216,8 +221,9 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
         }
         sh.strict = false
         if sh.jump == J_LINE && !top {
-            // An error that ends the line ends all of eval's or a sourced file's text, but nothing outside it.
-            sh.jump = 0
+            // An error that ends the line ends all of eval's or a sourced file's text, and nothing outside it. In a
+            // subshell it ends that too.
+            if sh.sub == 0 { sh.jump = 0 }
             break
         }
         if sh.jump == J_LINE && top {
@@ -462,6 +468,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             base = bytes_of(base.view_of()[1..])
         }
         prepare(mut sh)
+        Sys.g_own_quit(1)
         if std.bytes.eq(base, b"sh") { sh.o.posix = true }
         let k: u64 = 1
         let text = false

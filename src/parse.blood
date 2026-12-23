@@ -785,11 +785,11 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
     if s[i] == '#' && next != '}' && !((next == '-' || next == '?' || next == '+' || next == '=' || next == ':' || next == '#' || next == '%' || next == '/' || next == '^' || next == ',' || next == '@') && !(i + 2 < p.end && s[i + 2] == '}')) {
         flags |= PF_LEN
         i += 1
-    } else if s[i] == '!' && (is_name_char(next) || next == '#' || next == '@' || next == '*' || next == '?') && !((next == '#' || next == '?') && i + 2 < p.end && s[i + 2] != '}') {
+    } else if s[i] == '!' && (is_name_char(next) || next == '@' || next == '*' || ((next == '#' || next == '?') && i + 2 < p.end && std.bytes.find_byte(b"}-+=?:%#/@", 0, 10, s[i + 2]) < 10)) {
         flags |= PF_IND
         i += 1
     }
-    if s[i] == '!' && next == '#' && i + 2 < p.end && s[i + 2] != '}' { bad = true }
+    if s[i] == '!' && (next == '#' || next == '?') { bad = true }
     if i < p.end && is_name_start(s[i]) {
         let from = i
         while i < p.end && is_name_char(s[i]) { i += 1 }
@@ -859,6 +859,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
                 let _ = ran_out(mut p, '}', line)
                 return
             }
+            if close == i + 1 { bad = true }
             let mid = cut_colon(s, i + 1, close)
             w1 = arith_node(mut c, s, i + 1, mid)
             if mid < close { w2 = arith_node(mut c, s, mid + 1, close) }
@@ -872,11 +873,18 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
                 let _ = ran_out(mut p, '}', line)
                 return
             }
-            if s[i] != '}' || !(e == 'Q' || e == 'E' || e == 'P' || e == 'A' || e == 'K' || e == 'k' || e == 'a' || e == 'u' || e == 'U' || e == 'L') { bad = true }
+            if s[i] != '}' || !(e == 'Q' || e == 'E' || e == 'P' || e == 'A' || e == 'K' || e == 'k' || e == 'a' || e == 'u' || e == 'U' || e == 'L') {
+                op = O_BADAT
+                i = brace_end(s, start + 1, p.end)
+                if i == 0 {
+                    let _ = ran_out(mut p, '}', line)
+                    return
+                }
+            }
         } else { bad = true }
         // Of $# and its like there is nothing to change the case of.
         if kind == K_SPEC && op >= O_UP && op <= O_LOWA && which != '@' && which != '*' { bad = true }
-        if !bad && op != O_CUT && op != O_AT {
+        if !bad && op != O_CUT && op != O_AT && op != O_BADAT {
             p.pos = i
             p.wf = 0
             let assign = p.assign
@@ -926,7 +934,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
     // The text is kept for messages.
     let at: u32 = 0
     let len: u32 = 0
-    if op == O_BAD || op == O_CUT || op == O_ERR || (flags & PF_IND) != 0 {
+    if op == O_BAD || op == O_BADAT || op == O_CUT || op == O_ERR || (flags & PF_IND) != 0 {
         at = c.keep(s[start..i + 1])
         len = (i + 1 - start).to_u32()
     }

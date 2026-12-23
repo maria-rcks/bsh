@@ -29,6 +29,7 @@ pub shareable extern service Sys {
     fn g_got(sig: i32) -> i32 = "bsh_got";
     fn g_next_signal() -> i32 = "bsh_next_signal";
     fn g_signal(sig: i32, how: i32) -> i32 = "bsh_signal";
+    fn g_own_quit(on: i32) = "bsh_own_quit";
     fn g_ignored(sig: i32) -> i32 = "bsh_ignored";
     fn g_spawn(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64], ops: [i32], flags: i32, group: i32, tty: i32) -> i64 = "bsh_spawn";
     fn g_start(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64], ops: [i32], flags: i32, group: i32, tty: i32, @ptr head: [u8], @ptr zero: [u8]) -> i64 = "bsh_start";

@@ -1069,6 +1069,10 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
         }
         return true
     }
+    if subscripted && has_value && node == NONE && eq - 1 == name_end + 1 {
+        complain(mut sh, join_bytes(t.view_of()[0..eq], b": bad array subscript"))
+        return false
+    }
     let ok = true
     if node != NONE {
         // Messages about the elements don't name the builtin.

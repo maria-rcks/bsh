@@ -13,7 +13,13 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
             let mark = sh.tmp.len()
             let part = sh.c.at(n + 6 + i)
             expand_part(mut sh, part)
-            if sh.jump != 0 || sh.aerr { return 0 }
+            if sh.jump != 0 || sh.aerr {
+                // An expansion that failed, such as ${x:1:-9}, is an error of the whole formula.
+                sh.aerr = true
+                sh.dollars.truncate(base)
+                sh.tmp.truncate(mark)
+                return 0
+            }
             let v = plain_int(sh.tmp.view_of()[mark..])
             sh.tmp.truncate(mark)
             // All of them are read before anything is worked out, as if they were text.
@@ -28,6 +34,7 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
         let mark = sh.tmp.len()
         expand_text(mut sh, sh.c.at(n + 2))
         if sh.jump != 0 || sh.aerr {
+            sh.aerr = true
             sh.tmp.truncate(mark)
             return 0
         }
@@ -211,6 +218,21 @@ priv fn store(mut sh: Sh, t: u32, v: i64) needs { Sys } {
     }
     let id = target(mut sh, name)
     if id == NONE { return }
+    let sub = sh.c.at(t + 2)
+    if sub < SUB_JOIN && is_empty(mut sh, sh.c.at(sub + 1)) {
+        // `((a[$i]=4))` with an empty $i writes nowhere, and isn't an error of the formula.
+        sh.rmw_sub = NONE
+        let m = std.bytes.Bytes.new()
+        if sh.where == WH_ARITH { m.push_str("((: ") } else if sh.where != NONE {
+            m.push_bytes(sh.c.name(sh.where))
+            m.push_str(": ")
+        }
+        m.push_byte('`')
+        m.push_bytes(sh.c.name(name))
+        m.push_str("[]': not a valid identifier")
+        complain(mut sh, m)
+        return
+    }
     if !set_element(mut sh, id, sh.c.at(t + 2), Val { tag: TAG_INT, len: 0, x: v }) { sh.aerr = true }
 }
 

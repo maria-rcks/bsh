@@ -363,11 +363,11 @@ pub fn restore(mut sh: Sh, mark: u64) needs { Sys } {
 // Subshells without a process
 
 /// What has to be put back when a subshell ends that ran inside this process.
-struct Virt { id: u32, before: u32, saves: u64, o: Options, pos_at: u64, pos_n: u64, loops: u32, home_fd: i64, status: i32, line: u32, opt_at: u64, moved: u64, err_trap: bool, quiet: u32, seed: u32, in_trap: bool, debug: bool, no_exit_trap: bool, last_bg: i64, pin: i64, pout: i64, nowait: bool, background: bool, under: std.bytes.Bytes, outer_at: u64, marks: u64, words_of: u32 }
+struct Virt { id: u32, before: u32, saves: u64, o: Options, pos_at: u64, pos_n: u64, loops: u32, home_fd: i64, status: i32, line: u32, opt_at: u64, moved: u64, err_trap: bool, quiet: u32, seed: u32, in_trap: bool, debug: bool, no_exit_trap: bool, last_bg: i64, pin: i64, pout: i64, nowait: bool, background: bool, under: std.bytes.Bytes, outer_at: u64, marks: u64, words_of: u32, tmp: u64, args: u64 }
 
 priv fn enter(mut sh: Sh) -> Virt {
     sh.virts += 1
-    let v = Virt { id: sh.virts, before: sh.virt, saves: sh.saves.len(), o: sh.o, pos_at: sh.pos_at, pos_n: sh.pos_n, loops: sh.loops, home_fd: sh.home_fd, status: sh.status, line: sh.line, opt_at: sh.opt_at, moved: sh.moved.len(), err_trap: sh.err_trap, quiet: sh.quiet, seed: sh.seed, in_trap: sh.in_trap, debug: sh.debug, no_exit_trap: false, last_bg: sh.last_bg, pin: sh.pin, pout: sh.pout, nowait: sh.nowait, background: sh.background, under: sh.under.clone(), outer_at: sh.virt_at, marks: sh.mk.len(), words_of: sh.words_of }
+    let v = Virt { id: sh.virts, before: sh.virt, saves: sh.saves.len(), o: sh.o, pos_at: sh.pos_at, pos_n: sh.pos_n, loops: sh.loops, home_fd: sh.home_fd, status: sh.status, line: sh.line, opt_at: sh.opt_at, moved: sh.moved.len(), err_trap: sh.err_trap, quiet: sh.quiet, seed: sh.seed, in_trap: sh.in_trap, debug: sh.debug, no_exit_trap: false, last_bg: sh.last_bg, pin: sh.pin, pout: sh.pout, nowait: sh.nowait, background: sh.background, under: sh.under.clone(), outer_at: sh.virt_at, marks: sh.mk.len(), words_of: sh.words_of, tmp: sh.tmp.len(), args: sh.args.len() }
     sh.virt_at = sh.saves.len()
     // A pipeline's ends belong to its own commands, not to those inside their words.
     sh.pin = -1
@@ -390,8 +390,11 @@ priv fn leave(mut sh: Sh, v: Virt) needs { Sys } {
         sh.status = sh.unbound
         sh.unbound = 0
     }
-    // An error in the middle of a word leaves its marks behind.
+    // An error in the middle of a word leaves its marks behind, and what there was of the text.
     sh.mk.truncate(v.marks)
+    sh.tmp.truncate(v.tmp)
+    sh.args.truncate(v.args)
+    sh.aerr = false
     sh.words_of = v.words_of
     sh.stage = false
     let status = sh.status
@@ -982,6 +985,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
             let to = p.ops[2 * i + 1].to_i64()
             if from < 0 { close_fd(to) } else if from == to { let _ = Sys.sc3(SYS_FCNTL, from, 2, 0) } else { let _ = Sys.sc2(SYS_DUP2, from, to) }
         }
+        Sys.g_own_quit(0)
         let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
         sh.efd = 2
         if r == -8 { r = run_as_script(mut sh, file, [], -1, -1, -1) }
@@ -1210,6 +1214,18 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             sh.line = sh.c.at(n + 1)
             let mark = sh.moved.len()
             let procs = sh.procs.len()
+            let what = sh.c.at(n + 2)
+            if (sh.c.at(what) & 0xff) == C_SUB && !has_jobs(sh) {
+                // The redirections of ( ) belong to the subshell: what goes wrong in them ends only that.
+                let v = enter(mut sh)
+                if redirect(mut sh, n + 4, sh.c.at(n + 3), false) { run(mut sh, sh.c.at(what + 1), true) } else if sh.jump == 0 { sh.status = 1 }
+                leave(mut sh, v)
+                close_procs(mut sh, procs)
+                one_status(mut sh)
+                if sh.err_trap && sh.status != 0 { sh.line = line_near(sh, what, sh.line) }
+                check(mut sh)
+                return
+            }
             if redirect(mut sh, n + 4, sh.c.at(n + 3), false) { run(mut sh, sh.c.at(n + 2), false) } else if sh.jump == 0 {
                 sh.status = 1
                 restore(mut sh, mark)
@@ -1849,6 +1865,7 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         if assoc {
             let mark = sh.tmp.len()
             if sub < SUB_JOIN { expand_text(mut sh, sh.c.at(sub + 1)) }
+            if sh.jump != 0 { break }
             if sh.tmp.len() == mark {
                 let m = bytes_of(b"['']=")
                 quote_single(mut m, sh.tmp.view_of()[s.at..s.at + s.len])
@@ -1870,7 +1887,19 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
             sh.vars[id.to_u64()].arr = old
         } else {
             let at = next
-            let none = sub != NONE && sub < SUB_JOIN && is_empty(mut sh, sh.c.at(sub + 1))
+            let none = false
+            let text: Option<std.bytes.Bytes> = .None
+            if sub < SUB_JOIN {
+                if runs_things(sh, sh.c.at(sub + 1)) {
+                    // Worked out once only, it may have effects.
+                    let mark = sh.tmp.len()
+                    expand_text(mut sh, sh.c.at(sub + 1))
+                    let t = bytes_of(sh.tmp.view_of()[mark..])
+                    sh.tmp.truncate(mark)
+                    none = t.len() == 0
+                    text = .Some(move t)
+                } else { none = is_empty(mut sh, sh.c.at(sub + 1)) }
+            } else if sub != NONE { none = true }
             if sh.jump != 0 { break }
             if none {
                 let m = bytes_of(b"[]=")
@@ -1881,7 +1910,7 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
                 continue
             }
             if sub != NONE {
-                at = arith(mut sh, sh.c.at(sub + 2))
+                at = if text is .Some(t) { arith_text(mut sh, t) } else { arith(mut sh, sh.c.at(sub + 2)) }
                 if sh.jump != 0 { break }
                 if sh.aerr {
                     sh.aerr = false
@@ -1902,6 +1931,12 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
             next = at + 1
         }
         i += 1
+    }
+    if sh.jump != 0 && fresh != NONE {
+        // An expansion failed on the way: the array stays as it was.
+        arr_free(mut sh, fresh)
+        sh.args.truncate(am)
+        return false
     }
     if fresh != NONE {
         sh.vars[id.to_u64()].arr = fresh
@@ -1925,8 +1960,19 @@ priv fn not_a_name(mut sh: Sh, id: u32) needs { Sys } {
     complain(mut sh, m)
 }
 
+/// Whether a subscript of expansions alone has more in it than plain variables.
+priv fn runs_things(sh: Sh, w: u32) -> bool {
+    if (sh.c.at(w) & 0xff) != W_PARTS { return false }
+    let more = false
+    for k in 0..sh.c.at(w + 1) {
+        let kind = sh.c.at(sh.c.at(w + 2 + k)) & 0xff
+        if kind == P_PARAM || kind == P_CMD || kind == P_LATE { more = true } else if kind != P_VAR && kind != P_POS && kind != P_SPEC { return false }
+    }
+    more
+}
+
 /// Whether a subscript made of variables alone comes to nothing.
-priv fn is_empty(mut sh: Sh, w: u32) -> bool needs { Sys } {
+pub fn is_empty(mut sh: Sh, w: u32) -> bool needs { Sys } {
     if (sh.c.at(w) & 0xff) != W_PARTS { return false }
     for k in 0..sh.c.at(w + 1) {
         let kind = sh.c.at(sh.c.at(w + 2 + k)) & 0xff
@@ -2418,7 +2464,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
         } else if last && !job && !bg {
             // The last stage runs here, with the pipe as its input.
             let lasting = sh.o.lastpipe && !sh.o.monitor
-            let v = if lasting { Virt { id: 0, before: 0, saves: 0, o: sh.o, pos_at: 0, pos_n: 0, loops: 0, home_fd: -1, status: 0, line: 0, opt_at: 0, moved: 0, err_trap: false, quiet: 0, seed: 0, in_trap: false, debug: false, no_exit_trap: false, last_bg: 0, pin: -1, pout: -1, nowait: false, background: false, under: std.bytes.Bytes.new(), outer_at: 0, marks: 0, words_of: 0 } } else { enter(mut sh) }
+            let v = if lasting { Virt { id: 0, before: 0, saves: 0, o: sh.o, pos_at: 0, pos_n: 0, loops: 0, home_fd: -1, status: 0, line: 0, opt_at: 0, moved: 0, err_trap: false, quiet: 0, seed: 0, in_trap: false, debug: false, no_exit_trap: false, last_bg: 0, pin: -1, pout: -1, nowait: false, background: false, under: std.bytes.Bytes.new(), outer_at: 0, marks: 0, words_of: 0, tmp: 0, args: 0 } } else { enter(mut sh) }
             let mark = sh.moved.len()
             move_to(mut sh, 0, from, false)
             close_fd(from)
@@ -2609,6 +2655,11 @@ priv fn select(mut sh: Sh, n: u32) needs { Sys } {
             sh.args.push(Span { at, len: sh.tmp.len() - at })
         }
     } else { for i in 0..k { fields(mut sh, sh.c.at(n + 5 + i)) } }
+    if sh.jump != 0 {
+        sh.args.truncate(am)
+        sh.tmp.truncate(tm)
+        return
+    }
     let end = sh.args.len()
     let count = end - am
     sh.status = 0

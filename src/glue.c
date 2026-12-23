@@ -48,15 +48,23 @@ int bsh_next_signal(void) {
   }
   return 0;
 }
+/* As bash does, the shell itself ignores SIGQUIT, but neither its subshells nor its programs do. */
+static int quit_own;
+void bsh_own_quit(int on) {
+  struct sigaction a; memset(&a, 0, sizeof a);
+  if (on) { a.sa_handler = SIG_IGN; struct sigaction old; sigaction(SIGQUIT, &a, &old); quit_own = old.sa_handler != SIG_IGN; }
+  else if (quit_own) { quit_own = 0; sigaction(SIGQUIT, 0, &a); if (a.sa_handler == SIG_IGN) { a.sa_handler = SIG_DFL; sigaction(SIGQUIT, &a, 0); } }
+}
 static void drop_seats(void);
-void bsh_forked(void) { drop_seats(); home = getpid(); for (int i = 0; i < 65; i++) got[i] = 0; any = 0; }
+void bsh_forked(void) { drop_seats(); bsh_own_quit(0); home = getpid(); for (int i = 0; i < 65; i++) got[i] = 0; any = 0; }
 /* how: 0 default, 1 ignore, 2 count */
 int bsh_signal(int s, int how) {
   struct sigaction a; memset(&a, 0, sizeof a); home = getpid();
+  if (s == SIGQUIT && quit_own) { if (how == 1) quit_own = 0; else if (how == 0) how = 1; }
   a.sa_handler = how == 0 ? SIG_DFL : how == 1 ? SIG_IGN : on_signal;
   return sigaction(s, &a, 0);
 }
-int bsh_ignored(int s) { struct sigaction a; return sigaction(s, 0, &a) == 0 && a.sa_handler == SIG_IGN; }
+int bsh_ignored(int s) { struct sigaction a; if (s == SIGQUIT && quit_own) return 0; return sigaction(s, 0, &a) == 0 && a.sa_handler == SIG_IGN; }
 
 /* Starts a program. ops are pairs (from, to): from >= 0 copies a descriptor, -1 closes `to`. flags: 1 the shell ignores
    SIGPIPE only for itself, 2 ignore SIGINT and SIGQUIT (a background command), 8 there are traps, 16 the shell is a
@@ -77,6 +85,7 @@ long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int
     }
     if (flags & 1) signal(SIGPIPE, SIG_DFL);
     if (flags & 16) { signal(SIGINT, SIG_DFL); signal(SIGQUIT, SIG_DFL); signal(SIGTERM, SIG_DFL); }
+    if (quit_own) signal(SIGQUIT, SIG_DFL);
     if (flags & 2) { signal(SIGINT, SIG_IGN); signal(SIGQUIT, SIG_IGN); }
     for (unsigned long i = 0; i < n; i += 2) {
       int from = ops[i], to = ops[i + 1];
@@ -144,6 +153,7 @@ __attribute__((noreturn, used)) static void in_seat(struct seat *t) {
   }
   if (t->flags & 1) plain_signal(SIGPIPE, SIG_DFL);
   if (t->flags & 16) { plain_signal(SIGINT, SIG_DFL); plain_signal(SIGQUIT, SIG_DFL); plain_signal(SIGTERM, SIG_DFL); }
+  if (quit_own) plain_signal(SIGQUIT, SIG_DFL);
   if (t->flags & 2) { plain_signal(SIGINT, SIG_IGN); plain_signal(SIGQUIT, SIG_IGN); }
   for (unsigned long i = 0; i < t->n; i += 2) {
     int from = t->ops[i], to = t->ops[i + 1];

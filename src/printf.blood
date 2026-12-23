@@ -413,7 +413,7 @@ pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         at += 1
         let open = std.bytes.find_byte(name, 0, name.len(), '[')
-        if !is_name(name.view_of()[0..open]) || (open < name.len() && name.byte(name.len() - 1) != ']') {
+        if !is_name(name.view_of()[0..open]) || (open < name.len() && (name.byte(name.len() - 1) != ']' || open + 2 == name.len())) {
             complain_at(mut sh, "printf", bytes_of(join_bytes(b"`", name)), "': not a valid identifier")
             return 2
         }

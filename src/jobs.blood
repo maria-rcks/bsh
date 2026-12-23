@@ -256,7 +256,9 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
             sh.in_exit = true
             sh.hold = true
             run_text(mut sh, move text, 1, "exit trap")
-            if sh.jump != J_EXIT { sh.status = code }
+            // An error in the trap doesn't change how the shell ended.
+            if sh.jump != J_EXIT || sh.unbound != 0 { sh.status = code }
+            sh.unbound = 0
         }
     }
     settle(mut sh)
@@ -646,16 +648,18 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     st
 }
 
+priv fn kill_usage(mut sh: Sh) -> i32 needs { Sys } {
+    err_text(mut sh, b"kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n")
+    2
+}
+
 pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     let end = sh.args.len()
     let sig: u64 = 15
-    if i >= end {
-        err_text(mut sh, b"kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n")
-        return 2
-    }
+    if i >= end { return kill_usage(mut sh) }
     let a = bytes_of(arg(sh, i))
-    if a.len() > 1 && a.byte(0) == '-' {
+    if a.len() > 0 && a.byte(0) == '-' {
         i += 1
         if std.bytes.eq(a, b"-l") || std.bytes.eq(a, b"-L") {
             if i >= end {
@@ -688,7 +692,10 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         let t = bytes_of(a.view_of()[1..])
         if std.bytes.eq(a, b"-s") || std.bytes.eq(a, b"-n") {
-            if i >= end { return 2 }
+            if i >= end {
+                complain_at(mut sh, "kill", a, ": option requires an argument")
+                return 1
+            }
             t = bytes_of(arg(sh, i))
             i += 1
         }
@@ -701,6 +708,8 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
     }
     if i < end && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    if i >= end { return kill_usage(mut sh) }
+    let reached = false // one of them at least
     settle(mut sh)
     reap(mut sh)
     let st: i32 = 0
@@ -715,6 +724,7 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             }
             let r = signal_job(sh, k, sig.to_i64())
             if r >= 0 {
+                reached = true
                 if sh.jobs[k].stopped && (sig == 15 || sig == 1) {
                     // Only a job that goes on notices.
                     let _ = signal_job(sh, k, 18)
@@ -724,13 +734,21 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             }
             pid = sh.jobs[k].pid
         } else {
+            if t.len() == 0 {
+                complain(mut sh, b"kill: `': not a pid or valid job spec")
+                st = 1
+                continue
+            }
+            t = bytes_of(t.view_of().trim_ascii())
             let minus = t.len() > 1 && t.byte(0) == '-'
-            if !is_number(if minus { t.view_of()[1..] } else { t.view_of() }) {
+            let sign = minus || (t.len() > 1 && t.byte(0) == '+')
+            if !is_number(t.view_of()[if sign { 1u64 } else { 0u64 }..]) {
                 complain_at(mut sh, "kill", t, ": arguments must be process or job IDs")
                 st = 1
                 continue
             }
-            pid = if minus { 0 - number_of(t) } else { number_of(t) }
+            pid = number_of(t.view_of()[if sign { 1u64 } else { 0u64 }..])
+            if minus { pid = 0 - pid }
         }
         let r = Sys.sc2(SYS_KILL, pid, sig.to_i64())
         if r < 0 {
@@ -741,9 +759,9 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             b.push_str(error_text(-r))
             complain_at(mut sh, "kill", b, "")
             st = 1
-        }
+        } else { reached = true }
     }
-    st
+    if reached { 0 } else { st }
 }
 
 pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -799,6 +817,7 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if sh.interactive { plain_signals(sh) }
     if sh.jc { control_off(sh) }
     let c = cpath(p)
+    Sys.g_own_quit(0)
     let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
     if r == -8 {
         let _ = run_as_script(mut sh, p, [], -1, -1, -1)

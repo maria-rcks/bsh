@@ -400,7 +400,11 @@ pub struct Sh {
     words_of: u32 // a stage's own words are worked out before its subshell counts for BASH_SUBSHELL
     stage: bool // the next simple command is such a stage
     globs: Glob // its buffers, for the next pattern
-    unbound: i32 // the exit code of an unset variable under `set -u`, whatever the command makes of it
+    unbound: i32 // the exit code of an unset variable under `set -u` or of ${x?}, whatever the command makes of it
+    once_n: u32 // the ${a[@]/..} at work, whose pattern and replacement are in `once`
+    once: std.bytes.Bytes
+    once_len: u64
+    once_amp: bool
     virt_at: u64 // where the changes of the subshell at work begin in `saves`
     strict: bool // the error that ends this line also ends the shell under `set -e`; arithmetic errors don't
     return_at: u32 // the subshell that the RETURN trap was set in

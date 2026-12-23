@@ -83,6 +83,7 @@ pub const O_LOW: u32 = 16
 pub const O_LOWA: u32 = 17
 pub const O_AT: u32 = 18
 pub const O_BAD: u32 = 19
+pub const O_BADAT: u32 = 20 // ${x@Z}: an error only when x is set
 
 // Assignments: name, subscript, value. The value is a word or an A_LIST
 pub const A_SET: u32 = 1

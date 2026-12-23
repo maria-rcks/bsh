@@ -24,7 +24,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 235 of 235 |
+| Our own, `test/*.sh` | 246 of 246 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
@@ -65,6 +65,7 @@ Where bash itself seems to be wrong, and bsh does what the script says:
 Where bsh is different:
 
 - A formula that is wrong. bash counts while it reads, so `n++ + )` has already changed `n`, and with `set -u` an unset name in front of the mistake ends the script. bsh reads all of it first and changes nothing.
+- `unset "a[${@?x}]"` and `read "a[${*?x}]"`: another exit code.
 - `readonly -p name` and `local -p name`, the texts of `wait -n` with something that isn't a job.
 - The message about a killed program in a function, a loop or `( )`: bash names other lines, and shows the whole `( )`. bsh names the line of the command.
 - `x=${a[*]:-y}` when `IFS` is empty and all elements are.
@@ -100,6 +101,7 @@ Only where a shell with a mistake can do no harm:
 python3 test/compare.py ./bsh test/*.sh
 python3 test/fuzz.py ./bsh --seconds 60
 python3 test/fuzz.py ./bsh --seconds 60 --wide
+python3 test/fail.py ./bsh 1/6
 python3 test/prompt.py ./bsh
 python3 test/jobs.py ./bsh
 python3 test/edit.py ./bsh

@@ -437,3 +437,54 @@ shopt -s extglob; m() { [[ $1 == $2 ]] && echo y || echo n; }
 for t in a.c .c c a.c.c a.cc 'é.c' '' 'a*c' 'a+c' a@c ac; do for q in '*.c' '*c' 'a*c' '*.c*c' '?*.c' '*é.c' '*\.c' '*@c' '*+c' 'a+c' 'a@c' 'a\*c' '*[c]' '*!c' '+(a).c' '*+(c)' '*a.c' '' '*'; do m "$t" "$q"; done; done | tr -d '\n'; echo
 shopt -s nocasematch; m a.C '*.c'; m A.C 'a.c'; shopt -u nocasematch; x=/a/b.c/d.txt; echo ${x##*/} ${x%/*} ${x%.txt} ${x#*b.c} ${x%%/*} ${x##*b} ${x/%txt/q} ${x//b.c/z}
 mkdir -p d/e; touch d/a.c d/e/b.c z.c; echo *.c */*.c */*/*.c */.c; LC_ALL=C; m $'\xc3\xa9' $'*\xa9'; LC_ALL=C.UTF-8; m $'\xc3\xa9' $'*\xa9'; m $'\xa9' $'*\xa9'
+
+### an expansion that fails in a subscript assigns nothing
+x=abc; a=(1 2); declare -A m=([k]=v); a[${x:1:-9}]=3
+echo $? "${a[@]}"; m[${x:1:-9}]=3
+echo $? "${!m[@]}"; a=([${x:1:-9}]=3)
+echo $? "${a[@]}"; m=([${x:1:-9}]=3)
+echo $? "${!m[@]}"; m=(z ${x:1:-9})
+echo $? "${!m[@]}"; a[$((1/0))]=7
+echo $? "${a[@]}"; select i in ${x:1:-9}; do echo $i; break; done <<< 1
+echo $?; y=$([[ a == ${x:1:-9} ]]; echo no); echo "[$y]"; y=a$(echo b; echo c${x:1:-9})d; echo "[$y]"; y=$(eval '[[ a == ${x:1:-9} ]]'; echo z); echo "[$y]"
+f() { echo in; [[ a == ${x:1:-9} ]]; echo no; }; for i in "$(f)" t; do echo "<$i>"; done; echo ${u:1/0}. ${9:1:-9}. ${a[9]:1/0}. "${u:1:-9}".
+
+### kill with nothing in the signal's place
+trap 'echo TERM' TERM; e=; k() { "$@"; echo $?; }; k kill - $$; k kill -$e $$; k kill -s "$e" $$; k kill -n; k kill -9; k kill -s TERM; k kill; k kill --; k kill "$e"; k kill -0 "$e" $$; k kill -0 " $$ "; k kill -0 +$$; k kill -0 nope $$; k kill -0 nope; k kill -SIG $$; k kill -1x $$; echo end
+
+### operators that don't exist
+x=abc e= a=(1 2); set -- p q; (echo ${u@Z}; echo same); echo $?; (echo ${x@Z}; echo same); echo $?; (y=${e@Z}; echo same); echo $?; (echo ${a[@]@Z}; echo no); echo $?; (echo ${@@}; echo no); echo $?
+echo ${x:}; echo no
+echo ${u:}; echo no
+echo $? ${x::}. ${x: }. ${x::2}. ${x:1:}. ${x@Z}; echo no
+echo no
+
+### the last argument and what can be done with it
+last=val; set -- q last; echo ${!#} ${!#:-w} ${!#-w} ${!#+w} ${!#%t} ${!##l} ${!#/s/x} ${!#:1} ${!#:1:1} ${!#@Q} ${!?-w}; echo ${!#a}; echo no
+echo ${!#^^}; echo no
+echo ${!?a}; echo no
+set -- last; echo ${!@} ${!*%l}; set -- a b; echo ${!@}
+
+### how far an error in eval or a sourced file reaches
+x=abc; B='echo ${x:1:-9}'; echo "$B; echo no" >f; eval "$B"; echo z $?; . ./f; echo z $?; (eval "$B"; echo z $?); echo y $?; y=$(eval "$B"; echo z); echo "[$y]" $?; (. ./f; echo z); echo y; { eval "$B"; echo z; } | cat; { eval "$B"; echo z; } & wait; cat <(eval "$B"; echo z)
+f() { eval "$B"; echo z; }; f; y=$(f; echo w); echo "[$y]"; eval '(eval "$B"; echo z); echo w'; for i in 1 2; do eval "$B"; echo z$i; done; y=$(for i in 1 2; do eval "$B"; echo z$i; done 2>/dev/null); echo "[$y]"; y=$(if eval "$B"; then echo a; else echo b; fi); echo "[$y]"; (trap 'eval "$B"; echo t' EXIT; echo q) 2>/dev/null; (echo a; echo ${x:1:-9}; echo no); echo y $?
+
+### subscripts that are empty
+e=; a=(1 2); declare -A m=([k]=v); declare "a[]=1"; echo $? "${a[@]}"; declare "y[$e]=1"; echo $? ${y-u}; declare "m[]=1"; echo $? "${!m[@]}"; printf -v "a[]" x; echo $?; printf -v "m[]" x; echo $? "${a[@]}"; ((a[$e]=4)); echo $? "${a[@]}"; ((a[$e]++)) 2>/dev/null; echo "${a[@]}"
+a=([$(echo)]=1 [1]=3); echo $? "${a[@]}"; a=([${e:-}]=1); echo $? "${a[@]}"; i=0; a=([$((i++))$(echo)]=x [${e:-2}]=y); echo $i "${!a[@]}"; a=([$(echo 1)]=x [${e:-$((i+=2))}]=y); echo $i "${!a[@]}"
+
+### redirections of ( ) belong to the subshell
+e=; (echo a) >${e:?bad}; echo $?; (echo a) >$((1/0)); echo same; (echo a) >${u:=o}; echo "[$u]"; (cat) <<< ${e:?bad}; echo $?; (exit 3) >/dev/null; echo $?; (cat) <<< $((y=5)); echo "[$y]"; if (echo a) >${e:?}; then echo t; else echo f; fi; (echo q; cat) <<< "$(echo b)" | cat; (cd /; pwd) >p; cat p; ls; trap 'echo err' ERR; (false) >/dev/null; set -e; (exit 4) >/dev/null; echo no
+
+### ${!1} without arguments
+echo ${!1} ${!1:-w} ${!1-w} ${!1+w}. ${!9%x}. ${!@}. ${!*:-w}.; f() { local y=${!1}; echo in; }; f; e=v v=5; set -- e; echo ${!1} ${!1:-w} ${!@}; echo ${!u:-w}; echo no
+
+### SIGQUIT ends programs and subshells, not the shell
+ulimit -c 0; kill -3 $$; echo alive; { kill -3 $BASHPID; echo alive; } & wait $!; echo $?; sh -c 'kill -3 $$; echo a' 2>/dev/null | cat; echo ${PIPESTATUS[0]}; x=$(sh -c 'kill -3 $$; echo a'); echo $? $x; x=$(kill -3 $BASHPID; echo b); echo $? $x; trap 'echo q' QUIT; kill -3 $$; trap - QUIT; kill -3 $$; echo alive; trap -p QUIT; sh -c 'kill -3 $$; echo a' & wait $!; echo $?
+{ (exec sh -c 'kill -3 $$; echo no'); echo $?; } 2>/dev/null; trap '' QUIT; sh -c 'kill -3 $$; echo a'; trap -p; trap - QUIT; exec sh -c 'kill -3 $$; echo no'
+
+### an error in the EXIT trap
+(trap 'echo ${x?gone}' EXIT; exit 3); echo $?; (trap 'set -u; echo $x; echo b' EXIT; exit 3); echo $?; (trap 'false; echo b' EXIT; set -e; exit 3); echo $?; (trap 'exit 5' EXIT; exit 3); echo $?; trap 'echo a; echo ${x@Q} ${y?gone}; echo b' EXIT; exit 4
+
+### patterns are worked out once for a whole list
+a=(a b c); i=0; echo ${a[@]/$((i++))/b} $i; echo ${a[@]#$((i++))} $i; echo ${a[@]/a/$((i++))} $i; echo "${a[@]%$(echo run >&2)}"; echo ${a[@]/$(echo r1 >&2)/$(echo r2 >&2)}; set -- a b; echo ${@^^$(echo r3 >&2)}; echo ${*//b/$((i++))} $i; echo ${a[@]/${u:=b}/${v:=x}} $u $v; echo ${a[@]/[ab]/<&>} "${a[@]/#/${a[@]/b/q}-}" ${a[@]/%/"&"} ${a[@]//?/&&}
