@@ -1018,7 +1018,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
             let to = p.ops[2 * i + 1].to_i64()
             if from < 0 { close_fd(to) } else if from == to { let _ = Sys.sc3(SYS_FCNTL, from, 2, 0) } else { let _ = Sys.sc2(SYS_DUP2, from, to) }
         }
-        Sys.g_own_quit(0)
+        if !sh.left { Sys.g_own_quit(0) }
         let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
         sh.efd = 2
         if r == -8 { r = run_as_script(mut sh, file, [], -1, -1, -1) }
@@ -1026,7 +1026,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
         sh.jump = J_EXIT
         return
     }
-    let flags: i32 = (if left { 2 } else { 0 }) | (if has_traps(sh) || sh.interactive { 8 } else { 0 }) | (if sh.interactive && (sh.traps.len() == 0 || sh.traps[2] == NONE) { 16 } else { 0 }) | (if sh.interactive || ahead || gather || group == 0 { 0 } else { 32 })
+    let flags: i32 = (if left || sh.left { 2 } else { 0 }) | (if has_traps(sh) || sh.interactive { 8 } else { 0 }) | (if sh.interactive && (sh.traps.len() == 0 || sh.traps[2] == NONE) { 16 } else { 0 }) | (if sh.interactive || ahead || gather || group == 0 { 0 } else { 32 })
     let pid: i64 = -11
     if ahead {
         // Nobody waits for this one now, so the shell goes on while it begins.
@@ -1640,6 +1640,7 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     let err = sh.err_trap
     let opt = sh.opt_at
     sh.frames.push(Frame { func: id, line, source: f.source })
+    sh.left = false
     sh.source = f.source
     let unit = sh.unit
     sh.unit = 0x8000_0000 | sh.c.names[id.to_u64()].func
@@ -2463,6 +2464,7 @@ priv fn fork_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32,
     become_child(mut sh)
     sh.flat = false
     child_ends(mut sh, pin, pout, bg)
+    sh.left = bg
     run_command(mut sh, id, n, ns, am, redirs, nr, true, sh.words_of > 0)
     leave_process(mut sh)
     0
@@ -2644,6 +2646,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
                 if p[0] >= 0 { close_fd(p[0].to_i64()) }
                 child_ends(mut sh, from, out, bg && !job)
                 let simple = (sh.c.at(cmd) & 0xff) == C_SIMPLE
+                sh.left = simple && bg && !job
                 cmd = inner(mut sh, cmd)
                 sh.pin = -1
                 sh.pout = -1
@@ -2767,6 +2770,7 @@ priv fn background(mut sh: Sh, n: u32) needs { Sys } {
             sh.flat = false
             sh.sub += 1
             child_ends(mut sh, -1, -1, !job)
+            sh.left = (sh.c.at(cmd) & 0xff) == C_SIMPLE && !job
             cmd = inner(mut sh, cmd)
             run(mut sh, cmd, true)
             leave_process(mut sh)

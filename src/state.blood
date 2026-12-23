@@ -372,6 +372,7 @@ pub struct Sh {
     in_exit: bool
     felled: i32 // the signal that the shell ends by, once its EXIT trap has run
     redirected: u32 // how many of the running functions have redirections of their own
+    left: bool // this process is one background command: if that is a program, Ctrl+C doesn't reach it
     flat: bool // this subshell is a $( ) or <( ), where `set -e` ends the functions before the EXIT trap runs
     by_e: bool // `set -e` is what ends the shell
     skipdots: bool

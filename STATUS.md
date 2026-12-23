@@ -10,7 +10,7 @@ bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at 
 
 Needs [Blood](https://blood-lang.org), last built with 0.0.20, and on Ubuntu 24.04 `apt-get install clang lld musl-tools`. The result is one static file for x86-64-v3.
 
-With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 370 lines of `src/glue.c`. Build blibc first, then, with glibc's headers installed:
+With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 370 lines of `src/glue.c` and the 130 of `src/alloc.c`. Build blibc first, then, with glibc's headers installed:
 
 ```sh
 BLIBC=path/to/blibc/out/lib ./build.sh bsh
@@ -24,7 +24,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 277 of 277 |
+| Our own, `test/*.sh` | 278 of 278 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
@@ -113,6 +113,7 @@ python3 test/fuzz.py ./bsh --seconds 60 --wide
 python3 test/fail.py ./bsh 1/6
 python3 test/broken.py ./bsh
 python3 test/leaving.py ./bsh
+cc -O2 -fno-builtin -o alloc test/alloc.c src/alloc.c && ./alloc
 python3 test/prompt.py ./bsh
 python3 bench/setup.py DIR && python3 bench/run.py DIR --bsh ./bsh --shells dash --rounds 1 --rows 'real scripts'   # configure, git's tests, testssl.sh: bsh gets no time where it doesn't answer like bash
 python3 test/jobs.py ./bsh

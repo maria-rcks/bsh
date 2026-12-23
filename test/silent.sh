@@ -663,3 +663,7 @@ exec -z; echo $?; exec -a; echo $?; (exec -ahello sh -c 'echo $0'); (exec -la he
 ### ERR and RETURN traps that call functions
 /proc/$$/exe -c 'set -eE; end() { echo "in $1"; false; echo no; }; trap "end err" ERR; trap "end exit" EXIT; false; echo no'; echo $?; /proc/$$/exe -c 'trap "echo err; exit 3" ERR; trap "echo e; false; echo f" EXIT; false; echo no'; echo $?
 set -T; end() { echo "r ${FUNCNAME[*]}"; }; f() { :; }; printf ':\n' >s; trap end RETURN; f; . ./s; trap - RETURN; set +T
+
+### which programs in the background Ctrl+C doesn't reach
+s=/proc/$$/exe; t() { echo "== $1"; $s -c "$1" $s 2>/dev/null; }
+for c in '"$0" -c trap' '/bin/sh -c "kill -INT \$\$; echo on"' 'x=1 "$0" -c trap' '"$0" -c trap | cat' 'echo a | "$0" -c trap' 'command "$0" -c trap' '{ "$0" -c trap; }' '("$0" -c trap)' '("$0" -c trap & wait)' 'f() { "$0" -c trap; }; f' 'true && "$0" -c trap' '! "$0" -c trap' 'eval "$0 -c trap"' 'exec "$0" -c trap' 'if true; then "$0" -c trap; fi' 'x=$("$0" -c trap & wait); echo "$x"'; do t "$c & wait"; done

@@ -1392,6 +1392,7 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     let line = sh.line
     sh.status = 0
+    sh.left = false
     run_text(mut sh, move t, line, "eval")
     if sh.jump == 0 { sh.line = line }
     sh.status
