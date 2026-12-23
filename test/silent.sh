@@ -651,7 +651,7 @@ for s in HUP INT TERM PIPE USR1 ALRM ABRT SEGV KILL PROF; do /proc/$$/exe -c "tr
 
 ### Ctrl+C belongs to the program that runs
 exec 2>/dev/null
-printf 'kill -INT $PPID; sleep 0.1; exit $1\n' >takes; printf 'kill -INT $PPID; sleep 0.1; kill -INT $$\n' >dies
+printf 'sleep 0.05; kill -INT $PPID; sleep 0.1; exit $1\n' >takes; printf 'sleep 0.05; kill -INT $PPID; sleep 0.1; kill -INT $$\n' >dies
 /proc/$$/exe -c 'sh takes 0; echo "on $?"; sh takes 130; echo "on $?"; sh dies; echo no'; echo $?; /proc/$$/exe -c 'trap "echo e \$?" EXIT; sh dies; echo no'; echo $?; /proc/$$/exe -c 'trap "echo i" INT; sh dies; echo "on $?"'; echo $?; /proc/$$/exe -c 'for i in 1 2; do sh dies || echo no; done; echo no'; echo $?; /proc/$$/exe -c 'sh -c "kill -INT \$\$"; echo "on $?"'; echo $?; /proc/$$/exe -c 'kill -INT $$; echo no'; echo $?
 /proc/$$/exe -c '(sh -c "kill -INT \$\$; echo no"; echo "in $?"; kill -INT $BASHPID; echo on) & wait $!; echo $?'; /proc/$$/exe -c 'sh -c "kill -INT \$\$; echo on" | cat & wait $!; echo $?'
 
@@ -733,3 +733,81 @@ printf 'echo a \\' | /proc/$$/exe; printf 'echo b\\\\' >s; /proc/$$/exe <s; prin
 
 ### shift with nothing left
 set --; shift; echo $?; set -o posix; shift; echo $?; shift 2; echo $?; set +o posix; shopt -s shift_verbose; shift; echo $?; shift 3; echo $?; shift -- 1; echo $?; f() { shift; echo $? $#; }; f; f 1; set -- a; shift 2; echo $? $#
+
+### functions written out: a here-document in front of a connector
+f1() { cat <<'EOF' | tr a-z A-Z
+body $x
+EOF
+}
+f2() { cat <<EOF && echo yes || echo no
+b
+EOF
+echo after; }
+f3() { cat <<EOF | {
+b
+EOF
+cat; }; }
+f4() { cat <<EOF |& sort
+b
+EOF
+}
+f5() { if cat <<A | grep a && cat <<B; then
+a
+A
+b
+B
+echo y; fi; x=$(cat <<EOF | sort
+q
+EOF
+); echo "$x"; }
+f6() { cat <<EOF & wait
+bg
+EOF
+}
+for f in f1 f2 f3 f4 f5 f6; do declare -f $f; $f; eval "$(declare -f $f)"; $f; declare -f $f | cksum; done
+
+### functions written out: a here-document behind the brace
+g() { cat <<X; }
+a $1 \
+b
+X
+h() { cat <<-Y; cat <<'Z'; }; k() (cat <<K)
+	b
+	Y
+c $1
+Z
+k
+K
+if true; then m() { cat <<M | tr m n; } 2>&1; fi
+mm
+M
+for f in g h k m; do $f 1; declare -f $f; eval "$(declare -f $f)"; $f 2; done; export -f g; bash -c 'g 3'
+
+### functions written out: joined lines and coproc
+j() { [ -n "$1" ]\
+ && echo a\
+b "c\
+d" 'e\
+f' $((1 +\
+ 2)); ((1 +\
+ 1)); }
+j x; declare -f j; c() { coproc cat </dev/null; wait; }; c; d() { coproc X while read l; do echo "<$l>"; done; echo hi >&${X[1]}; read -r y <&${X[0]}; echo "$y"; kill $X_PID; }; d 2>/dev/null; declare -f d
+
+### the letters of functions
+a() { :; }; b() { :; }; t() { :; }; export -f a; readonly -f b; declare -ft t; declare -F; declare -F -x; declare -Fr; declare -Ft; export -fp; readonly -f; declare -f; declare -fp a; declare -f a; declare -F a; declare -F -p a b; export -nf a; declare -F; set | grep -c 'declare -f'
+
+### options that are only remembered
+for o in histappend hostcomplete histreedit histverify lithist checkjobs huponexit mailwarn progcomp promptvars autocd checkwinsize cmdhist extquote gnu_errfmt direxpand dirspell compat32 globasciiranges sourcepath; do shopt -s $o; shopt $o; shopt -u $o; shopt -p $o; done; shopt -s histappend checkjobs; echo $BASHOPTS; (shopt -u histappend); shopt histappend; shopt -s compat31 compat44; shopt | grep compat; /proc/$$/exe -l -c 'shopt -p login_shell' 2>/dev/null; shopt login_shell
+mkdir d; echo 'echo found' >d/lib; PATH=$PWD/d:$PATH; . lib; shopt -u sourcepath; . lib 2>/dev/null; echo $?; echo 'echo here' >lib; . lib; shopt -s sourcepath; . lib
+
+### bind without a line editor
+bind '"\e[A": history-search-backward'; echo $?; bind 'set bell-style none' 2>/dev/null; echo $?; bind; echo $?; bind -x '"\C-l": clear' 2>/dev/null; echo $?; bind -Z; echo $?
+
+### a DEBUG trap that forbids commands
+shopt -s extdebug; echo $-; trap '[[ $BASH_COMMAND != rm* ]]' DEBUG
+touch x1 x2 x3 x4 x5 x6 x7 x8 x9; rm x1; rm x2 | cat; echo | rm x3; (rm x4); y=$(rm x5); rm x6 & wait; { rm x7; }; f() { rm x8; }; f; eval 'rm x9'; true && rm x1; if rm x1; then echo gone; fi; for i in x1; do rm $i; done; ls
+t() { [[ $BASH_COMMAND == 'echo in2' ]] && return 2; return 0; }; trap t DEBUG; f() { echo in; echo in2; echo in3; }; f; echo $?; trap - DEBUG; shopt -u extdebug; echo $-; f; declare -F f; set -T; trap 'echo "D $BASH_COMMAND"' DEBUG; f; echo a | cat; trap - DEBUG
+
+### what comes from the environment, and SHLVL
+s=/proc/$$/exe; HOSTNAME=abc HOSTTYPE=x OSTYPE=y MACHTYPE=z PS4='_ ' $s -c 'echo $HOSTNAME $HOSTTYPE $OSTYPE $MACHTYPE "$PS4"; declare -p HOSTNAME PS4'; HOSTNAME= $s -c 'echo "[$HOSTNAME]"'; env -u TERM $s -c 'echo $TERM; declare -p TERM OPTIND'; OPTIND=1+1; echo $OPTIND
+export SHLVL=3; for c in env 'true && env' 'env; true' '(env)' 'x=$(env); echo "$x"' 'exec env' 'f() { env; }; f' '{ env; }' 'env & wait' 'x=1 env' 'command env' 'eval env' 'env >o; grep SHLVL o; rm o' 'env | cat' '(true; env)' 'SHLVL=7; env' '(exec env)'; do echo "$c: $($s -c "$c" | grep SHLVL)"; echo "$c" >f; $s f | grep SHLVL; done; for l in 0 -1 5x '' 998 999 1000; do SHLVL=$l $s -c 'echo $SHLVL' 2>/dev/null; SHLVL=$l $s -c env 2>/dev/null | grep SHLVL; done

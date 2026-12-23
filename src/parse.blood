@@ -78,7 +78,7 @@ pub const PE_COND: u32 = 7 // in [[ ]]
 pub const PE_FOR: u32 = 8 // `((' expression
 pub const PE_NAME: u32 = 9 // not a valid identifier
 
-pub struct Doc { redir: u32, delim: std.bytes.Bytes, strip: bool, quoted: bool }
+pub struct Doc { at: u64, redir: u32, delim: std.bytes.Bytes, strip: bool, quoted: bool }
 
 pub struct Parse {
     pos: u64
@@ -100,6 +100,8 @@ pub struct Parse {
     in_sub: bool = false // it was a wrong token inside $( ) or <( )
     open_list: bool = false // name=( never closes
     open_sub: bool = false // $( doesn't
+    doc_texts: Vec<(u64, u64, u64)> // those of the last line that had any: where they were announced, and their text
+    funcs: Vec<(u32, u64, u64)> // functions on the line that is being read, and their text
     open_docs: Vec<(std.bytes.Bytes, u32, u32)> // here-documents without an end: the delimiter, and their first and last line
     wf: u32 = 0
     rop: u32 = 0
@@ -125,7 +127,7 @@ pub struct Parse {
     ends: Vec<u64> // where alias texts end that end in a blank: the next word may be an alias too
 }
 
-pub fn Parse.new(from: u64, to: u64, line: u32) -> Parse { Parse { pos: from, end: to, line, docs: [], extra: [], ends: [], open_docs: [] } }
+pub fn Parse.new(from: u64, to: u64, line: u32) -> Parse { Parse { pos: from, end: to, line, docs: [], extra: [], ends: [], doc_texts: [], funcs: [], open_docs: [] } }
 
 priv fn fail_at(mut p: Parse, why: u32) -> u32 {
     if p.err == 0 {
@@ -556,7 +558,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.printed = printed
     // `$(cat <<E)`: the text comes after the line, like that of a here-document outside.
     let inner = std.mem.replace(mut p.docs, move docs)
-    if p.err == 0 { for d in inner { p.docs.push(Doc { redir: d.redir, delim: d.delim.clone(), quoted: d.quoted, strip: d.strip }) } }
+    if p.err == 0 { for d in inner { p.docs.push(Doc { at: d.at, redir: d.redir, delim: d.delim.clone(), quoted: d.quoted, strip: d.strip }) } }
     p.extra = move extra
     body
 }
@@ -1448,9 +1450,30 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     node
 }
 
+/// `f() { cat <<X; }`: the text of the here-document stands behind the function, but belongs to it.
+priv fn with_docs(mut c: Code, p: Parse, s: [u8], node: u32, from: u64, to: u64) {
+    let t = std.bytes.Bytes.new()
+    for d in p.doc_texts {
+        if d.0 < from || d.0 > to || d.1 < to { continue }
+        if t.len() == 0 {
+            t.push_bytes(s[from..to])
+            t.push_byte('\n')
+        }
+        t.push_bytes(s[d.1..d.2])
+        if t.byte(t.len() - 1) != '\n' { t.push_byte('\n') }
+    }
+    if t.len() == 0 { return }
+    let at = c.keep(t)
+    let n = node.to_u64()
+    c.ops[n] &= ~0x100
+    c.ops[n + 4] = at
+    c.ops[n + 5] = t.len().to_u32()
+}
+
 /// The here-documents that were announced on the line that just ended.
 priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
     let docs = std.mem.replace(mut p.docs, [])
+    p.doc_texts.clear()
     for d in docs {
         let body = std.bytes.Bytes.new()
         let first = p.line
@@ -1506,6 +1529,7 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
             return
         }
         if !done { p.open_docs.push((d.delim.clone(), first - 1, p.line - 1)) }
+        p.doc_texts.push((d.at, from, p.pos))
         if p.keep { c.raw.push((d.redir + 0x4000_0000, from.to_u32(), whole.to_u32())) }
         let node = NONE
         if d.quoted {
@@ -1548,6 +1572,8 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
         }
         c.ops[(d.redir + 2).to_u64()] = node
     }
+    let funcs = std.mem.replace(mut p.funcs, [])
+    for f in funcs { with_docs(mut c, p, s, f.0, f.1, f.2) }
 }
 
 /// Skips newlines, where the grammar allows them.
@@ -1823,7 +1849,7 @@ priv fn redirection(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         let (delim, quoted) = delimiter(s[from..p.pos])
         let at = c.keep(delim)
         let r = c.put5(op | (if strip { 0x200 } else { 0 }) | (if quoted { 0x400 } else { 0 }), fd, NONE, at, delim.len().to_u32())
-        p.docs.push(Doc { redir: r, delim: move delim, strip, quoted })
+        p.docs.push(Doc { at: p.pos, redir: r, delim: move delim, strip, quoted })
         p.extra.clear()
         return r
     }
@@ -2018,13 +2044,19 @@ priv fn coproc(mut c: Code, mut p: Parse, s: [u8], line: u32) -> u32 {
         let id = plain_name(mut c, p.word)
         let after = p.pos
         while after < p.end && is_blank(s[after]) { after += 1 }
-        if id != NONE && after < p.end && (s[after] == '{' || s[after] == '(') {
+        let compound = after < p.end && (s[after] == '{' || s[after] == '(')
+        for w in ["if", "for", "while", "until", "case", "select", "[["] {
+            let e = after + w.len()
+            if e < p.end && s[after..].starts_with(w) && (is_blank(s[e]) || s[e] == '\n') { compound = true }
+        }
+        if id != NONE && compound {
             name = id
             p.have = false
         } else {
             let _ = from
         }
     }
+    if reserved(mut c, mut p, s) == RW_FUNCTION { return unexpected(mut p) }
     let cmd = command(mut c, mut p, s)
     if p.err != 0 { return NONE }
     c.put4(C_COPROC, line, name, cmd)
@@ -2217,6 +2249,8 @@ priv fn function_body(mut c: Code, mut p: Parse, s: [u8], id: u32, from: u64, li
     while to > from && (is_blank(s[to - 1]) || s[to - 1] == '\n') { to -= 1 }
     let at = if p.stays { from.to_u32() } else { c.keep(s[from..to]) }
     let node = c.put6(C_FUNC | (if p.stays { 0x100 } else { 0 }), line, id, body, at, (to - from).to_u32())
+    with_docs(mut c, p, s, node, from, to)
+    p.funcs.push((node, from, to))
     c.ops.push(if p.other { NONE } else { from.to_u32() })
     node
 }
@@ -2388,12 +2422,14 @@ priv fn cond_not(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
             p.pos += 1
         }
         p.from = p.pos
+        // A $( ) in it moves p.from on.
+        let from = p.pos
         let mark = c.kids.len()
         p.wf = 0
         parts(mut c, mut p, s, M_REGEX, false)
         if p.err != 0 { return NONE }
         let x = finish(mut c, mark, if (p.wf & (WF_QUOTED | WF_SPECIAL)) != 0 { p.wf | WF_GLOB } else { p.wf })
-        if p.keep { c.raw.push((x, p.from.to_u32(), p.pos.to_u32())) }
+        if p.keep { c.raw.push((x, from.to_u32(), p.pos.to_u32())) }
         return c.put3(T_BIN | op << 8, w, x)
     }
     let ext = p.extglob

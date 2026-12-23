@@ -26,7 +26,7 @@ pub fn complain(mut sh: Sh, m: [u8]) needs { Sys } {
 
 /// `script: line 5: `
 /// What stands for the file of a function that was typed, given with -c or read from standard input.
-priv fn no_file(sh: Sh) -> str { if sh.how == 's' { "main" } else { "environment" } }
+pub fn no_file(sh: Sh) -> str { if sh.how == 's' { "main" } else { "environment" } }
 
 pub fn message_head(sh: Sh) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()

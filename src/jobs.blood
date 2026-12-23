@@ -201,6 +201,7 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     sh.hold = hold
     sh.quiet = quiet
     if i == TR_DEBUG && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE { sh.debug = debug }
+    sh.trap_status = sh.status
     if sh.jump == 0 {
         sh.status = status
         sh.line = line
@@ -208,9 +209,19 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     sh.pipestatus = move ps
 }
 
+/// Runs the DEBUG trap. True if the command that comes next must not run: with `extdebug` the trap can forbid it, or, by
+/// 2, end the function that it stands in.
 @inline
-pub fn debug_trap(mut sh: Sh) needs { Sys } {
-    if sh.debug && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE && (sh.depth <= sh.debug_at || sh.o.functrace) { special_trap(mut sh, TR_DEBUG) }
+pub fn debug_trap(mut sh: Sh) -> bool needs { Sys } {
+    if !(sh.debug && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE && (sh.depth <= sh.debug_at || sh.o.functrace)) { return false }
+    special_trap(mut sh, TR_DEBUG)
+    if !sh.o.extdebug || sh.jump != 0 || sh.trap_status == 0 { return false }
+    sh.status = 0
+    if sh.trap_status == 2 && (sh.depth > 0 || sh.sourced > 0) {
+        sh.status = 2
+        sh.jump = J_RETURN
+    }
+    true
 }
 
 pub fn run_traps(mut sh: Sh) needs { Sys } {
@@ -889,6 +900,7 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     make_argv(mut sh, i)
     make_env(mut sh)
+    let level = if sh.sub == 0 { lower_level(mut sh) } else { 0 }
     let last = sh.envat.len() - 2
     sh.envat[last] = 0
     if sh.interactive { plain_signals(sh) }
@@ -899,6 +911,7 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if r == -8 {
         let _ = run_as_script(mut sh, p, [], -1, -1, -1)
     }
+    if level != 0 { sh.envat[sh.level_at] = level }
     let st: i32 = if r == -2 { 127 } else { 126 }
     let m = p.clone()
     m.push_str(": ")

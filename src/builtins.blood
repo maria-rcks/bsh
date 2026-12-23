@@ -51,7 +51,7 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         }
         24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 => exit(mut sh, am), 36 => logout(mut sh, am), 29 => caller(mut sh, am)
         30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am)
-        35 => refuse(mut sh, "bind")
+        35 => bind(mut sh, am)
         40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
         59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am), 66 => history(mut sh, am), 68 => complete(mut sh, am), 69 => compopt(mut sh, am)
@@ -524,7 +524,7 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         list_vars(mut sh)
         if sh.o.posix { return 0 }
         for f in sh.funcs { let _ = f }
-        return if sh.funcs.len() > 0 { list_functions(mut sh, false) } else { 0 }
+        return if sh.funcs.len() > 0 { list_functions(mut sh, false, 0, false) } else { 0 }
     }
     // A letter that doesn't exist: nothing is switched, not even the letters before it.
     let look = i
@@ -650,6 +650,28 @@ priv fn shopt(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if !has(f, 'q') { put_shopt(mut sh, if old { set_name(k) } else { shopt_name(k) }, v, has(f, 'p'), old) }
     }
     st
+}
+/// Without the line editor there is nothing to bind: bash says so and goes on.
+priv fn bind(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    if sh.interactive { return refuse(mut sh, "bind") }
+    let i = am + 1
+    while i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
+        let a = bytes_of(arg(sh, i))
+        i += 1
+        if std.bytes.eq(a, b"--") { break }
+        for k in 1..a.len() {
+            let ch = a.byte(k)
+            if std.bytes.find_byte(b"lpvPVsSXq", 0, 9, ch) < 9 { return refuse(mut sh, "listing key bindings") }
+            if ch == 'm' || ch == 'f' || ch == 'u' || ch == 'r' || ch == 'x' {
+                if k + 1 == a.len() { i += 1 }
+                break
+            }
+            say(mut sh, "bind", "warning: line editing not enabled")
+            return usage(mut sh, "bind", ch, "bind [-lpsvPSVX] [-m keymap] [-f filename] [-q name] [-u name] [-r keyseq] [-x keyseq:shell-command] [keyseq:readline-function or readline-command]")
+        }
+    }
+    say(mut sh, "bind", "warning: line editing not enabled")
+    0
 }
 priv fn put_shopt(mut sh: Sh, name: str, v: bool, p: bool, old: bool) {
     if p {
@@ -931,7 +953,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
         }
         i += 1
     }
-    let _ = trace
+    if trace && funcs { on |= F_TRACED }
     if export_ { on |= F_EXPORT }
     if readonly_ { on |= F_RO }
     if (on & F_ARR) != 0 && (on & F_ASSOC) != 0 && !readonly_ && !export_ {
@@ -941,7 +963,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
         }
         return 1
     }
-    if funcs { return declare_functions(mut sh, i, on, unexport, names_only, print || (!export_ && !readonly_ && on & (F_RO | F_EXPORT) == 0)) }
+    if funcs { return declare_functions(mut sh, i, on, unexport, names_only, print || (!export_ && !readonly_ && on & (F_RO | F_EXPORT) == 0), print) }
     if i >= sh.args.len() {
         if local { return list_locals(mut sh) }
         return list_declared(mut sh, on, print || on != 0)
@@ -1187,7 +1209,7 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
 priv fn list_declared(mut sh: Sh, mask: u32, full: bool) -> i32 needs { Sys } {
     if !full {
         list_vars(mut sh)
-        return if sh.funcs.len() > 0 { list_functions(mut sh, false) } else { 0 }
+        return if sh.funcs.len() > 0 { list_functions(mut sh, false, 0, false) } else { 0 }
     }
     let ids: Vec<u32> = []
     for i in 0..sh.vars.len() {
@@ -1229,8 +1251,11 @@ priv fn list_locals(mut sh: Sh) -> i32 needs { Sys } {
     0
 }
 
-priv fn declare_functions(mut sh: Sh, first: u64, on: u32, unexport: bool, names_only: bool, print: bool) -> i32 needs { Sys } {
-    if first >= sh.args.len() { return list_functions(mut sh, names_only) }
+priv fn declare_functions(mut sh: Sh, first: u64, on: u32, unexport: bool, names_only: bool, print: bool, shown: bool) -> i32 needs { Sys } {
+    if first >= sh.args.len() {
+        let mask: u32 = (if (on & F_EXPORT) != 0 { 1 } else { 0 }) | (if (on & F_RO) != 0 { 2 } else { 0 }) | (if (on & F_TRACED) != 0 { 4 } else { 0 })
+        return list_functions(mut sh, names_only, mask, true)
+    }
     let st: i32 = 0
     for i in first..sh.args.len() {
         let t = bytes_of(arg(sh, i))
@@ -1241,25 +1266,49 @@ priv fn declare_functions(mut sh: Sh, first: u64, on: u32, unexport: bool, names
             continue
         }
         let k = sh.c.names[id.to_u64()].func.to_u64()
-        if unexport { sh.funcs[k].flags &= 0xfffffffe } else if (on & F_EXPORT) != 0 { sh.funcs[k].flags |= 1 } else if (on & F_RO) != 0 { sh.funcs[k].flags |= 2 } else if names_only {
+        if unexport { sh.funcs[k].flags &= 0xfffffffe } else if (on & F_EXPORT) != 0 { sh.funcs[k].flags |= 1 } else if (on & F_RO) != 0 { sh.funcs[k].flags |= 2 } else if (on & F_TRACED) != 0 { sh.funcs[k].flags |= 4 } else if names_only && shown {
+            function_name(mut sh, id, true)
+        } else if names_only {
             sh.out.push_bytes(t)
+            if sh.o.extdebug {
+                // Where it was defined, too.
+                sh.out.push_byte(' ')
+                sh.out.push_u64(sh.funcs[k].line.to_u64())
+                sh.out.push_byte(' ')
+                let from = sh.funcs[k].source
+                if from == 0 && sh.how != 'f' { sh.out.push_str(no_file(sh)) } else { sh.out.push_bytes(sh.sources[from.to_u64()]) }
+            }
             sh.out.push_byte('\n')
-        } else if print { print_function(mut sh, id) }
+        } else if print {
+            print_function(mut sh, id)
+            if shown { function_name(mut sh, id, false) }
+        }
         sh.env_old = true
     }
     st
 }
 
-pub fn list_functions(mut sh: Sh, names_only: bool) -> i32 needs { Sys } {
+/// `declare -fx name`. Without `always` only for a function that has such a letter.
+priv fn function_name(mut sh: Sh, id: u32, always: bool) {
+    let f = sh.funcs[sh.c.names[id.to_u64()].func.to_u64()].flags & 7
+    if f == 0 && !always { return }
+    sh.out.push_str("declare -f")
+    if (f & 2) != 0 { sh.out.push_byte('r') }
+    if (f & 4) != 0 { sh.out.push_byte('t') }
+    if (f & 1) != 0 { sh.out.push_byte('x') }
+    sh.out.push_byte(' ')
+    sh.out.push_bytes(sh.c.name(id))
+    sh.out.push_byte('\n')
+}
+
+/// All functions, or those that have all letters of `mask`.
+pub fn list_functions(mut sh: Sh, names_only: bool, mask: u32, letters: bool) -> i32 needs { Sys } {
     let ids: Vec<u32> = []
-    for i in 0..sh.c.names.len() { if sh.c.names[i].func != NONE { ids.push(i.to_u32()) } }
+    for i in 0..sh.c.names.len() { if sh.c.names[i].func != NONE && (sh.funcs[sh.c.names[i].func.to_u64()].flags & mask) == mask { ids.push(i.to_u32()) } }
     sort_names(sh, mut ids)
     for id in ids {
-        if names_only {
-            sh.out.push_str("declare -f ")
-            sh.out.push_bytes(sh.c.name(id))
-            sh.out.push_byte('\n')
-        } else { print_function(mut sh, id) }
+        if !names_only { print_function(mut sh, id) }
+        if letters { function_name(mut sh, id, names_only) }
         if sh.jump != 0 { return 125 }
     }
     0
@@ -1441,6 +1490,7 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let line = sh.line
     sh.status = 0
     sh.left = false
+    sh.lower = false
     let first = text_begins(mut sh)
     run_text(mut sh, move t, line, "eval")
     if first { sh.text_moved = NO_TEXT }
@@ -1462,7 +1512,7 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     let name = bytes_of(arg(sh, i))
     let path = name.clone()
-    if std.bytes.find_byte(name, 0, name.len(), '/') == name.len() {
+    if std.bytes.find_byte(name, 0, name.len(), '/') == name.len() && (sh.o.plain >> 54 & 1) != 0 {
         if search_path(mut sh, name, true) is .Some(p) { path = p.clone() } else if search_file(mut sh, name) is .Some(p) { path = p.clone() }
     }
     settle(mut sh)
@@ -1497,6 +1547,7 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.source = (sh.sources.len() - 1).to_u32()
     sh.sourced += 1
     sh.status = 0
+    sh.lower = false
     let first = text_begins(mut sh)
     run_text(mut sh, move t, 1, "")
     if first { sh.text_moved = NO_TEXT }

@@ -24,14 +24,14 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 296 of 296 |
+| Our own, `test/*.sh` | 304 of 304 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
 | Oils' spec files for bash's language | 2,760 of 2,849, a few more or less from run to run |
 | One-liners like the ones people type, `bench/oneliners.txt` | 339 of 339 |
 | Real scripts in [the table](docs/numbers.md) | all |
-| Functions of git, bash-completion and others through `declare -f` | all of about 1,900 |
+| Functions of git, nvm and bash-completion through `declare -f`, 118,306 lines of 4,774 functions | all but a semicolon or a blank in 7 places |
 | Scripts with a mistake in them (a quote, `fi`, a bracket or the end of a here-document too few, too many or in the wrong place), as a file, with `-c`, from standard input, sourced and by `eval`, `test/broken.py`: output, exit code and files | about 997 of 1,000 |
 | Commands that destroy files, with names from variables that are empty, unset or wrong, `test/danger.py`: output, exit code and what is left of the folder | all of 20,979, 9 of them refused |
 | Every way to leave a script with every kind of EXIT, ERR, RETURN and signal trap, `test/leaving.py`: output, exit code and files | all but 2 of 4,811 |
@@ -80,6 +80,8 @@ Where bsh is different:
 - In a script with a mistake: `declare ->A m=(..)` is a syntax error in bash, `>( )` counts inside a pattern behind `=~`, and a line `EE)` ends the here-document `E` inside `$( )`. After a list without its `)` on standard input the two go on at different places, and before a backquote without its end in a here-document bash still runs the `$( )` in front of it.
 - A signal to the shell while it is in a `( )` that needed no process of its own, with an EXIT trap: the shell and the rest of that `( )` end together, in bash the `( )` goes on alone. Without an EXIT trap it has always been like that.
 - After an error in a stage of a pipeline that is one simple command, bash runs the EXIT trap of the script in there too, and once more at its end. bsh runs it once.
+- `BASH_ARGC` and `BASH_ARGV` stay empty, with `extdebug` too. `$UID` and `$EUID` are always the real ones, in bash an environment that has them wins.
+- `declare -f` writes `coproc cat` where bash 5.2.21 adds the name `COPROC`, which then runs as a command; later versions of 5.2 fixed that. The same goes for a here-document in front of `then`, and for `<>`, which bash writes in a way that means something else.
 - `BASH_ALIASES` and `BASH_CMDS` are empty: `declare -A` lists them like bash, but aliases don't show up in them.
 - `$((k ? z : ))` with `set -u` and no `z` ends the script in bash.
 - `caller` in a trap names the script in a few places where bash names the sourced file, and after an error in a function `$FUNCNAME` in the EXIT trap is empty, not `main`.
@@ -92,9 +94,10 @@ Where bsh is different:
 It says `bsh can't do this yet`, runs nothing of that command and exits with 125.
 
 - `>& "$v"` where the value of `v` itself holds a `$`, a backquote or `<(`: bash expands it once more and even runs commands that stand in it
-- `fc`, `bind`, `history` with options other than `-c`, `-a`, `-w` and `-r`, `^old^new`, and `!` with `:` and anything but `$`, `^` or `*`
+- `bind` at a prompt, and its lists everywhere (elsewhere it warns like bash and does nothing)
+- `fc`, `history` with options other than `-c`, `-a`, `-w` and `-r`, `^old^new`, and `!` with `:` and anything but `$`, `^` or `*`
 - `help` and `enable`
-- `set -k`, `shopt -s extdebug`, `shopt -u sourcepath`. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
+- `set -k`. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
 - `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `hash -p`, `-d` and `-l`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
 - an alias inside a here-document, a range such as `x{Z..a}y` that runs over a backquote

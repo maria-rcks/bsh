@@ -154,6 +154,7 @@ pub const F_DYN: u32 = 512 // worked out when read
 pub const F_HOOK: u32 = 1024 // setting it changes the shell
 pub const F_DECL: u32 = 2048 // declared, perhaps without a value
 pub const F_LOCAL: u32 = 4096
+pub const F_TRACED: u32 = 0x4000_0000 // only between `declare -t` and the function
 pub const F_FILLED: u32 = 8192 // an array that was given elements, perhaps none
 pub const F_TEMP: u32 = 16384 // set before a command, or a local that began as such a variable
 pub const F_SLOW: u32 = 0x6fe // anything that a plain assignment must look at
@@ -235,7 +236,7 @@ pub const J_LINE: u32 = 6 // an error that ends the whole line
 pub struct Options {
     errexit: bool, nounset: bool, xtrace: bool, noglob: bool, noexec: bool, verbose: bool, allexport: bool, noclobber: bool, pipefail: bool, posix: bool
     monitor: bool, notify: bool, hashall: bool, braces: bool, physical: bool, functrace: bool, errtrace: bool, ignoreeof: bool, privileged: bool, keyword: bool, onecmd: bool, vi: bool, emacs: bool, history: bool, histexpand: bool
-    nullglob: bool, failglob: bool, dotglob: bool, globstar: bool, extglob: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit: bool, xpg_echo: bool, checkhash: bool, cdable: bool, cdspell: bool, fd_close: bool, shift_verbose: bool, sourcepath: bool, patsub: bool, globasciiranges: bool, localvar_inherit: bool, localvar_unset: bool
+    nullglob: bool, failglob: bool, dotglob: bool, globstar: bool, extglob: bool, nocaseglob: bool, nocasematch: bool, aliases: bool, lastpipe: bool, inherit: bool, xpg_echo: bool, checkhash: bool, cdable: bool, cdspell: bool, fd_close: bool, extdebug: bool, plain: u64, shift_verbose: bool, sourcepath: bool, patsub: bool, globasciiranges: bool, localvar_inherit: bool, localvar_unset: bool
 }
 
 pub struct Sh {
@@ -377,6 +378,12 @@ pub struct Sh {
     solo: u32 // the command that is all of a pipeline's stage or of a background job: no ERR trap in there for it
     text_moved: u64 // how much was redirected when the outermost `eval` or sourced file began, or NO_TEXT
     text_ends: (i64, u64, i64, i64)
+    debugged: u32 // the stage of a pipeline that the DEBUG trap has seen already
+    trap_status: i32 // how the last trap's command ended
+    final: u32 // the last command of this process, or NONE: a program there takes its place
+    lower: bool // that command runs
+    level_at: u64 // where SHLVL stands in the environment
+    level: std.bytes.Bytes
     felled: i32 // the signal that the shell ends by, once its EXIT trap has run
     redirected: u32 // how many of the running functions have redirections of their own
     left: bool // this process is one background command: if that is a program, Ctrl+C doesn't reach it

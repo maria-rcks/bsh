@@ -671,7 +671,10 @@ pub fn substitute(mut sh: Sh, body: u32, late: u32) needs { Sys } {
     sh.pipe_w = -1
     sh.text_moved = sh.moved.len()
     sh.text_ends = (1, 0, sh.efd, sh.ifd)
-    if body != NONE { run(mut sh, body, true) } else {
+    if body != NONE {
+        sh.final = last_simple(sh, body)
+        run(mut sh, body, true)
+    } else {
         let t = bytes_of(sh.c.lit(sh.c.at(late + 1), sh.c.at(late + 2)))
         let line = sh.c.at(late + 3)
         sh.status = 0
@@ -869,6 +872,7 @@ priv fn drain(mut sh: Sh) needs { Sys } {
 priv fn make_env(mut sh: Sh) needs { Sys } {
     if !sh.env_old { return }
     sh.env_old = false
+    sh.level_at = NO_TEXT
     sh.envp.clear()
     let starts: Vec<u64> = []
     for i in 0..sh.vars.len() {
@@ -876,6 +880,7 @@ priv fn make_env(mut sh: Sh) needs { Sys } {
         if (v.flags & F_EXPORT) == 0 { continue }
         if (v.flags & (F_REF | F_ARR | F_ASSOC)) != 0 { continue }
         if v.val.tag == TAG_UNSET && (v.flags & F_DYN) == 0 { continue }
+        if i.to_u32() == V_SHLVL { sh.level_at = starts.len() }
         starts.push(sh.envp.len())
         sh.envp.push_bytes(sh.c.name(i.to_u32()))
         sh.envp.push_byte('=')
@@ -902,6 +907,32 @@ priv fn make_env(mut sh: Sh) needs { Sys } {
     // `_` is different for every program: its place is filled when the program starts.
     sh.envat.push(0)
     sh.envat.push(0)
+}
+
+/// A program that takes the shell's place gets the SHLVL that the shell got. Answers what stood there.
+pub fn lower_level(mut sh: Sh) -> u64 needs { Sys } {
+    if sh.level_at == NO_TEXT { return 0 }
+    let v = bytes_of(b"")
+    push_val(mut v, sh.heap, sh.vars[V_SHLVL.to_u64()].val)
+    sh.level.clear()
+    sh.level.push_str("SHLVL=")
+    let n = (plain_int(v) ?? 0) - 1
+    sh.level.push_i64(if n < 0 { 0 } else { n })
+    sh.level.push_byte(0)
+    let len = sh.level.len()
+    let was = sh.envat[sh.level_at]
+    sh.envat[sh.level_at] = Sys.g_addr(mut sh.level.slice_mut(0, len), b"\0", 0)
+    was
+}
+
+/// The simple command that `n` ends with, if it is the last thing `n` does.
+pub fn last_simple(sh: Sh, n: u32) -> u32 {
+    let k = n
+    loop {
+        let kind = sh.c.at(k) & 0xff
+        if kind == C_SIMPLE { return k }
+        if kind == C_LIST && sh.c.at(k + 1) > 0 { k = sh.c.at(k + 1 + sh.c.at(k + 1)) } else if kind == C_AND || kind == C_OR { k = sh.c.at(k + 2) } else { return NONE }
+    }
 }
 
 /// Where a program is: its path, or None. Paths that were found are remembered.
@@ -1133,6 +1164,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
     c.push_bytes(file)
     c.push_byte(0)
     let clen = c.len()
+    let level = if sh.lower && !has_traps(sh) { lower_level(mut sh) } else { 0 }
     let under = sh.envat.len() - 2
     sh.envat[under] = Sys.g_addr(mut c.slice_mut(0, clen), b"\0", 0) + file.len() + 1
     let direct = tail && sh.virt == 0 && !sh.nowait && !sh.background && sh.fork_ok && !sh.jc && !has_traps(sh)
@@ -1163,6 +1195,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
     if pid == -11 { pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32()) }
     if pid == -8 { pid = run_as_script(mut sh, file, p.ops, flags, group, tty) }
     if c.byte(clen - 1).black_box() != 0 { return }
+    if level != 0 { sh.envat[sh.level_at] = level }
     for f in p.opened { close_fd(f) }
     if pid < 0 {
         if tty >= 0 { take_terminal(sh) }
@@ -1320,6 +1353,7 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             }
             if sh.sub == 0 { sh.lone = false }
             let v = enter(mut sh)
+            sh.final = last_simple(sh, sh.c.at(n + 1))
             run(mut sh, sh.c.at(n + 1), true)
             leave(mut sh, v)
             if Sys.g_doomed() != 0 {
@@ -1350,7 +1384,7 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 if sh.jump != 0 { return }
             }
             sh.line = sh.c.at(n + 1)
-            debug_trap(mut sh)
+            if debug_trap(mut sh) { return }
             let r = cond(mut sh, sh.c.at(n + 2))
             if sh.jump != 0 { return }
             if sh.cond_err {
@@ -1366,7 +1400,7 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 if sh.jump != 0 { return }
             }
             sh.line = sh.c.at(n + 1)
-            debug_trap(mut sh)
+            if debug_trap(mut sh) { return }
             let e = sh.c.at(n + 2)
             if sh.o.xtrace { trace_arith(mut sh, e) }
             sh.where = WH_ARITH
@@ -1547,7 +1581,7 @@ priv fn for_loop(mut sh: Sh, n: u32) needs { Sys } {
     for i in am..end {
         let s = sh.args[i]
         sh.line = sh.c.at(n + 1)
-        if sh.debug { debug_trap(mut sh) }
+        if sh.debug { let _ = debug_trap(mut sh) }
         if sh.o.xtrace { trace_for(mut sh, n, am, end) }
         if (sh.vars[id.to_u64()].flags & F_REF) != 0 {
             // The reference itself goes from name to name.
@@ -1584,7 +1618,7 @@ priv fn count_loop(mut sh: Sh, n: u32) needs { Sys } {
     sh.line = sh.c.at(n + 1)
     sh.status = 0
     if sh.o.xtrace && sh.c.at(n + 2) != NONE { trace_arith(mut sh, sh.c.at(n + 2)) }
-    debug_trap(mut sh)
+    if debug_trap(mut sh) { return }
     sh.where = WH_ARITH
     let _ = arith(mut sh, sh.c.at(n + 2))
     sh.where = NONE
@@ -1593,7 +1627,7 @@ priv fn count_loop(mut sh: Sh, n: u32) needs { Sys } {
     while !sh.aerr && sh.jump == 0 {
         sh.line = sh.c.at(n + 1)
         if sh.o.xtrace && cond != NONE { trace_arith(mut sh, cond) }
-        if sh.debug { debug_trap(mut sh) }
+        if sh.debug { let _ = debug_trap(mut sh) }
         sh.where = WH_ARITH
         let go = cond == NONE || arith(mut sh, cond) != 0
         sh.where = NONE
@@ -1603,7 +1637,7 @@ priv fn count_loop(mut sh: Sh, n: u32) needs { Sys } {
         if sh.jump != 0 && !goes_on(mut sh) { break }
         if sh.o.xtrace && step != NONE { trace_arith(mut sh, step) }
         sh.line = sh.c.at(n + 1)
-        if sh.debug { debug_trap(mut sh) }
+        if sh.debug { let _ = debug_trap(mut sh) }
         sh.where = WH_ARITH
         let _ = arith(mut sh, step)
         sh.where = NONE
@@ -1631,7 +1665,7 @@ priv fn case_of(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     sh.line = sh.c.at(n + 1)
     let tm = sh.tmp.len()
     let k = sh.c.at(n + 3)
-    if sh.debug { debug_trap(mut sh) }
+    if sh.debug && debug_trap(mut sh) { return }
     expand_text(mut sh, sh.c.at(n + 2))
     if sh.jump != 0 {
         sh.tmp.truncate(tm)
@@ -1771,6 +1805,7 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     let err = sh.err_trap
     let opt = sh.opt_at
     sh.frames.push(Frame { func: id, line, source: f.source })
+    sh.lower = false
     sh.left = false
     sh.source = f.source
     let unit = sh.unit
@@ -1782,7 +1817,8 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     sh.depth += 1
     let ret = if sh.traps.len() > 66 { sh.traps[66] } else { NONE }
     if ret != NONE && !sh.o.functrace { sh.traps[66] = NONE }
-    run(mut sh, f.node, false)
+    // With `set -T` the trap sees a function's call twice: from outside, and from within.
+    if !(sh.debug && sh.o.functrace && debug_trap(mut sh)) { run(mut sh, f.node, false) }
     if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && sh.jump != J_EXIT && sh.jump != J_AWAY && sh.jump != J_LINE {
         let jump = sh.jump
         sh.jump = 0
@@ -2370,7 +2406,9 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.cmd_at = sh.c.at(n + 6)
         sh.cmd_len = sh.c.at(n + 7)
     }
-    if sh.debug && !sh.nowait { debug_trap(mut sh) }
+    if sh.debug && !sh.nowait {
+        if sh.debugged == n { sh.debugged = NONE } else if debug_trap(mut sh) { return }
+    }
     let spare = sh.spare
     sh.spare = false
     let tm = sh.tmp.len()
@@ -2452,7 +2490,9 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.cmd_len = sh.c.at(n + 7)
     }
     let trap = sh.err_trap
+    sh.lower = sh.final == n && nr == 0
     run_command(mut sh, id, n, ns, am, redirs, nr, tail, stage)
+    sh.lower = false
     if sh.args.len() > am && sh.args[sh.args.len() - 1].len != ASSIGN_LEN {
         let s = sh.args[sh.args.len() - 1]
         sh.under.clear()
@@ -2704,6 +2744,17 @@ priv fn subshell_job(mut sh: Sh, n: u32) needs { Sys } {
     attend_one(mut sh, pid, n)
 }
 
+/// Shows the DEBUG trap a simple command that starts as a process of its own. True if it must not run.
+priv fn forbidden(mut sh: Sh, cmd: u32) -> bool needs { Sys } {
+    if !sh.hold {
+        sh.cmd_unit = sh.unit
+        sh.cmd_at = sh.c.at(cmd + 6)
+        sh.cmd_len = sh.c.at(cmd + 7)
+    }
+    sh.debugged = cmd
+    debug_trap(mut sh)
+}
+
 /// Runs the stages and waits for them. In the background it only starts them: `started_pid` is the last one then, `grp`
 /// their process group, and the others wait in `mates` for the number of their job.
 priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
@@ -2742,7 +2793,11 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
         let status: i32 = 0
         if sh.debug && (sh.c.at(cmd) & 0xff) == C_SIMPLE {
             sh.line = sh.c.at(cmd + 1)
-            debug_trap(mut sh)
+            if forbidden(mut sh, cmd) {
+                if sh.jump != 0 { return }
+                // Nothing runs in its place.
+                cmd = sh.c.put2(C_LIST, 0)
+            }
         }
         if is_program(sh, cmd) {
             let v = enter(mut sh)
@@ -2915,6 +2970,13 @@ priv fn background(mut sh: Sh, n: u32) needs { Sys } {
     if sh.virt != 0 && !go_real(mut sh) { return }
     let cmd = sh.c.at(n + 1)
     if sh.sub == 0 { sh.lone = (sh.c.at(cmd) & 0xff) == C_SIMPLE }
+    if sh.debug && (sh.c.at(cmd) & 0xff) == C_SIMPLE {
+        sh.line = sh.c.at(cmd + 1)
+        if forbidden(mut sh, cmd) {
+            if sh.jump != 0 { return }
+            cmd = sh.c.put2(C_LIST, 0)
+        }
+    }
     // bash drops a `!` in front of what runs in the background.
     while (sh.c.at(cmd) & 0xff) == C_NOT { cmd = sh.c.at(cmd + 1) }
     settle(mut sh)
@@ -2936,6 +2998,7 @@ priv fn background(mut sh: Sh, n: u32) needs { Sys } {
         sh.started_pid = 0
         sh.grp = group
         sh.front = false
+        sh.final = cmd
         run_simple(mut sh, cmd, false)
         sh.background = false
         pid = sh.started_pid

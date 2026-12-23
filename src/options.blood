@@ -42,13 +42,15 @@ pub fn letter_index(ch: u8) -> Option<u64> {
         'a' => .Some(0), 'B' => .Some(1), 'e' => .Some(3), 'E' => .Some(4), 'T' => .Some(5), 'h' => .Some(6), 'H' => .Some(7), 'k' => .Some(11), 'm' => .Some(12), 'C' => .Some(13), 'n' => .Some(14), 'f' => .Some(15), 'b' => .Some(17), 'u' => .Some(18), 't' => .Some(19), 'P' => .Some(20), 'p' => .Some(23), 'v' => .Some(24), 'x' => .Some(26), _ => .None
     }
 }
+/// The options without an effect of their own here that are on from the start, by their places in SHOPT_NAMES.
+pub const PLAIN_ON: u64 = 0x4a_0012_0680_80c0
 pub fn shopt_get(sh: Sh, i: u64) -> bool {
     let o = sh.o
     match i {
-        6 | 7 | 15 | 23 | 25 | 33 | 36 | 49 | 51 | 54 => true
+        21 => o.extdebug, 41 => sh.login
         2 => o.cdable, 3 => o.cdspell, 4 => o.checkhash, 55 => o.fd_close
-        18 => o.dotglob, 19 => sh.execfail, 20 => o.aliases, 22 => o.extglob, 24 => o.failglob, 26 => true, 27 => sh.skipdots, 28 => o.globstar, 35 => o.inherit, 37 => o.lastpipe, 39 => o.localvar_inherit, 40 => o.localvar_unset, 44 => o.nocaseglob, 45 => o.nocasematch, 47 => o.nullglob, 48 => o.patsub, 53 => o.shift_verbose, 56 => o.xpg_echo
-        _ => false
+        18 => o.dotglob, 19 => sh.execfail, 20 => o.aliases, 22 => o.extglob, 24 => o.failglob, 26 => (o.plain >> 26 & 1) != 0, 27 => sh.skipdots, 28 => o.globstar, 35 => o.inherit, 37 => o.lastpipe, 39 => o.localvar_inherit, 40 => o.localvar_unset, 44 => o.nocaseglob, 45 => o.nocasematch, 47 => o.nullglob, 48 => o.patsub, 53 => o.shift_verbose, 56 => o.xpg_echo
+        _ => (o.plain >> i & 1) != 0
     }
 }
 /// False for an option that would change something bsh doesn't do yet.
@@ -56,8 +58,17 @@ pub fn shopt_put(mut sh: Sh, i: u64, v: bool) -> bool {
     match i {
         2 => sh.o.cdable = v, 3 => sh.o.cdspell = v, 4 => sh.o.checkhash = v, 55 => sh.o.fd_close = v
         18 => sh.o.dotglob = v, 19 => sh.execfail = v, 20 => sh.o.aliases = v, 22 => sh.o.extglob = v, 24 => sh.o.failglob = v, 27 => sh.skipdots = v, 28 => sh.o.globstar = v, 35 => sh.o.inherit = v, 37 => sh.o.lastpipe = v, 39 => sh.o.localvar_inherit = v, 40 => sh.o.localvar_unset = v, 44 => sh.o.nocaseglob = v, 45 => sh.o.nocasematch = v, 47 => sh.o.nullglob = v, 48 => sh.o.patsub = v, 53 => sh.o.shift_verbose = v, 56 => sh.o.xpg_echo = v
-        21 | 54 => return v == shopt_get(sh, i)
-        _ => {}
+        21 => {
+            sh.o.extdebug = v
+            sh.o.errtrace = v
+            sh.o.functrace = v
+        }
+        41 | 52 => {}
+        _ => {
+            // Of the options for old versions only one can be on.
+            if i >= 8 && i <= 14 && v { sh.o.plain &= ~(127u64 << 8) }
+            if v { sh.o.plain |= 1u64 << i } else { sh.o.plain &= ~(1u64 << i) }
+        }
     }
     true
 }
