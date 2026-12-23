@@ -31,3 +31,21 @@ sleep 0.05 & p=$!; sleep 0.3; kill -0 $p 2>/dev/null; echo $?; wait $p; echo $?;
 sleep 0.2 & p=$!; n=0; while kill -0 $p 2>/dev/null; do sleep 0.05; n=$((n+1)); [ $n -gt 60 ] && break; done; [ $n -lt 60 ]; echo $?; wait $p; echo $?
 ### background programs beside a pipeline
 sleep 0.05 & (exit 3) | while read x; do :; done; echo ${PIPESTATUS[@]}; (sleep 0.1; exit 4) | { /bin/true; /bin/true; cat; }; echo ${PIPESTATUS[@]}; wait; echo $?
+### words that are operators
+[ -a -a -a -a -a ]; echo $?; [ -f -o x = x ]; echo $?; [ -n -a -z ]; echo $?; [ ! -f -a x ]; echo $?; [ -d / -a -n x -o -z y ]; echo $?
+### [[ ]] and braces, tildes
+[[ --X{a,b}X == --@(help|X{a,b}X) ]] && echo 1; [[ x{1,2} == 'x{1,2}' ]] && echo 2; HOME=/h; [[ ~ =~ ~ ]] && echo 3; [[ a/h =~ ~ ]] && echo 4; [[ '~' =~ '~' ]] && echo 5; [[ a~ =~ a~ ]] && echo 6
+### a dollar at the end of a line
+x=5; echo $\
+x "$\
+{x}" $\
+\
+(echo y)
+### set with a lone plus
+set a b; set +; echo $@; set - +; echo $@; set + -; echo $@; set -f + -e; echo $-; set + x; echo $@
+### references to elements
+declare -A A=([K]=v); declare -n r='A["K"]'; echo $r; r=w; echo ${A[K]}; key=K; declare -n q='A[$key]'; echo $q; q=z; echo ${A[@]}; a=(0 1 2 3); declare -n e='a[$((1+1))]'; echo $e; ref=1; declare -n ref; echo $? $ref
+### an associative list with and without subscripts
+declare -A a; a=([j]=1 2 3); echo $? ${#a[@]} ${a[j]}; a=(x 1 y 2); echo ${a[x]}${a[y]}
+### a descriptor that looks like a pattern
+touch 10; exec 10>&1; echo out >& 1*; echo $?; cat 10

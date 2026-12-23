@@ -374,9 +374,9 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             }
             if ch == '}' && (mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0) { break }
             if ch == '/' && (mode == M_SLASH && p.pos > start || mode == M_SLASH0) { break }
-            if ch == '*' || ch == '?' || ch == '[' { p.wf |= WF_GLOB } else if ch == '{' && mode == M_WORD { p.wf |= WF_BRACE } else if ch == '~' && mode != M_REGEX {
+            if ch == '*' || ch == '?' || ch == '[' { p.wf |= WF_GLOB } else if ch == '{' && mode == M_WORD { p.wf |= WF_BRACE } else if ch == '~' {
                 let ok = p.pos == start || (p.assign && s[p.pos - 1] == ':') || (mode == M_WORD && !p.posix && tilde_after(s, start, p.pos))
-                if (ok || (mode == M_BRACE && p.pos > start && s[p.pos - 1] == ':')) && (mode == M_WORD || mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0) {
+                if (ok || (mode == M_BRACE && p.pos > start && s[p.pos - 1] == ':')) && (mode == M_WORD || mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0 || mode == M_REGEX) {
                     let from = p.pos + 1
                     let j = from
                     while j < p.end && (is_name_char(s[j]) || s[j] == '-' || s[j] == '.' || s[j] == '+') { j += 1 }
@@ -404,6 +404,15 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             if !quoted { p.wf |= WF_EXP }
             backquote(mut c, mut p, s, quoted && mode != M_ARITH, mode == M_DQ || mode == M_BRACEQ)
             continue
+        }
+        if ch == '$' && p.pos + 3 < p.end && s[p.pos + 1] == '\\' && s[p.pos + 2] == '\n' && mode != M_ARITH {
+            // The line goes on, and what it goes on with belongs to the `$`.
+            let k = p.pos + 1
+            while k + 2 < p.end && s[k] == '\\' && s[k + 1] == '\n' {
+                k += 2
+                p.line += 1
+            }
+            p.pos = k - 1
         }
         let d: u8 = if p.pos + 1 < p.end { s[p.pos + 1] } else { 0 }
         if d == 0 && p.pos + 1 >= p.end && !p.last && mode == M_WORD {
@@ -1671,7 +1680,10 @@ priv fn command(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         if r != NONE {
             if r == RW_LCOND {
                 p.have = false
+                let brace = p.brace
+                p.brace = false
                 let e = cond_or(mut c, mut p, s)
+                p.brace = brace
                 if p.err != 0 { return NONE }
                 if reserved(mut c, mut p, s) != RW_RCOND { return cond_wrong(mut p, 4) }
                 p.have = false

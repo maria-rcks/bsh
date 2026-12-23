@@ -242,7 +242,7 @@ priv fn set_slow(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
 }
 
 /// The array and subscript that a reference such as `a[2]` names; the subscript is a value of its own.
-pub fn ref_element(mut sh: Sh, name: u32) -> (u32, Val) {
+pub fn ref_element(mut sh: Sh, name: u32) -> (u32, Val) needs { Sys } {
     let v = sh.vars[name.to_u64()].val
     if v.tag < TAG_BIG { return (NONE, UNSET) }
     let b = bytes_of(sh.heap.view(v))
@@ -250,7 +250,12 @@ pub fn ref_element(mut sh: Sh, name: u32) -> (u32, Val) {
     if open == 0 || open + 2 >= b.len() || b.byte(b.len() - 1) != ']' || !is_name(b.view_of()[0..open]) { return (NONE, UNSET) }
     let id = sh.c.intern(b.view_of()[0..open])
     grow_vars(mut sh)
-    let k = sh.heap.make(b.view_of()[open + 1..b.len() - 1])
+    let t = subscript_text(mut sh, b.view_of()[open + 1..b.len() - 1])
+    if t.len() == 1 && (t.byte(0) == '@' || t.byte(0) == '*') {
+        let _ = refuse(mut sh, "a reference to all elements of an array")
+        return (NONE, UNSET)
+    }
+    let k = sh.heap.make(t)
     (id, k)
 }
 

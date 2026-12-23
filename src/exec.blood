@@ -181,7 +181,7 @@ priv fn dup_source(mut sh: Sh, r: u32) -> (i64, bool) needs { Sys } {
     let am = sh.args.len()
     fields(mut sh, sh.c.at(r + 2))
     let count = sh.args.len() - am
-    sh.args.truncate(am)
+    if sh.jump != 0 || count != 1 { sh.args.truncate(am) }
     if sh.jump != 0 { return (-3, false) }
     if count != 1 {
         sh.tmp.truncate(mark)
@@ -190,9 +190,9 @@ priv fn dup_source(mut sh: Sh, r: u32) -> (i64, bool) needs { Sys } {
         complain(mut sh, m)
         return (-3, false)
     }
-    sh.tmp.truncate(mark)
-    expand_text(mut sh, sh.c.at(r + 2))
-    let t = bytes_of(sh.tmp.view_of()[mark..])
+    let word = sh.args[am]
+    let t = bytes_of(sh.tmp.view_of()[word.at..word.at + word.len])
+    sh.args.truncate(am)
     sh.tmp.truncate(mark)
     if t.len() == 1 && t.byte(0) == '-' { return (-1, false) }
     let move_it = t.len() > 1 && t.byte(t.len() - 1) == '-'
@@ -1616,6 +1616,15 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
     while i < sh.args.len() && ok {
         let s = sh.args[i]
         let k = keyed[i - am]
+        if assoc && k == NONE && keyed[0] != NONE {
+            let m = bytes_of(sh.c.name(id))
+            m.push_str(": ")
+            m.push_bytes(sh.tmp.view_of()[s.at..s.at + s.len])
+            m.push_str(": must use subscript when assigning associative array")
+            complain(mut sh, m)
+            i += 1
+            continue
+        }
         if assoc && k == NONE {
             // key value key value
             let key = sh.heap.make(sh.tmp.view_of()[s.at..s.at + s.len])

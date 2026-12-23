@@ -409,7 +409,7 @@ priv fn test_not(mut sh: Sh, mut t: Tests) -> bool needs { Sys } {
         return test_pair(mut sh, mut t, at) ?? false
     }
     let a = arg(sh, t.at)
-    if a.len() == 2 && a[0] == '-' && t.at + 1 < t.end && !(is_binary_word(arg(sh, t.at + 1)) && t.at + 2 < t.end) {
+    if a.len() == 2 && a[0] == '-' && t.at + 1 < t.end {
         let op = a[1]
         let x = bytes_of(arg(sh, t.at + 1))
         if file_test(mut sh, op, x) is .Some(v) {
@@ -420,5 +420,3 @@ priv fn test_not(mut sh: Sh, mut t: Tests) -> bool needs { Sys } {
     t.at += 1
     arg(sh, t.at - 1).len() > 0
 }
-
-priv fn is_binary_word(w: [u8]) -> bool { std.bytes.eq(w, b"-a") || std.bytes.eq(w, b"-o") }

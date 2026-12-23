@@ -586,6 +586,10 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             push_list(mut sh, l, sub == SUB_ALL, quoted, f, NONE)
             return
         }
+        if sub >= SUB_JOIN && sub != NONE {
+            let _ = refuse(mut sh, "$${!name[@]} with an operator")
+            return
+        }
         n = indirect(mut sh, n)
         if n == NONE { return }
         if n == NONE - 1 {
