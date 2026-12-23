@@ -388,5 +388,10 @@ pub struct Sh {
     past: Vec<std.bytes.Bytes> // the history
     killring: std.bytes.Bytes
     saved: u64 // how many lines of `past` are in the file
+    rmw: bool // the next element that is read is also written: remember which one it was
+    rmw_at: i64
+    rmw_key: std.bytes.Bytes
+    rmw_sub: u32 // the subscript that isn't worked out again but stands for the remembered one, or NONE
+    raw_tilde: bool // ~ stays: in a list for an associative array
     past_from: u64 // how many older ones are gone
 }

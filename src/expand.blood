@@ -204,6 +204,8 @@ priv fn push_list(mut sh: Sh, l: List, all: bool, quoted: bool, f: Fx, n: u32) n
 
 /// The value of name[sub].
 pub fn element(mut sh: Sh, name: u32, sub: u32) -> Val needs { Sys } {
+    let keep = sh.rmw
+    sh.rmw = false
     let id = target(mut sh, name)
     if id == NONE { return UNSET }
     let v = sh.vars[id.to_u64()]
@@ -211,12 +213,17 @@ pub fn element(mut sh: Sh, name: u32, sub: u32) -> Val needs { Sys } {
         let mark = sh.tmp.len()
         if sub == SUB_ALL { sh.tmp.push_byte('@') } else if sub == SUB_JOIN { sh.tmp.push_byte('*') } else { expand_text(mut sh, sh.c.at(sub + 1)) }
         let r = assoc_get(sh, v.arr, sh.tmp.view_of()[mark..])
+        if keep {
+            sh.rmw_key.clear()
+            sh.rmw_key.push_bytes(sh.tmp.view_of()[mark..])
+        }
         sh.tmp.truncate(mark)
         return r
     }
     if sub >= SUB_JOIN { return elem_zero(sh, id) }
     let i = arith(mut sh, sh.c.at(sub + 2))
     if sh.aerr { return UNSET }
+    if keep { sh.rmw_at = i }
     if (v.flags & F_DYN) != 0 {
         let count = dyn_count(sh, id)
         if i < 0 { i += count.to_i64() }
@@ -247,9 +254,11 @@ pub fn element(mut sh: Sh, name: u32, sub: u32) -> Val needs { Sys } {
 /// Sets name[sub], where `sub` is a subscript node. Takes `v` over.
 pub fn set_element(mut sh: Sh, id: u32, sub: u32, v: Val) -> bool needs { Sys } {
     let f = sh.vars[id.to_u64()].flags
+    let known = sub == sh.rmw_sub && sub != NONE
+    sh.rmw_sub = NONE
     if (f & F_ASSOC) != 0 {
         let mark = sh.tmp.len()
-        if sub == SUB_ALL { sh.tmp.push_byte('@') } else if sub == SUB_JOIN { sh.tmp.push_byte('*') } else { expand_text(mut sh, sh.c.at(sub + 1)) }
+        if known { sh.tmp.push_bytes(sh.rmw_key) } else if sub == SUB_ALL { sh.tmp.push_byte('@') } else if sub == SUB_JOIN { sh.tmp.push_byte('*') } else { expand_text(mut sh, sh.c.at(sub + 1)) }
         if sh.tmp.len() == mark {
             sh.heap.drop(v)
             let m = bytes_of(sh.c.name(id))
@@ -271,7 +280,7 @@ pub fn set_element(mut sh: Sh, id: u32, sub: u32, v: Val) -> bool needs { Sys } 
         return false
     }
     let e = sh.c.at(sub + 2)
-    let i = arith(mut sh, e)
+    let i = if known { sh.rmw_at } else { arith(mut sh, e) }
     if sh.aerr { return false }
     let n = shaped(mut sh, f, v)
     if sh.aerr { return false }
@@ -346,7 +355,10 @@ priv fn part(mut sh: Sh, p: u32, f: Fx) needs { Sys } {
             push_int(mut sh.tmp, v)
         }
         P_TILDE => {
-            tilde(mut sh, sh.c.at(p + 1), sh.c.at(p + 2))
+            if sh.raw_tilde {
+                sh.tmp.push_byte('~')
+                sh.tmp.push_bytes(sh.c.lit(sh.c.at(p + 1), sh.c.at(p + 2)))
+            } else { tilde(mut sh, sh.c.at(p + 1), sh.c.at(p + 2)) }
             marks(mut sh, f, MK_QUOTED)
             return
         }
@@ -525,8 +537,7 @@ priv fn indirect(mut sh: Sh, n: u32) -> u32 needs { Sys } {
     let t = bytes_of(sh.tmp.view_of()[mark..])
     sh.tmp.truncate(mark)
     if !have || t.len() == 0 {
-        if !have && (sh.c.at(n + 4) == O_MINUS || sh.c.at(n + 4) == O_PLUS) { return NONE - 2 }
-        let m = param_name(sh, n)
+        let m = if have { std.bytes.Bytes.new() } else { param_name(sh, n) }
         m.push_str(if have { ": invalid variable name" } else { ": invalid indirect expansion" })
         complain(mut sh, m)
         fail_line(mut sh)
@@ -598,11 +609,6 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             marks(mut sh, f, kind)
             return
         }
-        if n == NONE - 2 {
-            // Nothing to point at: the default applies.
-            if op == O_MINUS { pieces(mut sh, sh.c.at(at + 5), Fx { lit: kind, ..f }) }
-            return
-        }
         head = sh.c.at(n)
         sub = sh.c.at(n + 3)
     }
@@ -639,13 +645,16 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
         let star = if k == K_VAR { sub == SUB_JOIN } else { which == '*' }
         have = l.n > 0
         filled = l.n > 1
-        if star && sh.ifs_none && l.n > 1 {
+        if star && sh.ifs_none && l.n > 1 && quoted && n == at {
             // "$*" with nothing in between is empty when all of them are.
             for i in 0..l.n { push_item(mut sh, l, i) }
             filled = sh.tmp.len() > s
             sh.tmp.truncate(s)
         }
-        if l.n == 1 {
+        if l.n == 1 && quoted && n != at {
+            // Through ${!r}, one empty element counts as something.
+            filled = true
+        } else if l.n == 1 {
             push_item(mut sh, l, 0)
             filled = sh.tmp.len() > s
             sh.tmp.truncate(s)
@@ -982,7 +991,7 @@ priv fn replace(mut sh: Sh, n: u32, s: u64) needs { Sys } {
         let p = b[e..pe]
         let w = b[pe..]
         let at: u64 = 0
-        if p.len() == 0 && op != O_REPS && op != O_REPE { o.push_bytes(v) } else if op == O_REPS || op == O_REPE {
+        if p.len() == 0 && op != O_REPS && op != O_REPE || never(p) { o.push_bytes(v) } else if op == O_REPS || op == O_REPE {
             let cut = if p.len() == 0 { 0 } else { cut_len(p, v, op == O_REPE, true, m) }
             let hit = cut > 0 || matches(p, v[0..0], m)
             if op == O_REPS {
@@ -1006,6 +1015,21 @@ priv fn replace(mut sh: Sh, n: u32, s: u64) needs { Sys } {
     }
     sh.tmp.truncate(s)
     sh.tmp.push_bytes(o)
+}
+
+/// bash measures a pattern before it looks for it, and takes [^] in [^]x] for a whole set. Without a * the pattern is then
+/// longer than anything it matches, so nothing is ever replaced.
+priv fn never(p: [u8]) -> bool {
+    let bad = false
+    let i: u64 = 0
+    while i < p.len() {
+        if p[i] == '\\' { i += 1 } else if p[i] == '*' || (p[i] == '(' && i > 0) { return false } else if p[i] == '[' && i + 2 < p.len() && (p[i + 1] == '^' || p[i + 1] == '!') && p[i + 2] == ']' {
+            bad = true
+            i += 2
+        }
+        i += 1
+    }
+    bad
 }
 
 priv fn put_replacement(mut o: std.bytes.Bytes, w: [u8], hit: [u8], amp: bool) {

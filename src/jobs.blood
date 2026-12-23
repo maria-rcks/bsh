@@ -214,9 +214,16 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
 }
 
 /// The end of this process: the EXIT trap, waiting output, and the place in the input.
-pub fn leave_shell(mut sh: Sh, code: i32) needs { Sys } {
+pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
+    let code = last
     sh.status = code
     sh.jump = 0
+    if Sys.g_pending() != 0 && !sh.exiting {
+        // A signal that came during the last command still has its trap.
+        run_traps(mut sh)
+        code = sh.status
+        sh.jump = 0
+    }
     if !sh.exiting && sh.traps.len() > 0 {
         sh.exiting = true
         let t = sh.traps[0]
@@ -498,7 +505,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         for k in 0..sh.jobs.len() {
             while !sh.jobs[k].done {
                 let r = wait_one(mut sh, sh.jobs[k].pid)
-                if r == 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
+                if r >= 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
                 if r < 0 { break }
             }
         }
@@ -532,7 +539,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         while !sh.jobs[k].done {
             let r = wait_one(mut sh, sh.jobs[k].pid)
-            if r == 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
+            if r >= 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
             if r < 0 {
                 sh.jobs[k].done = true
                 sh.jobs[k].status = 127
@@ -859,7 +866,14 @@ pub fn umask(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 }
                 k += 1
             }
+            let more = k < b.len()
             k += 1
+            if more && k >= b.len() {
+                let m = bytes_of(b"`")
+                m.push_byte(0)
+                complain_at(mut sh, "umask", m, "': invalid symbolic mode operator")
+                return 1
+            }
             bits &= who
             allow = if op == '=' { (allow & ~who) | bits } else if op == '+' { allow | bits } else { allow & ~bits }
         }

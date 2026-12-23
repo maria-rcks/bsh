@@ -200,6 +200,9 @@ priv fn apply(mut sh: Sh, op: u32, a: i64, b: i64, top: u32, off: u32) -> i64 ne
     }
 }
 
+/// The element that was just read is the one to write: its subscript isn't worked out twice.
+priv fn again(mut sh: Sh, t: u32) { if (sh.c.at(t) & 0xff) == E_ELEM { sh.rmw_sub = sh.c.at(t + 2) } }
+
 priv fn store(mut sh: Sh, t: u32, v: i64) needs { Sys } {
     let name = sh.c.at(t + 1)
     if (sh.c.at(t) & 0xff) == E_VAR {
@@ -228,21 +231,32 @@ priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
             let t = sh.c.at(n + 1)
             let op = head >> 8
             // The old value counts from before the right side is worked out.
+            sh.rmw = op != 0
             let old = if op != 0 { eval(mut sh, t, top) } else { 0 }
+            sh.rmw = false
+            // The right side may read other elements that are written too.
+            let at = sh.rmw_at
+            let key = if op != 0 && (sh.c.at(t) & 0xff) == E_ELEM { sh.rmw_key.clone() } else { std.bytes.Bytes.new() }
             if sh.aerr { return 0 }
             let v = eval(mut sh, sh.c.at(n + 2), top)
             if sh.aerr { return 0 }
             if op != 0 {
                 v = apply(mut sh, op, old, v, top, sh.c.at(n + 3))
                 if sh.aerr { return 0 }
+                sh.rmw_at = at
+                sh.rmw_key = move key
+                again(mut sh, t)
             }
             store(mut sh, t, v)
             v
         }
         E_INC => {
             let t = sh.c.at(n + 1)
+            sh.rmw = true
             let old = eval(mut sh, t, top)
+            sh.rmw = false
             if sh.aerr { return 0 }
+            again(mut sh, t)
             let v = if (head & 0x100) != 0 { old - 1 } else { old + 1 }
             store(mut sh, t, v)
             if (head & 0x200) != 0 { old } else { v }

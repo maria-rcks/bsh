@@ -88,7 +88,9 @@ pub const A_SET: u32 = 1
 pub const A_LIST: u32 = 2 // n, pairs of subscript or NONE and word
 pub const AF_ADD: u32 = 0x100
 pub const AF_LIST: u32 = 0x200
-pub const S_SUB: u32 = 3 // a subscript: word, expression
+pub const AF_INTO: u32 = 0x800 // name[sub]=( ): the same
+pub const AF_EMPTY: u32 = 0x400 // name[]=: an error when it is reached
+pub const S_SUB: u32 = 3 // a subscript: word, expression. In a list behind flag 1 for +=, flag 2 when braces in the value would make more words
 
 // Redirections: descriptor, word, and the word's text and its length (a here-document's delimiter).
 // Flags 1: the descriptor is a variable's name; 2: <<-; 4: the delimiter was quoted

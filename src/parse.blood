@@ -94,6 +94,7 @@ pub struct Parse {
     have: bool = false
     last: bool = false // nothing follows this text
     assign: bool = false
+    in_list: bool = false // name=( )
     wf: u32 = 0
     rop: u32 = 0
     rfd: u32 = 0
@@ -201,23 +202,32 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
     let line = p.line
     let quoted = mode == M_DQ || mode == M_BRACEQ || mode == M_DOC || mode == M_ARITH
     let parens: u64 = 0
+    let pairs = mode == M_BRACEQ && !p.posix
+    let single = false
     while true {
         if p.err != 0 { return }
         if p.pos >= p.end {
             if mode == M_DQ {
                 let _ = ran_out(mut p, '"', line)
             } else if mode == M_BRACE || mode == M_BRACEQ || mode == M_SLASH || mode == M_SLASH0 {
-                let _ = ran_out(mut p, '}', line)
+                let _ = ran_out(mut p, if single { '"' } else { '}' }, line)
             }
             break
         }
         let ch = s[p.pos]
         if quoted {
+            if ch == '\'' && pairs {
+                // Inside "${x-'}'}" single quotes stay, but a brace between them closes nothing.
+                single = !single
+                lit_byte(mut c, mut p, mut l, true, ch)
+                p.pos += 1
+                continue
+            }
             if DQ[ch.to_u64()] == 0 {
                 let from = p.pos
                 let j = from + 1
                 let special = is_glob_byte(ch)
-                while j < p.end && DQ[s[j].to_u64()] == 0 {
+                while j < p.end && DQ[s[j].to_u64()] == 0 && !(pairs && s[j] == '\'') {
                     special = special || is_glob_byte(s[j])
                     j += 1
                 }
@@ -237,7 +247,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
                 continue
             }
             if ch == '}' {
-                if mode == M_BRACEQ { break }
+                if mode == M_BRACEQ && !single { break }
                 p.pos += 1
                 lit_byte(mut c, mut p, mut l, true, ch)
                 continue
@@ -245,7 +255,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             if ch == '"' {
                 if mode == M_DQ { break }
                 p.pos += 1
-                if mode == M_DOC { lit_byte(mut c, mut p, mut l, true, ch) } else if mode == M_BRACEQ {
+                if mode == M_DOC { lit_byte(mut c, mut p, mut l, true, ch) } else if mode == M_BRACEQ && !single {
                     // A quoted stretch inside "${x-"here"}".
                     lit_close(mut c, mut l)
                     p.wf |= WF_QUOTED
@@ -376,7 +386,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             if ch == '}' && (mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0) { break }
             if ch == '/' && (mode == M_SLASH && p.pos > start || mode == M_SLASH0) { break }
             if ch == '*' || ch == '?' || ch == '[' { p.wf |= WF_GLOB } else if ch == '{' && mode == M_WORD { p.wf |= WF_BRACE } else if ch == '~' {
-                let ok = p.pos == start || (p.assign && s[p.pos - 1] == ':') || (mode == M_WORD && !p.posix && tilde_after(s, start, p.pos))
+                let ok = p.pos == start || (p.assign && s[p.pos - 1] == ':') || (mode == M_WORD && !p.posix && !p.in_list && tilde_after(s, start, p.pos))
                 if (ok || (mode == M_BRACE && p.pos > start && s[p.pos - 1] == ':')) && (mode == M_WORD || mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0 || mode == M_REGEX) {
                     let from = p.pos + 1
                     let j = from
@@ -438,7 +448,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             p.pos = to + 1
             continue
         }
-        if d == '"' && !quoted {
+        if d == '"' && (!quoted || mode == M_ARITH) {
             p.pos += 1
             continue
         }
@@ -493,6 +503,8 @@ priv fn proc_sub(mut c: Code, mut p: Parse, s: [u8], mut l: Lit) {
 priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let wf = p.wf
     let assign = p.assign
+    let in_list = p.in_list
+    p.in_list = false
     let line = p.line
     let docs = std.mem.replace(mut p.docs, [])
     let extra = std.mem.replace(mut p.extra, [])
@@ -514,6 +526,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.have = false
     p.wf = wf
     p.assign = assign
+    p.in_list = in_list
     p.docs = move docs
     p.extra = move extra
     body
@@ -547,8 +560,14 @@ priv fn backquote(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool)
     q.extglob = p.extglob
     q.posix = p.posix
     q.other = true
+    q.aliases = p.aliases
     let body = list(mut c, mut q, b.view_of(), true)
     if q.err == 0 && peek(mut c, mut q, b.view_of()) != K_EOF { let _ = unexpected(mut q) }
+    if q.err == PE_ALIAS {
+        // bash looks for aliases when it runs this, bsh would have to do so now.
+        q.err = PE_REFUSE
+        q.why = "an alias inside a here-document or backquotes"
+    }
     if q.err != 0 {
         let _ = fail_at(mut p, if q.err == PE_REFUSE { PE_REFUSE } else { PE_TOKEN })
         p.why = q.why.clone()
@@ -590,7 +609,7 @@ pub fn ansi_text(mut out: std.bytes.Bytes, s: [u8], from: u64, end: u64, quote: 
                 } else { push_utf8(mut out, v) }
                 i += n
             }
-            'c' => if i < end {
+            'c' => if quote && i < end && s[i] == '\'' { out.push_str("\\c") } else if i < end {
                 out.push_byte(s[i] & 0x1f)
                 i += 1
             }
@@ -755,6 +774,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         flags |= PF_IND
         i += 1
     }
+    if s[i] == '!' && next == '#' && i + 2 < p.end && s[i + 2] != '}' { bad = true }
     if i < p.end && is_name_start(s[i]) {
         let from = i
         while i < p.end && is_name_char(s[i]) { i += 1 }
@@ -765,7 +785,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
                 let _ = ran_out(mut p, '}', line)
                 return
             }
-            sub = subscript(mut c, s, i + 1, close)
+            if close == i + 1 { bad = true } else { sub = subscript(mut c, s, i + 1, close) }
             i = close + 1
         }
     } else if i < p.end && is_digit(s[i]) {
@@ -988,6 +1008,10 @@ priv fn read_word(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
                 q.posix = p.posix
                 let m = c.kids.len()
                 parts(mut c, mut q, w.view_of(), M_WORD, false)
+                if q.err != 0 {
+                    p.why = "a range of letters with a backquote in it"
+                    return fail_at(mut p, PE_REFUSE)
+                }
                 let node = finish(mut c, m, q.wf)
                 if first == NONE { first = node } else { p.extra.push(node) }
             }
@@ -1217,11 +1241,16 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let id = c.intern(s[from..name_end])
     let sub = NONE
     if sub_to > 0 {
-        if sub_to == sub_from { return 0 }
-        sub = subscript(mut c, s, sub_from, sub_to)
+        if sub_to == sub_from { flags |= AF_EMPTY } else { sub = subscript(mut c, s, sub_from, sub_to) }
     }
     p.pos = i + 1
-    if p.pos < p.end && s[p.pos] == '(' && sub == NONE {
+    if p.pos < p.end && s[p.pos] == '(' && (sub != NONE || (flags & AF_EMPTY) != 0) {
+        // a[1]=(2): bash says so when it gets there.
+        p.pos += 1
+        let _ = array_list(mut c, mut p, s)
+        return c.put4(A_SET | flags | AF_INTO, id, sub, NONE)
+    }
+    if p.pos < p.end && s[p.pos] == '(' {
         p.pos += 1
         let v = array_list(mut c, mut p, s)
         return c.put4(A_SET | flags | AF_LIST, id, NONE, v)
@@ -1242,6 +1271,7 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let assign = p.assign
     let line = p.line
     p.assign = false
+    p.in_list = true
     loop {
         if p.err != 0 { return NONE }
         p.have = false
@@ -1264,8 +1294,10 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
                 parts(mut c, mut p, s, M_WORD, false)
                 p.assign = false
                 if p.err != 0 { return NONE }
+                let list: Vec<std.bytes.Bytes> = []
+                let more = (p.wf & WF_BRACE) != 0 && brace_words(s[j + 1..p.pos], mut list)
                 let v = finish(mut c, m, p.wf & ~WF_GLOB)
-                c.kids.push(if add { c.put2(S_SUB | 0x100, sub) } else { sub })
+                c.kids.push(if add || more { c.put2(S_SUB | (if add { 0x100 } else { 0 }) | (if more { 0x200 } else { 0 }), sub) } else { sub })
                 c.kids.push(v)
                 continue()
             }
@@ -1287,6 +1319,7 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     }
     p.have = false
     p.assign = assign
+    p.in_list = false
     let n = ((c.kids.len() - mark) / 2).to_u32()
     let node = c.put2(A_LIST, n)
     c.take_kids(mark)
@@ -1346,7 +1379,13 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
             let q = Parse.new(0, body.len(), first)
             q.extglob = p.extglob
             q.other = true
+            q.aliases = p.aliases
             node = text_word(mut c, mut q, body, M_DOC)
+            if q.err == PE_ALIAS {
+                // bash looks for aliases when it runs this, bsh would have to do so now.
+                q.err = PE_REFUSE
+                q.why = "an alias inside a here-document or backquotes"
+            }
             if q.err != 0 {
                 p.err = q.err
                 p.want = q.want
@@ -2025,6 +2064,20 @@ priv fn function_body(mut c: Code, mut p: Parse, s: [u8], id: u32, from: u64, li
     node
 }
 
+priv fn blank_subscript(s: [u8], from: u64, to: u64) -> bool {
+    let i = from
+    while i < to && is_name_char(s[i]) { i += 1 }
+    if i >= to || s[i] != '[' { return false }
+    let close = match_bracket(s, i, to)
+    let q: u8 = 0
+    while i < close {
+        let ch = s[i]
+        if ch == '\\' { i += 1 } else if q != 0 { if ch == q { q = 0 } } else if ch == '\'' || ch == '"' { q = ch } else if ch == '$' && i + 1 < close && (s[i + 1] == '(' || s[i + 1] == '{') { i = skip_nested(s, i + 1, close) } else if is_blank(ch) { return true }
+        i += 1
+    }
+    false
+}
+
 /// Assignments, words and redirections in any order bash allows.
 priv fn simple(mut c: Code, mut p: Parse, s: [u8], line: u32) -> u32 {
     let sets = c.kids.len()
@@ -2037,6 +2090,11 @@ priv fn simple(mut c: Code, mut p: Parse, s: [u8], line: u32) -> u32 {
         let k = peek(mut c, mut p, s)
         if p.err != 0 { return NONE }
         if k == K_ASSIGN {
+            if words.len() > 0 && blank_subscript(s, p.from, p.pos) {
+                // Before a command it is a subscript, behind one bash ends the word there.
+                p.why = "a subscript with blanks in an argument"
+                return fail_at(mut p, PE_REFUSE)
+            }
             if words.len() == 0 { c.kids.push(p.word) } else { words.push(c.put2(W_ASSIGN, p.word)) }
             p.have = false
             continue()
@@ -2225,7 +2283,7 @@ priv fn brace_words(w: [u8], mut out: Vec<std.bytes.Bytes>) -> bool {
                         let piece = w[commas[k] + 1..commas[k + 1]]
                         if !brace_words(piece, mut made) { made.push(bytes_of(piece)) }
                     }
-                } else { brace_range(w[i + 1..close], mut made) }
+                } else { brace_range(w[i + 1..close], close + 1 >= w.len(), mut made) }
                 if made.len() > 0 {
                     let tails: Vec<std.bytes.Bytes> = []
                     let rest = w[close + 1..]
@@ -2295,7 +2353,7 @@ priv fn whole_number(t: [u8]) -> Option<i64> {
 }
 
 /// {a..b} and {a..b..step}
-priv fn brace_range(t: [u8], mut out: Vec<std.bytes.Bytes>) {
+priv fn brace_range(t: [u8], last: bool, mut out: Vec<std.bytes.Bytes>) {
     let dots = std.bytes.find(t, 0, t.len(), b"..")
     if dots == t.len() { return }
     let a = t[0..dots]
@@ -2334,8 +2392,11 @@ priv fn brace_range(t: [u8], mut out: Vec<std.bytes.Bytes>) {
         while if x <= y { v <= y } else { v >= y } {
             let o = std.bytes.Bytes.new()
             let ch = v.to_u8()
-            if ch == '\\' || ch == '`' || ch == '[' || ch == ']' { o.push_byte('\\') }
-            o.push_byte(ch)
+            // As in bash, the backslash quotes whatever comes next, and the backquote starts a command unless it is last.
+            if ch == '\\' { o.push_str("''") } else {
+                if ch == '[' || ch == ']' || (ch == '`' && last) { o.push_byte('\\') }
+                o.push_byte(ch)
+            }
             out.push(move o)
             v = if x <= y { v + step } else { v - step }
         }

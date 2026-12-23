@@ -56,7 +56,7 @@ pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
     let open = std.bytes.find_byte(t, 0, t.len(), '[')
     if open < t.len() && open > 0 && t[t.len() - 1] == ']' {
         let id = sh.c.find(t[0..open])
-        if id == NONE { return false }
+        if id == NONE || open + 2 == t.len() { return false }
         grow_vars(mut sh)
         let k = subscript_text(mut sh, t[open + 1..t.len() - 1])
         if k.len() == 1 && (k.byte(0) == '@' || k.byte(0) == '*') { return list_of(mut sh, id, false).n > 0 }

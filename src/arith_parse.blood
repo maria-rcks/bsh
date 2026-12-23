@@ -307,7 +307,7 @@ priv fn a_primary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
         let id = c.intern(s[from..a.pos])
         if a.pos < a.end && s[a.pos] == '[' {
             let close = match_bracket(s, a.pos, a.end)
-            if close == 0 { return a_fail(mut a, AE_SUB) }
+            if close == 0 || close == a.pos + 1 { return a_fail(mut a, AE_SUB) }
             let sub = subscript(mut c, s, a.pos + 1, close)
             a.pos = close + 1
             return c.put3(E_ELEM, id, sub)

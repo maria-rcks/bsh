@@ -24,10 +24,10 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 124 of 124 |
+| Our own, `test/*.sh` | 162 of 162 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 15 of 15 |
-| Oils' spec files for bash's language | 2,491 of 2,609, two more or less from run to run |
+| Oils' spec files for bash's language | 2,518 of 2,609, a few more or less from run to run |
 | One-liners like the ones people type, `bench/oneliners.txt` | 339 of 339 |
 | Real scripts in [the table](docs/numbers.md) | all |
 | Functions of git, bash-completion and others through `declare -f` | all of about 1,900 |
@@ -37,30 +37,31 @@ What the fuzzer still finds is nearly all the wording of errors for nonsense, mo
 
 ### Why Oils' cases differ
 
-118 cases:
+91 cases:
 
 | Cases | Cause |
 |---|---|
-| 33 | subscripts and references at their edges: `${!a[@]}` with an operator behind it, `declare -n` to something invalid or circular, `a[]`, a list given to one element |
-| 24 | scripts that are wrong anyway: another message or line number, or one shell stops earlier |
 | 21 | the two runs can't be the same: times, process numbers, `$RANDOM`, or an interactive bash inside the case |
+| 21 | references at their edges: `${!a[@]}` with an operator behind it, `declare -n` to something invalid or circular |
+| 20 | scripts that are wrong anyway: another message or line number, or one shell stops earlier |
 | 12 | refused, see below |
-| 9 | `set -x` and `$_`: details of the text |
-| 6 | `trap .. ERR` and `DEBUG`: one run more or less, or another line number |
-| 4 | aliases that end inside a here-document or substitution |
-| 9 | one of a kind |
+| 6 | `set -x`, `set -v` and `$_`: details of the text |
+| 4 | aliases inside a here-document, a substitution or a subscript |
+| 2 | `trap .. ERR`: one run more, or another line number |
+| 5 | one of a kind |
 
-A few of these still give another **result** without saying so, which breaks our own rule, so they come next: `"${x-'}'}"`, `[^]]` from a variable in `${x//$p}`, `$_` after an assignment, `~` in `([key]=~)` of an associative array, more than 128 characters from `%(..)T` in `printf`, the bare number of runs of the ERR and DEBUG traps in pipelines, and some of the 33.
+What still gives another **result** without saying so, as far as we know: `readonly -p name` and `local -p name`, one extra run of the ERR trap after `&` with `set -E`, the texts of `wait -n` with something that isn't a job, `x=${a[*]:-y}` when `IFS` is empty and all elements are, and an `exit` code in a pipeline whose reader has gone already: bash may still get to it, bsh ends with SIGPIPE. `test/silent.sh` holds the cases that were like this once.
 
 ## What it refuses
 
 It says `bsh can't do this yet`, runs nothing of that command and exits with 125.
 
 - `fc`, `bind`, `history` with options other than `-c`, `^old^new`, and `!` with `:` and anything but `$`, `^` or `*`
-- `help`, `enable`, `compopt`, most of `compgen`, listing completions
+- `help`, `enable`, `compopt`, `compgen` with options other than `-v`, `-e`, `-b` and `-A function`, listing completions
 - `set -k`, `shopt -s extdebug` and the options for old versions of bash
 - `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `hash -p`, `-d` and `-l`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
-- a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator
+- a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
+- an alias inside backquotes or a here-document, a range such as `x{Z..a}y` that runs over a backquote
 - a function whose name holds an expansion, an `IFS` that isn't ASCII
 - sorting names or comparing words that aren't ASCII, in a locale with an order of its own such as `en_US.UTF-8`; in `C` and `C.UTF-8` everything works
 

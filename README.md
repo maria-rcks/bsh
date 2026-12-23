@@ -20,7 +20,7 @@ Best of twelve shells in 47 of 69 tests, tied in 9, behind in 13. bsh is behind 
 
 ## How close to bash
 
-339 of 339 everyday one-liners, 2,491 of 2,609 of [Oils](https://oils.pub)' test cases and all real scripts tried so far give the same output, errors, exit code and files as bash 5.2. Most of what bsh can't do yet it refuses before the command does anything; [STATUS.md](STATUS.md) has the rest, a few wrong results among it.
+339 of 339 everyday one-liners, 2,518 of 2,609 of [Oils](https://oils.pub)' test cases and all real scripts tried so far give the same output, errors, exit code and files as bash 5.2. Most of what bsh can't do yet it refuses before the command does anything; [STATUS.md](STATUS.md) has the rest, a few wrong results among it.
 
 ## Build
 

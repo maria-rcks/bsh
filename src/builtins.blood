@@ -306,6 +306,10 @@ priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
     let n = sh.dirs.len()
     if i < sh.args.len() && arg(sh, i).len() > 0 && (arg(sh, i)[0] == '+' || arg(sh, i)[0] == '-') { return refuse(mut sh, "pushd and popd with +N, -N or -n") }
+    if sh.args.len() > i + 1 {
+        say(mut sh, name, "too many arguments")
+        return 1
+    }
     let old = sh.cwd.clone()
     if push && i < sh.args.len() {
         let d = bytes_of(arg(sh, i))
@@ -466,7 +470,7 @@ priv fn list_vars(mut sh: Sh) needs { Sys } {
             sh.out.push_byte('=')
             sh.out.push_bytes(sh.tmp.view_of()[at..])
         } else {
-            let _ = push_var(mut sh, id)
+            if (v.flags & F_REF) != 0 { push_val(mut sh.tmp, sh.heap, v.val) } else { let _ = push_var(mut sh, id) }
             sh.out.push_bytes(sh.c.name(id))
             sh.out.push_byte('=')
             if sh.tmp.len() > at { quote_if(mut sh.out, sh.tmp.view_of()[at..]) }
@@ -639,6 +643,7 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if to == NONE { continue }
         if open < t.len() {
             let k = bytes_of(t.view_of()[open + 1..t.len() - 1])
+            if k.len() == 0 { continue }
             let v = sh.vars[to.to_u64()]
             if (v.flags & F_RO) != 0 {
                 flush_err_name(mut sh, "unset: ", to, ": cannot unset: readonly variable")
@@ -646,7 +651,7 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 continue
             }
             if v.arr == NONE {
-                if v.val.tag == TAG_UNSET { continue }
+                if v.val.tag == TAG_UNSET && (v.flags & F_DECL) == 0 { continue }
                 let n = arith_text(mut sh, k)
                 if n == 0 { let _ = unset_var(mut sh, to) } else {
                     flush_err_name(mut sh, "unset: ", to, ": not an array variable")
@@ -867,9 +872,10 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
             eq = if close == 0 { b.len() } else { close + 1 }
         }
         add = eq + 1 < b.len() && b[eq] == '+' && b[eq + 1] == '='
-        let bad = !is_name(b[0..name_end]) || (eq < b.len() && b[eq] != '=' && !add)
+        let bad = !is_name(b[0..name_end]) || (eq < b.len() && b[eq] != '=' && !add) || (eq > name_end && (std.bytes.eq(cmd, "readonly") || std.bytes.eq(cmd, "export")))
         if bad {
-            complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", t)), "': not a valid identifier")
+            let shown = if eq > name_end { bytes_of(b[0..eq]) } else { t.clone() }
+            complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", shown)), "': not a valid identifier")
             return false
         }
     }
@@ -907,8 +913,10 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
     ok
 }
 
-priv fn declare_value(mut sh: Sh, name: u32, cmd: str, on: u32, off: u32, unexport: bool, node: u32, t: std.bytes.Bytes, name_end: u64, eq: u64, add: bool) -> bool needs { Sys } {
+priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, unexport: bool, node: u32, t: std.bytes.Bytes, name_end: u64, eq: u64, add: bool) -> bool needs { Sys } {
     let has_value = node != NONE || eq < t.len()
+    // `readonly -a x` without a value makes no array.
+    let on = if !has_value && std.bytes.eq(cmd, "readonly") { asked & ~(F_ARR | F_ASSOC) } else { asked }
     let from = eq + (if add { 2 } else { 1 })
     if (on & F_REF) != 0 {
         let was = sh.vars[name.to_u64()]
@@ -970,6 +978,12 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, on: u32, off: u32, unexpo
     if (bits & F_UPPER) != 0 { sh.vars[id.to_u64()].flags &= ~F_LOWER }
     if unexport { sh.vars[id.to_u64()].flags &= ~F_EXPORT }
     if ((on | off) & F_EXPORT) != 0 || unexport { sh.env_old = true }
+    if subscripted && has_value && (on & F_RO) != 0 {
+        // bash makes it read-only before it gets to the value.
+        sh.vars[id.to_u64()].flags |= F_RO | F_FILLED
+        complain_name(mut sh, id, ": readonly variable")
+        return true
+    }
     let ok = true
     if node != NONE { ok = assign_list(mut sh, id, sh.c.at(node + 3), add) } else if has_value {
         let v = sh.heap.make(t.view_of()[from..])
@@ -1119,6 +1133,11 @@ priv fn getopts(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let spec = bytes_of(arg(sh, am + 1))
     let var = bytes_of(arg(sh, am + 2))
     if !is_name(var) {
+        // The option is taken all the same.
+        sh.args[am + 2] = Span { at: sh.tmp.len(), len: 8 }
+        sh.tmp.push_str("__getopt")
+        let _ = getopts(mut sh, am)
+        let _ = unset_var(mut sh, sh.c.find(b"__getopt"))
         complain_at(mut sh, "getopts", bytes_of(join_bytes(b"`", var)), "': not a valid identifier")
         return 1
     }
@@ -1588,7 +1607,9 @@ priv fn caller(mut sh: Sh, am: u64) -> i32 {
 priv fn compgen(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     let kind: u8 = 0
+    let asked = false
     while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
+        if kind != 0 || arg(sh, i)[1] == 'F' { asked = true }
         kind = arg(sh, i)[1]
         i += 1
         if kind == 'A' && i < sh.args.len() {
@@ -1598,7 +1619,8 @@ priv fn compgen(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
     }
     if kind != 'v' && kind != 'F' && kind != 'b' && kind != 'e' && kind != 'c' { return refuse(mut sh, "this kind of compgen") }
-    if kind == 'c' { return refuse(mut sh, "compgen -c") }
+    if kind == 'c' || asked { return refuse(mut sh, "compgen -c, -F and options together") }
+    if i + 1 < sh.args.len() { return refuse(mut sh, "compgen with more words") }
     let start = if i < sh.args.len() { bytes_of(arg(sh, i)) } else { std.bytes.Bytes.new() }
     let ids: Vec<u32> = []
     for k in 0..sh.c.names.len() {
@@ -1791,7 +1813,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     for k in i..sh.args.len() {
         let t = arg(sh, k)
         let open = std.bytes.find_byte(t, 0, t.len(), '[')
-        if !is_name(t[0..open]) {
+        if !is_name(t[0..open]) || std.bytes.eq(t[open..], b"[]") {
             let b = join_bytes(b"`", t)
             complain_at(mut sh, "read", b, "': not a valid identifier")
             return 1

@@ -328,7 +328,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                     tf.push_byte(0)
                     let x = std.bytes.Bytes.zeroed(1024)
                     use_tz(mut sh)
-                    let n = Sys.g_strftime(mut x.slice_mut(0, 1024), tf.view_of(), v)
+                    let n = Sys.g_strftime(mut x.slice_mut(0, 128), tf.view_of(), v)
                     put_text(mut o, f, x.view_of()[0..n.to_u64()])
                     i = e + 1
                 }
