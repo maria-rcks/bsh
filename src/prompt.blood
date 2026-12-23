@@ -1,0 +1,222 @@
+/// The prompt: reading a line, running it, Ctrl+C. No history, completion or job control yet.
+namespace bsh
+
+/// What one try at reading a line came to.
+@derive(Copy, Eq)
+pub enum Typed { Line, End, Cut }
+
+/// Expands the text of PS1, PS2 or ${x@P}: first its backslashes, then what `$` stands for.
+pub fn prompt_expand(mut sh: Sh, v: [u8]) -> std.bytes.Bytes needs { Sys } {
+    let o = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < v.len() {
+        if v[i] != '\\' || i + 1 >= v.len() {
+            o.push_byte(v[i])
+            i += 1
+            continue
+        }
+        i += 1
+        let ch = v[i]
+        match ch {
+            'n' => o.push_byte('\n'), 'r' => o.push_byte('\r'), 'a' => o.push_byte(7), 'e' => o.push_byte(27), '\\' => o.push_str("\\\\"), '[' | ']' => {}
+            '$' => if Sys.sc0(SYS_GETEUID) == 0 { o.push_byte('#') } else { o.push_str("\\$$") }
+            's' => {
+                let at = if std.bytes.rfind_byte(sh.zero, '/') is .Some(x) { x + 1 } else { 0 }
+                o.push_bytes(sh.zero.view_of()[at..])
+            }
+            'v' => o.push_str("5.2"), 'V' => o.push_str("5.2.21")
+            'u' => {
+                let b = std.bytes.Bytes.zeroed(256)
+                let n = Sys.g_user(b"\0", mut b.slice_mut(0, 256), 1)
+                if n >= 0 { o.push_bytes(b.view_of()[0..n.to_u64()]) } else { o.push_str("I have no name!") }
+            }
+            'h' | 'H' => {
+                let host = std.bytes.Bytes.new()
+                push_val(mut host, sh.heap, sh.vars[V_HOSTNAME.to_u64()].val)
+                let end = if ch == 'h' { std.bytes.find_byte(host, 0, host.len(), '.') } else { host.len() }
+                o.push_bytes(host.view_of()[0..end])
+            }
+            'w' | 'W' => {
+                let d = home_short(sh)
+                if ch == 'W' && !(d.len() == 1) && std.bytes.rfind_byte(d, '/') is .Some(at) { o.push_bytes(d.view_of()[at + 1..]) } else { o.push_bytes(d) }
+            }
+            't' | 'T' | '@' | 'A' | 'd' | 'D' => {
+                let f = std.bytes.Bytes.new()
+                if ch == 'D' && i + 1 < v.len() && v[i + 1] == '{' {
+                    let e = std.bytes.find_byte(v, i + 2, v.len(), '}')
+                    f.push_bytes(v[i + 2..e])
+                    if f.len() == 0 { f.push_str("%X") }
+                    i = if e < v.len() { e } else { v.len() - 1 }
+                } else { f.push_str(match ch { 't' => "%H:%M:%S", 'T' => "%I:%M:%S", '@' => "%I:%M %p", 'A' => "%H:%M", _ => "%a %b %d" }) }
+                f.push_byte(0)
+                let b = std.bytes.Bytes.zeroed(256)
+                use_tz(mut sh)
+                let n = Sys.g_strftime(mut b.slice_mut(0, 256), f.view_of(), now_us() / 1000000)
+                o.push_bytes(b.view_of()[0..n.to_u64()])
+            }
+            'j' => {
+                let n: u64 = 0
+                for j in sh.jobs { if !j.told && !j.done { n += 1 } }
+                o.push_u64(n)
+            }
+            'l' => o.push_str("tty"), '#' | '!' => o.push_u64(sh.typed)
+            _ => if ch >= '0' && ch <= '7' {
+                let x: u32 = 0
+                let k: u64 = 0
+                while k < 3 && i < v.len() && v[i] >= '0' && v[i] <= '7' {
+                    x = x * 8 + (v[i] - '0').to_u32()
+                    i += 1
+                    k += 1
+                }
+                i -= 1
+                o.push_byte(x.to_u8())
+            } else {
+                o.push_byte('\\')
+                o.push_byte(ch)
+            }
+        }
+        i += 1
+    }
+    let r = std.bytes.Bytes.new()
+    let status = sh.status
+    let subst = sh.subst_status
+    prompt_words(mut sh, o, mut r)
+    sh.status = status
+    sh.subst_status = subst
+    r
+}
+
+priv fn home_short(sh: Sh) -> std.bytes.Bytes {
+    let h = sh.vars[V_HOME.to_u64()].val
+    if h.tag >= TAG_BIG {
+        let b = sh.heap.view(h)
+        let d = sh.cwd.view_of()
+        if b.len() > 1 && d.starts_with(b) && (d.len() == b.len() || d[b.len()] == '/') { return join_bytes(b"~", d[b.len()..]) }
+    }
+    sh.cwd.clone()
+}
+
+/// One line from the keyboard, with its newline, added to `line`. A terminal does the echo and the correcting. A console
+/// without a terminal's calls sends bare characters: then the shell does both, and reads Ctrl+C and Ctrl+D itself.
+pub fn type_line(mut sh: Sh, mut line: std.bytes.Bytes, bare: bool) -> Typed needs { Sys } {
+    let start = line.len()
+    let one: [u8; 1] = [0]
+    while true {
+        let n = Sys.sc_read(SYS_READ, 0, mut one)
+        if n == -4 {
+            if Sys.g_pending() == 0 { continue }
+            return .Cut
+        }
+        if n <= 0 { return .End }
+        let ch = one[0]
+        if !bare {
+            line.push_byte(ch)
+            if ch == '\n' { return .Line }
+            continue
+        }
+        if ch == '\r' || ch == '\n' {
+            line.push_byte('\n')
+            let _ = write_all(2, b"\r\n")
+            return .Line
+        }
+        if ch == 3 {
+            let _ = write_all(2, b"^C")
+            return .Cut
+        }
+        if ch == 4 {
+            if line.len() == start { return .End }
+            continue
+        }
+        if ch == 8 || ch == 127 {
+            if line.len() > start {
+                // A character of several bytes goes as a whole.
+                let to = line.len() - 1
+                while to > start && (line.byte(to) & 0xc0) == 0x80 { to -= 1 }
+                line.truncate(to)
+                let _ = write_all(2, b"\x08 \x08")
+            }
+            continue
+        }
+        if ch < 32 && ch != '\t' { continue }
+        line.push_byte(ch)
+        let _ = write_all(2, one)
+    }
+    .End
+}
+
+priv fn show_prompt(mut sh: Sh, id: u32) needs { Sys } {
+    settle(mut sh)
+    let v = sh.vars[id.to_u64()].val
+    if v.tag < TAG_BIG { return }
+    let t = bytes_of(sh.heap.view(v))
+    let p = prompt_expand(mut sh, t)
+    err_text(mut sh, p)
+}
+
+pub fn run_prompt(mut sh: Sh) needs { Sys } {
+    let in_ = stat_fd(0)
+    let bare = !is_tty(0) && in_.kind() == 0x2000
+    if bare { sh.console = in_.rdev }
+    let ps1 = sh.c.intern(b"PS1")
+    let ps2 = sh.c.intern(b"PS2")
+    grow_vars(mut sh)
+    if sh.vars[ps1.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, ps1, b"\\s-\\v\\$ ") }
+    if sh.vars[ps2.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, ps2, b"> ") }
+    let _ = Sys.g_signal(2, 2)
+    let _ = Sys.g_signal(3, 1)
+    let _ = Sys.g_signal(15, 1)
+    let text = std.bytes.Bytes.new()
+    while true {
+        sh.jump = 0
+        sh.quiet = 0
+        sh.loops = 0
+        text.clear()
+        let first = true
+        let got = Typed.Line
+        while true {
+            show_prompt(mut sh, if first { ps1 } else { ps2 })
+            got = type_line(mut sh, mut text, bare)
+            if got != .Line { break }
+            first = false
+            if whole(mut sh, text) { break }
+        }
+        if got == .Cut {
+            let _ = Sys.g_next_signal()
+            err_text(mut sh, b"\n")
+            sh.status = 130
+            continue
+        }
+        if got == .End && text.len() == 0 {
+            err_text(mut sh, b"exit\n")
+            return
+        }
+        sh.typed += 1
+        run_text(mut sh, text, 1, "")
+        settle(mut sh)
+        if sh.jump == J_EXIT { return }
+        if Sys.g_pending() != 0 { run_traps(mut sh) }
+        if sh.cut {
+            sh.cut = false
+            err_text(mut sh, b"\n")
+        }
+    }
+}
+
+/// Whether the text holds complete commands, or a mistake that more lines can't mend.
+priv fn whole(mut sh: Sh, t: std.bytes.Bytes) -> bool {
+    let ops = sh.c.ops.len()
+    let lits = sh.c.text.len()
+    let p = Parse.new(0, t.len(), 1)
+    p.extglob = sh.o.extglob
+    p.posix = sh.o.posix
+    while p.err == 0 {
+        if line_of(mut sh.c, mut p, t.view_of()) == NONE { break }
+        if p.pos >= t.len() { break }
+    }
+    grow_vars(mut sh)
+    sh.c.ops.truncate(ops)
+    sh.c.text.truncate(lits)
+    sh.c.kids.clear()
+    // Running out of text between two commands isn't the same as in the middle of one.
+    p.err != PE_MORE || p.fresh
+}

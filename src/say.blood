@@ -61,7 +61,7 @@ pub fn refuse(mut sh: Sh, what: str) -> i32 needs { Sys } {
     b.push_str(what)
     complain(mut sh, b)
     sh.status = 125
-    sh.jump = J_EXIT
+    sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
     sh.no_exec = true
     125
 }
@@ -361,32 +361,9 @@ pub fn text_words(mut sh: Sh, p: [u8], mut o: std.bytes.Bytes, mode: u32) needs 
     sh.c.text.truncate(text)
 }
 
-/// ${x@P}: only the escapes that don't need a terminal.
+/// ${x@P}
 pub fn prompt_text(mut sh: Sh, v: [u8]) needs { Sys } {
-    let o = std.bytes.Bytes.new()
-    let i: u64 = 0
-    while i < v.len() {
-        if v[i] == '\\' && i + 1 < v.len() {
-            i += 1
-            match v[i] {
-                'n' => o.push_byte('\n'), '\\' => o.push_byte('\\'), 'e' => o.push_byte(27), 'a' => o.push_byte(7), 'r' => o.push_byte('\r'), '[' | ']' => {}
-                '$' => o.push_byte(if Sys.sc0(SYS_GETEUID) == 0 { '#' } else { '$' })
-                's' => o.push_str("bash"), 'v' => o.push_str("5.2"), 'V' => o.push_str("5.2.21")
-                'w' => o.push_bytes(sh.cwd)
-                'W' => {
-                    let at = std.bytes.rfind_byte(sh.cwd, '/') ?? 0
-                    o.push_bytes(sh.cwd.view_of()[(if sh.cwd.len() > 1 { at + 1 } else { 0 })..])
-                }
-                _ => {
-                    o.push_byte('\\')
-                    o.push_byte(v[i])
-                }
-            }
-        } else { o.push_byte(v[i]) }
-        i += 1
-    }
-    let r = std.bytes.Bytes.new()
-    prompt_words(mut sh, o, mut r)
+    let r = prompt_expand(mut sh, v)
     sh.tmp.push_bytes(r)
 }
 

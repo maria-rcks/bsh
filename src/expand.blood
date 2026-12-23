@@ -27,6 +27,9 @@ priv fn note(mut sh: Sh, f: Fx, kind: u8) {
     }
 }
 
+/// Whether this is the shell somebody types into, and not a process of its own for a subshell.
+pub fn at_prompt(sh: Sh) -> bool { sh.interactive && !sh.real && sh.virt == 0 }
+
 pub fn unbound_text(mut sh: Sh, what: [u8]) needs { Sys } {
     let m = bytes_of(what)
     m.push_str(": unbound variable")
@@ -34,6 +37,10 @@ pub fn unbound_text(mut sh: Sh, what: [u8]) needs { Sys } {
     sh.status = 127
     if !sh.interactive && sh.how != 'c' { sh.status = 1 }
     sh.jump = J_EXIT
+    if at_prompt(sh) {
+        sh.status = 1
+        sh.jump = J_LINE
+    }
 }
 
 pub fn unbound(mut sh: Sh, id: u32) needs { Sys } {
@@ -710,8 +717,8 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             if sh.tmp.len() > s { m.push_bytes(sh.tmp.view_of()[s..]) } else { m.push_str(if (head & PF_COLON) != 0 { "parameter null or not set" } else { "parameter not set" }) }
             sh.tmp.truncate(s)
             complain(mut sh, m)
-            sh.status = if sh.how == 'c' || sh.interactive { 127 } else { 1 }
-            sh.jump = J_EXIT
+            sh.status = if sh.how == 'c' { 127 } else { 1 }
+            sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
             return
         }
         _ => {

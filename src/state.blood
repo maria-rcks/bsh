@@ -343,6 +343,10 @@ pub struct Sh {
     skipdots: bool
     asked: bool
     hard: u64
+    typed: u64 // lines at the prompt
+    cut: bool // Ctrl+C ended a command
+    norc: bool
+    console: i64 // the device typed at when it has no terminal calls, or 0
     job_texts: std.bytes.Bytes // each after its length
     locale_new: bool
     dollars: Vec<i64> // the values of `$x` in the expressions at work

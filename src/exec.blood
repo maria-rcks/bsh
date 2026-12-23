@@ -149,8 +149,24 @@ priv fn doc_fd(t: [u8]) -> i64 needs { Sys } {
     if fd >= 0 {
         let _ = write_all(fd, t)
         let _ = Sys.sc3(SYS_LSEEK, fd, 0, 0)
+        return fd
     }
-    fd
+    // No such file in memory here: a process of its own fills a pipe.
+    let p: [i32; 2] = [0; 2]
+    let r = Sys.sc_ints(SYS_PIPE2, mut p, O_CLOEXEC)
+    if r < 0 { return r }
+    let pid = Sys.g_fork()
+    if pid == 0 {
+        close_fd(p[0].to_i64())
+        let _ = write_all(p[1].to_i64(), t)
+        exit_now(0)
+    }
+    close_fd(p[1].to_i64())
+    if pid < 0 {
+        close_fd(p[0].to_i64())
+        return pid
+    }
+    p[0].to_i64()
 }
 
 /// The descriptor `>&word` means: its number, -1 for `-`, -2 for a file name, -3 after a message.
@@ -446,6 +462,7 @@ priv fn gathering(sh: Sh) -> bool {
 
 /// A new process that is a subshell of the one it was copied from.
 priv fn become_child(mut sh: Sh) needs { Sys } {
+    if sh.interactive { plain_signals(sh) }
     sh.real = true
     sh.pin = -1
     sh.pout = -1
@@ -616,7 +633,7 @@ pub fn wait_for(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
 /// Waits for a program that writes into the substitution's pipe, and reads along so that it never gets stuck.
 priv fn wait_reading(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
     let watch = Sys.sc2(SYS_PIDFD_OPEN, pid, 0)
-    if watch < 0 { return wait_for(mut sh, pid) }
+    if watch < 0 { return wait_polling(mut sh, pid) }
     let set: [i32; 4] = [sh.pipe_r.to_i32(), 1, watch.to_i32(), 1]
     while true {
         set[1] = 1
@@ -631,6 +648,28 @@ priv fn wait_reading(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
     }
     close_fd(watch)
     wait_for(mut sh, pid)
+}
+
+/// The same where a process can't be watched like a file: look at both in turn.
+priv fn wait_polling(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
+    let set: [i32; 2] = [sh.pipe_r.to_i32(), 1]
+    let st: [i32; 1] = [0]
+    let pause: i64 = 0
+    while true {
+        set[1] = 1
+        if Sys.sc_poll(SYS_POLL, mut set, 1, pause) > 0 && (set[1] >> 16 & 1) != 0 {
+            let _ = read_more(sh.pipe_r, mut sh.out, 65536)
+            pause = 0
+            continue
+        }
+        let r = Sys.sc_wait(SYS_WAIT4, pid, mut st, 1, 0)
+        if r == pid { break }
+        if r < 0 && r != -4 { return 127 }
+        pause = if pause < 5 { pause + 1 } else { 5 }
+    }
+    let sig = st[0] & 0x7f
+    if sig != 0 && sig != 13 && sig != 2 && !sh.real { say_killed(mut sh, pid, st[0]) }
+    status_of(st[0])
 }
 
 /// Takes in what is in the substitution's pipe before the shell itself adds to it.
@@ -891,7 +930,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
         sh.jump = J_EXIT
         return
     }
-    let flags: i32 = (if sh.background { 2 } else { 0 }) | (if has_traps(sh) { 8 } else { 0 })
+    let flags: i32 = (if sh.background { 2 } else { 0 }) | (if has_traps(sh) || sh.interactive { 8 } else { 0 }) | (if sh.interactive && (sh.traps.len() == 0 || sh.traps[2] == NONE) { 16 } else { 0 })
     let pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags)
     if pid == -8 { pid = run_as_script(mut sh, file, p.ops, flags) }
     if c.byte(clen - 1).black_box() != 0 { return }

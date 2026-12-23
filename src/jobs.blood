@@ -134,6 +134,11 @@ priv fn list_signals(mut sh: Sh) {
     }
 }
 
+/// Undoes what the prompt does to signals, for a process that isn't the prompt.
+pub fn plain_signals(sh: Sh) needs { Sys } {
+    for s in [2u64, 3, 15] { if sh.traps.len() == 0 || sh.traps[s] == NONE { let _ = Sys.g_signal(s.to_i32(), 0) } }
+}
+
 /// A new subshell keeps only the signals that are ignored.
 pub fn reset_traps(mut sh: Sh) needs { Sys } {
     if sh.traps.len() == 0 { return }
@@ -196,6 +201,13 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
     while true {
         let s = Sys.g_next_signal()
         if s == 0 { return }
+        if s == 2 && at_prompt(sh) && (sh.traps.len() == 0 || sh.traps[2] == NONE) {
+            // Ctrl+C: back to the prompt.
+            sh.status = 130
+            sh.jump = J_LINE
+            sh.cut = true
+            return
+        }
         special_trap(mut sh, s.to_u64())
         if sh.jump != 0 { return }
     }
@@ -282,6 +294,39 @@ priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
         if sh.jobs[i].pid == number_of(t) { return .Some(i) }
     }
     .None
+}
+
+/// Forgets jobs: `jobs` and `wait` no longer know them.
+pub fn disown(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let i = am + 1
+    let all = false
+    while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
+        let ch = arg(sh, i)[1]
+        i += 1
+        if ch == 'a' || ch == 'r' { all = true } else if ch == '-' { break } else if ch != 'h' { return refuse(mut sh, "this option of disown") } else { return 0 }
+    }
+    if all {
+        for k in 0..sh.jobs.len() { sh.jobs[k].told = true }
+        return 0
+    }
+    if i >= sh.args.len() {
+        let .Some(k) = job_of(sh, b"%%") else {
+            complain(mut sh, b"disown: current: no such job")
+            return 1
+        }
+        sh.jobs[k].told = true
+        return 0
+    }
+    let st: i32 = 0
+    while i < sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        i += 1
+        if job_of(sh, t) is .Some(k) { sh.jobs[k].told = true } else {
+            complain_at(mut sh, "disown", t, ": no such job")
+            st = 1
+        }
+    }
+    st
 }
 
 priv fn say_job_killed(mut sh: Sh, pid: i64, raw: i32, j: Job) needs { Sys } {
@@ -382,6 +427,11 @@ priv fn trapped(mut sh: Sh) -> i32 needs { Sys } {
     let s = Sys.g_next_signal()
     if s == 0 { return 0 }
     sh.status = 128 + s
+    if s == 2 && at_prompt(sh) && (sh.traps.len() == 0 || sh.traps[2] == NONE) {
+        sh.jump = J_LINE
+        sh.cut = true
+        return 130
+    }
     special_trap(mut sh, s.to_u64())
     if sh.jump != 0 { return sh.status }
     128 + s
@@ -569,6 +619,7 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let last = sh.envat.len() - 2
     sh.envat[last] = 0
     for k in 1..sh.traps.len() { if k < 65 && sh.traps[k] != NONE && sh.trap_text[sh.traps[k].to_u64()].len() > 0 { let _ = Sys.g_signal(k.to_i32(), 0) } }
+    if sh.interactive { plain_signals(sh) }
     let c = cpath(p)
     let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
     if r == -8 {

@@ -55,7 +55,8 @@ int bsh_signal(int s, int how) {
 int bsh_ignored(int s) { struct sigaction a; return sigaction(s, 0, &a) == 0 && a.sa_handler == SIG_IGN; }
 
 /* Starts a program. ops are pairs (from, to): from >= 0 copies a descriptor, -1 closes `to`. flags: 1 the shell ignores
-   SIGPIPE only for itself, 2 ignore SIGINT and SIGQUIT (a background command), 4 own process group. Answers the pid, or
+   SIGPIPE only for itself, 2 ignore SIGINT and SIGQUIT (a background command), 4 own process group, 16 the shell is a
+   prompt and treats SIGINT, SIGQUIT and SIGTERM in its own way. Answers the pid, or
    -errno when the program didn't start. */
 long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int *ops, unsigned long n, int flags) {
   volatile int err = 0;
@@ -66,6 +67,7 @@ long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int
   if (p == 0) {
     if (flags & 4) setpgid(0, 0);
     if (flags & 1) signal(SIGPIPE, SIG_DFL);
+    if (flags & 16) { signal(SIGINT, SIG_DFL); signal(SIGQUIT, SIG_DFL); signal(SIGTERM, SIG_DFL); }
     if (flags & 2) { signal(SIGINT, SIG_IGN); signal(SIGQUIT, SIG_IGN); }
     for (unsigned long i = 0; i < n; i += 2) {
       int from = ops[i], to = ops[i + 1];

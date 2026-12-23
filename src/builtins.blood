@@ -45,13 +45,24 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         11 => declare(mut sh, am, "export"), 12 => declare(mut sh, am, "declare"), 13 => declare(mut sh, am, "local"), 14 => declare(mut sh, am, "readonly"), 15 => declare(mut sh, am, "typeset")
         16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), 19 => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => times_(mut sh)
         24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 | 38 => exit(mut sh, am), 29 => caller(mut sh, am)
-        30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am), 35 | 36 | 37 => 0
+        30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am)
+        35 => complete(mut sh, am), 36 => refuse(mut sh, "compopt"), 37 => refuse(mut sh, "bind")
         40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
-        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => 0
+        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am)
         _ => refuse(mut sh, "this builtin")
     }
 }
+
+/// How a command's words are completed only matters at a prompt, so in a script defining it has nothing to do.
+priv fn complete(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let defines = sh.args.len() > am + 1
+    for i in am + 1..sh.args.len() { if std.bytes.eq(arg(sh, i), b"-p") || std.bytes.eq(arg(sh, i), b"-r") { defines = false } }
+    if defines { 0 } else { refuse(mut sh, "listing and removing completions") }
+}
+
+/// Options that would change how commands run, and don't yet.
+priv fn option_missing(i: u64) -> bool { i == 11 || i == 12 }
 
 priv fn say(mut sh: Sh, cmd: str, m: str) needs { Sys } {
     let b = join_text(cmd, ": ")
@@ -335,6 +346,7 @@ priv fn exit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let ok = true
     let n = number_arg(mut sh, am, "exit", mut ok)
     if !ok && n == 1 { return 1 }
+    if at_prompt(sh) && sh.how == 's' { err_text(mut sh, b"exit\n") }
     sh.jump = J_EXIT
     (n & 255).to_i32()
 }
@@ -485,6 +497,7 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     complain_at(mut sh, "set", name, ": invalid option name")
                     return 2
                 }
+                if on && option_missing(x) { return refuse(mut sh, "set -m and set -k") }
                 set_put(mut sh.o, x, on)
                 continue
             }
@@ -496,6 +509,7 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 err_text(mut sh, b"set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]\n")
                 return 2
             }
+            if on && option_missing(x) { return refuse(mut sh, "set -m and set -k") }
             set_put(mut sh.o, x, on)
         }
         i += 1
@@ -550,6 +564,7 @@ priv fn shopt(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             continue
         }
         if change {
+            if old && on && option_missing(k) { return refuse(mut sh, "set -m and set -k") }
             if old { set_put(mut sh.o, k, on) } else if !shopt_put(mut sh, k, on) { return refuse(mut sh, "this shopt option") }
             continue
         }
@@ -1610,10 +1625,35 @@ priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
     // Anything else gives one byte at a time.
     sh.rbuf.clear()
     sh.rpos = 0
-    let r = read_more(fd, mut sh.rbuf, 1)
+    if sh.console != 0 && st_of(fd) == sh.console {
+        // Typed at a console that leaves echo and corrections to the shell: a line at a time.
+        let line = std.bytes.Bytes.new()
+        let got = type_line(mut sh, mut line, true)
+        if got == .Cut {
+            sh.read_err = 4
+            sh.jump = J_LINE
+            sh.cut = true
+        }
+        sh.rbuf.push_bytes(line)
+        sh.rkind = 5
+        return got == .Line || line.len() > 0
+    }
+    let one: [u8; 1] = [0]
+    let r = loop {
+        let x = Sys.sc_read(SYS_READ, fd, mut one)
+        // Ctrl+C at the prompt also ends `read`. A script's trap runs and `read` goes on.
+        if x != -4 || (at_prompt(sh) && Sys.g_pending() != 0) { break x }
+        continue()
+    }
+    if r > 0 { sh.rbuf.push_byte(one[0]) }
     if r < 0 { sh.read_err = -r }
     if r > 0 { sh.rkind = 4 }
     r > 0
+}
+
+priv fn st_of(fd: i64) -> i64 needs { Sys } {
+    let s = stat_fd(fd)
+    if s.kind() == 0x2000 { s.rdev } else { 0 }
 }
 
 /// Reads up to and without `delim`. False if the input ended first.
@@ -1796,6 +1836,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             line.truncate(line.len() - 1)
         }
     }
+    if sh.read_err == 4 { return 130 }
     if sh.read_err != 0 {
         let m = std.bytes.Bytes.new()
         m.push_str("read: read error: ")

@@ -13,7 +13,7 @@ priv fn new_shell() -> Sh {
         ofd: 1, obase: 0, efd: 2, ifd: 0, lazy: LAZY_ASK, waited: 0, moved: [], rfd: -1, rbuf: b.clone(), rpos: 0, rkind: 0, zero: b.clone(), pos_at: 0, pos_n: 0, pos_own: true, pos: [], status: 0, line: 0, jump: 0, jn: 0, loops: 0, quiet: 0, depth: 0, sourced: 0
         virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], in_trap: false, err_trap: false
         paths: [], hits: [], aliases: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: 0, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
-        away_cwd: b.clone(), pin: -1, pout: -1, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
+        away_cwd: b.clone(), pin: -1, pout: -1, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, cut: false, norc: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
     }
 }
 
@@ -25,12 +25,15 @@ priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
     if what.len() > 0 {
         head.push_str(what)
         head.push_str(": ")
-    } else if sh.how == 'c' && sh.source == 0 { head.push_str("-c: ") }
-    head.push_str("line ")
+    } else if sh.how == 'c' && sh.source == 0 && !sh.interactive { head.push_str("-c: ") }
+    let typed = sh.interactive && sh.source == 0 && what.len() == 0
+    if !typed { head.push_str("line ") }
     let m = head.clone()
     let open = s.len() > 0 && s[s.len() - 1] != '\n'
-    m.push_u64((if p.err == PE_EOF { if open { p.line + 1 } else { p.line } } else { p.eline }).to_u64())
-    m.push_str(": ")
+    if !typed {
+        m.push_u64((if p.err == PE_EOF { if open { p.line + 1 } else { p.line } } else { p.eline }).to_u64())
+        m.push_str(": ")
+    }
     match p.err {
         PE_REFUSE => {
             m.push_str("bsh can't do this yet: ")
@@ -66,6 +69,11 @@ priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
                     token_text(mut m, p, s)
                 }
                 m.push_str("'\n")
+            }
+            if typed {
+                err_text(mut sh, m)
+                sh.status = 2
+                return
             }
             m.push_bytes(head)
             m.push_u64(p.eline.to_u64())
@@ -203,7 +211,7 @@ pub fn run_text(mut sh: Sh, text: std.bytes.Bytes, line: u32, what: str) needs {
     sh.unit = unit
 }
 
-priv fn only_blank(s: [u8], from: u64) -> bool {
+pub fn only_blank(s: [u8], from: u64) -> bool {
     for i in from..s.len() { if !is_blank(s[i]) && s[i] != '\n' { return false } }
     true
 }
@@ -429,16 +437,21 @@ pub fn main() -> u8 needs { std.os.Libc } {
         let k: u64 = 1
         let text = false
         let input = false
+        let noprofile = false
+        let rcfile = std.bytes.Bytes.new()
         while k < words.len() {
             let a = words[k].clone()
             if a.len() < 2 || (a.byte(0) != '-' && a.byte(0) != '+') { break }
             k += 1
             if std.bytes.eq(a, b"--") { break }
             if a.view_of().starts_with(b"--") {
-                if std.bytes.eq(a, b"--posix") { sh.o.posix = true } else if std.bytes.eq(a, b"--norc") || std.bytes.eq(a, b"--noprofile") || std.bytes.eq(a, b"--noediting") { } else if std.bytes.eq(a, b"--login") { sh.login = true } else if std.bytes.eq(a, b"--version") {
+                if std.bytes.eq(a, b"--posix") { sh.o.posix = true } else if std.bytes.eq(a, b"--norc") { sh.norc = true } else if std.bytes.eq(a, b"--noprofile") { noprofile = true } else if std.bytes.eq(a, b"--noediting") { } else if std.bytes.eq(a, b"--login") { sh.login = true } else if std.bytes.eq(a, b"--version") {
                     let _ = write_all(1, b"bsh 0.1, runs scripts for GNU bash 5.2\n")
                     return 0
-                } else if std.bytes.eq(a, b"--rcfile") || std.bytes.eq(a, b"--init-file") { k += 1 } else {
+                } else if std.bytes.eq(a, b"--rcfile") || std.bytes.eq(a, b"--init-file") {
+                    if k < words.len() { rcfile = words[k].clone() }
+                    k += 1
+                } else {
                     sh.line = 0
                     let m = sh.zero.clone()
                     m.push_str(": ")
@@ -465,7 +478,15 @@ pub fn main() -> u8 needs { std.os.Libc } {
                         return 2
                     }
                     if ch == 'o' { set_put(mut sh.o, v, on) } else { let _ = shopt_put(mut sh, v, on) }
-                } else if letter_index(ch) is .Some(v) { set_put(mut sh.o, v, on) } else {
+                } else if letter_index(ch) is .Some(v) {
+                    if on && (v == 11 || v == 12) {
+                        let m = sh.zero.clone()
+                        m.push_str(": bsh can't do this yet: set -m and set -k\n")
+                        err_text(mut sh, m)
+                        return 125
+                    }
+                    set_put(mut sh.o, v, on)
+                } else {
                     let m = sh.zero.clone()
                     m.push_str(": -")
                     m.push_byte(ch)
@@ -479,12 +500,18 @@ pub fn main() -> u8 needs { std.os.Libc } {
             sh.o.aliases = true
             put(mut sh, V_POSIXLY, b"y", 0)
         }
-        if sh.interactive || (!text && k >= words.len() && !input && is_tty(0)) {
-            let m = sh.zero.clone()
-            m.push_str(": bsh can't do this yet: an interactive shell\n")
-            err_text(mut sh, m)
-            return 125
+        if !text && (k >= words.len() || input) && is_tty(0) && is_tty(2) { sh.interactive = true }
+        if sh.interactive { sh.o.aliases = true }
+        if sh.login && !noprofile {
+            let _ = read_file(mut sh, b"/etc/profile")
+            for name in ["/.bash_profile", "/.bash_login", "/.profile"] { if read_home(mut sh, name) { break } }
+            if sh.jump == J_EXIT { leave_shell(mut sh, sh.status) }
         }
+        if sh.interactive && !sh.login && !sh.o.posix && !sh.norc {
+            if rcfile.len() > 0 { let _ = read_file(mut sh, rcfile) } else { let _ = read_home(mut sh, "/.bashrc") }
+            if sh.jump == J_EXIT { leave_shell(mut sh, sh.status) }
+        }
+        if sh.interactive && sh.o.posix { start_with(mut sh, b"ENV") }
         if text {
             if k >= words.len() {
                 let m = sh.zero.clone()
@@ -549,7 +576,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             for j in k..words.len() { sh.pos.push(sh.heap.make(words[j])) }
             sh.pos_n = sh.pos.len()
             start_file(mut sh)
-            run_stdin(mut sh)
+            if sh.interactive { run_prompt(mut sh) } else { run_stdin(mut sh) }
         }
         leave_shell(mut sh, sh.status)
         0
@@ -558,8 +585,36 @@ pub fn main() -> u8 needs { std.os.Libc } {
 
 /// $BASH_ENV, which a shell that isn't interactive reads first.
 priv fn start_file(mut sh: Sh) needs { Sys } {
-    if sh.o.posix { return }
-    let id = sh.c.find(b"BASH_ENV")
+    if !sh.o.posix && !sh.interactive { start_with(mut sh, b"BASH_ENV") }
+}
+
+/// Reads the file `~name`, if there is one.
+priv fn read_home(mut sh: Sh, name: str) -> bool needs { Sys } {
+    let p = std.bytes.Bytes.new()
+    push_val(mut p, sh.heap, sh.vars[V_HOME.to_u64()].val)
+    p.push_str(name)
+    read_file(mut sh, p)
+}
+
+priv fn read_file(mut sh: Sh, path: [u8]) -> bool needs { Sys } {
+    let fd = open_at(path, 0)
+    if fd < 0 { return false }
+    let t = std.bytes.Bytes.new()
+    while read_more(fd, mut t, 65536) > 0 {}
+    close_fd(fd)
+    sh.sources.push(bytes_of(path))
+    sh.source = (sh.sources.len() - 1).to_u32()
+    sh.sourced += 1
+    run_text(mut sh, t, 1, "")
+    sh.sourced -= 1
+    sh.source = 0
+    if sh.jump == J_RETURN { sh.jump = 0 }
+    true
+}
+
+/// Reads the file that a variable of the environment names.
+priv fn start_with(mut sh: Sh, name: [u8]) needs { Sys } {
+    let id = sh.c.find(name)
     if id == NONE || sh.vars[id.to_u64()].val.tag < TAG_BIG { return }
     let o = std.bytes.Bytes.new()
     let v = bytes_of(sh.heap.view(sh.vars[id.to_u64()].val))
@@ -569,8 +624,9 @@ priv fn start_file(mut sh: Sh) needs { Sys } {
     let t = std.bytes.Bytes.new()
     while read_more(fd, mut t, 65536) > 0 {}
     close_fd(fd)
-    let how = sh.how
-    run_text(mut sh, t, 1, "source")
-    sh.how = how
+    sh.sources.push(o.clone())
+    sh.source = (sh.sources.len() - 1).to_u32()
+    run_text(mut sh, t, 1, "")
+    sh.source = 0
     if sh.jump == J_RETURN || sh.jump == J_LINE { sh.jump = 0 }
 }

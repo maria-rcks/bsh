@@ -107,6 +107,7 @@ pub struct Parse {
     posix: bool = false
     why: str = ""
     cwhy: u32 = 0 // what [[ ]] expected
+    fresh: bool = false // the text ended before another command began
     keep: bool = false // note in Code.raw where words came from
     other: bool = false // the text is not the script's own, so commands can't be found in it later
     alias: u32 = 0 // for PE_ALIAS: whose text goes in, and where
@@ -1426,6 +1427,7 @@ pub fn line_of(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.assign = false
     if p.err != 0 { return NONE }
     if p.tok == K_EOF {
+        p.fresh = true
         if !p.last { let _ = fail_at(mut p, PE_MORE) }
         return NONE
     }

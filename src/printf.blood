@@ -389,7 +389,7 @@ priv fn put_float(mut sh: Sh, mut p: Printer, mut o: std.bytes.Bytes, f: Spec, c
     o.push_bytes(x.view_of()[0..n.to_u64()])
 }
 
-priv fn use_tz(mut sh: Sh) needs { Sys } {
+pub fn use_tz(mut sh: Sh) needs { Sys } {
     let v = sh.vars[V_TZ.to_u64()].val
     if v.tag == TAG_UNSET { Sys.g_tz(.None) } else {
         let b = std.bytes.Bytes.new()
