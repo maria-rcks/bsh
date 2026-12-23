@@ -590,6 +590,8 @@ priv fn trim_output(mut sh: Sh, at: u64) needs { Sys } {
 
 /// <( ) and >( ): a process with a pipe, by the name /dev/fd/N.
 pub fn process_file(mut sh: Sh, body: u32, into: bool) needs { Sys } {
+    // What a stage of a pipeline or a background command opens belongs to that subshell.
+    let stage = sh.nowait || sh.background
     let p: [i32; 2] = [0; 2]
     settle(mut sh)
     sync_in(mut sh)
@@ -600,7 +602,7 @@ pub fn process_file(mut sh: Sh, body: u32, into: bool) needs { Sys } {
     if pid == 0 {
         sh.virt = 0
         become_child(mut sh)
-        sh.sub += 1
+        if !stage { sh.sub += 1 }
         close_fd(mine)
         if into { let _ = Sys.sc2(SYS_DUP2, p[0].to_i64(), 0) } else { let _ = Sys.sc2(SYS_DUP2, p[1].to_i64(), 1) }
         close_fd(p[0].to_i64())
@@ -743,18 +745,19 @@ pub fn find_program(mut sh: Sh, id: u32) -> Option<std.bytes.Bytes> needs { Sys 
     if std.bytes.find_byte(name, 0, name.len(), '/') < name.len() { return .Some(move name) }
     let slot = sh.c.names[id.to_u64()].path
     if slot != NONE && sh.paths[slot.to_u64()].len() > 0 {
-        sh.hits[slot.to_u64()] += 1
+        if sh.virt == 0 { sh.hits[slot.to_u64()] = if sh.hits[slot.to_u64()] == NONE { 1 } else { sh.hits[slot.to_u64()] + 1 } }
         return .Some(sh.paths[slot.to_u64()].clone())
     }
     let .Some(p) = search_path(mut sh, name, false) else { return .None }
     if slot == NONE {
         slot = sh.paths.len().to_u32()
         sh.paths.push(p.clone())
-        sh.hits.push(1)
+        // What a subshell finds the shell itself doesn't know, for `hash` and `type`.
+        sh.hits.push(if sh.virt == 0 { 1 } else { NONE })
         sh.c.names[id.to_u64()].path = slot
     } else {
         sh.paths[slot.to_u64()] = p.clone()
-        sh.hits[slot.to_u64()] = 1
+        sh.hits[slot.to_u64()] = if sh.virt == 0 { 1 } else { NONE }
     }
     .Some(move p)
 }
@@ -1084,6 +1087,10 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             run(mut sh, sh.c.at(n + 1), tail)
         }
         C_SUB => {
+            if Sys.g_pending() != 0 && sh.virt == 0 {
+                run_traps(mut sh)
+                if sh.jump != 0 { return }
+            }
             if has_jobs(sh) {
                 subshell_job(mut sh, n)
                 check(mut sh)
@@ -1092,15 +1099,20 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             let v = enter(mut sh)
             run(mut sh, sh.c.at(n + 1), true)
             leave(mut sh, v)
+            if sh.err_trap && sh.status != 0 { sh.line = line_near(sh, n, sh.line) }
             check(mut sh)
         }
         C_PIPE => {
+            if Sys.g_pending() != 0 && sh.virt == 0 {
+                run_traps(mut sh)
+                if sh.jump != 0 { return }
+            }
             run_pipeline(mut sh, n, false)
             if sh.err_trap && sh.status != 0 && sh.jump == 0 {
                 let end = sh.c.at(n + 1 + sh.c.at(n + 1))
                 sh.line = line_near(sh, end, sh.line)
                 // After `.. | ( )` bash runs the trap twice.
-                if (sh.c.at(end) & 0xff) == C_SUB && sh.quiet == 0 && !sh.in_trap && (sh.depth == 0 || sh.o.errtrace) { special_trap(mut sh, TR_ERR) }
+                if (sh.c.at(end) & 0xff) == C_SUB && sh.quiet == 0 && !sh.in_trap && (sh.depth <= sh.err_at || sh.o.errtrace) { special_trap(mut sh, TR_ERR) }
             }
             check(mut sh)
         }
@@ -1188,7 +1200,7 @@ pub fn check(mut sh: Sh) needs { Sys } {
 
 @cold
 priv fn failed(mut sh: Sh) needs { Sys } {
-    if sh.err_trap && !sh.in_trap && (sh.depth == 0 || sh.o.errtrace) { special_trap(mut sh, 65) }
+    if sh.err_trap && !sh.in_trap && (sh.depth <= sh.err_at || sh.o.errtrace) { special_trap(mut sh, 65) }
     if sh.o.errexit && sh.jump == 0 { sh.jump = J_EXIT }
 }
 
@@ -1277,7 +1289,19 @@ priv fn for_loop(mut sh: Sh, n: u32) needs { Sys } {
         sh.line = sh.c.at(n + 1)
         if sh.debug { debug_trap(mut sh) }
         if sh.o.xtrace { trace_for(mut sh, n, am, end) }
-        if !set_text(mut sh, id, s.at, s.len) {
+        if (sh.vars[id.to_u64()].flags & F_REF) != 0 {
+            // The reference itself goes from name to name.
+            let t = bytes_of(sh.tmp.view_of()[s.at..s.at + s.len])
+            if !is_name(t) {
+                complain(mut sh, bytes_of(join_bytes(join_bytes(b"`", t), b"': not a valid identifier")))
+                sh.status = 1
+                break
+            }
+            touch(mut sh, id, true)
+            let was = sh.vars[id.to_u64()].val
+            sh.vars[id.to_u64()].val = sh.heap.make(t)
+            sh.heap.drop(was)
+        } else if !set_text(mut sh, id, s.at, s.len) {
             sh.status = 1
             if sh.jump == 0 && !sh.interactive { sh.jump = J_LINE }
             break
@@ -1465,7 +1489,7 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     let ret = if sh.traps.len() > 66 { sh.traps[66] } else { NONE }
     if ret != NONE && !sh.o.functrace { sh.traps[66] = NONE }
     run(mut sh, f.node, false)
-    if sh.traps.len() > 66 && sh.traps[66] != NONE && sh.jump != J_EXIT && sh.jump != J_AWAY {
+    if sh.traps.len() > 66 && sh.traps[66] != NONE && sh.jump != J_EXIT && sh.jump != J_AWAY && sh.jump != J_LINE {
         let jump = sh.jump
         sh.jump = 0
         special_trap(mut sh, 66)
@@ -1475,6 +1499,8 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     if sh.saves.len() > saves { end_locals(mut sh, saves, false) }
     sh.unit = unit
     sh.depth -= 1
+    if sh.err_at > sh.depth { sh.err_at = sh.depth }
+    if sh.debug_at > sh.depth { sh.debug_at = sh.depth }
     sh.frames.truncate(sh.frames.len() - 1)
     if sh.pos_own { for v in sh.pos { sh.heap.drop(v) } }
     sh.pos = move vals
@@ -1484,7 +1510,7 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     sh.loops = loops
     sh.source = source
     sh.line = line
-    sh.err_trap = err
+    sh.err_trap = sh.err_trap || err
     sh.opt_at = opt
 }
 
@@ -1547,7 +1573,11 @@ priv fn assign(mut sh: Sh, a: u32) -> bool needs { Sys } {
     if sh.o.xtrace { trace_assign(mut sh, a, at) }
     if sub != NONE {
         let t = target(mut sh, id)
-        if t == NONE { return false }
+        if t == NONE {
+            sh.tmp.truncate(at)
+            not_a_name(mut sh, id)
+            return false
+        }
         if (sh.vars[t.to_u64()].flags & F_REF) != 0 {
             // A reference to nothing yet can't have elements.
             sh.tmp.truncate(at)
@@ -1575,7 +1605,21 @@ priv fn assign(mut sh: Sh, a: u32) -> bool needs { Sys } {
     }
     if (head & AF_ADD) != 0 {
         let t = target(mut sh, id)
-        if t == NONE { return false }
+        if t == NONE {
+            // Through a reference to one element.
+            let x = sh.heap.make(sh.tmp.view_of()[at..])
+            sh.tmp.truncate(at)
+            let r = ref_element(mut sh, id)
+            if r.0 == NONE { return false }
+            let old = get_key(mut sh, r.0, r.1)
+            x = added(mut sh, sh.vars[r.0.to_u64()].flags, old, x)
+            let ok = arr_set_key(mut sh, r.0, r.1, x)
+            if sh.aerr {
+                fail_line(mut sh)
+                return false
+            }
+            return ok
+        }
         let v = sh.vars[t.to_u64()]
         if (v.flags & F_SLOW) == 0 && (sh.virt == 0 || v.mark == sh.virt) {
             join_var(mut sh, t, at)
@@ -1639,7 +1683,10 @@ priv fn added(mut sh: Sh, flags: u32, old: Val, v: Val) -> Val needs { Sys } {
 /// name=( .. )
 pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { Sys } {
     let id = target(mut sh, name)
-    if id == NONE { return false }
+    if id == NONE {
+        not_a_name(mut sh, name)
+        return false
+    }
     if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
         deny(mut sh, id)
         return false
@@ -1715,6 +1762,7 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
                 v = sh.heap.make(sh.tmp.view_of()[t.at..t.at + t.len])
             }
             v = shaped(mut sh, flags, v)
+            if sh.aerr { break }
             if fresh != NONE { sh.vars[id.to_u64()].arr = fresh }
             assoc_set(mut sh, id, key, v)
             sh.vars[id.to_u64()].arr = old
@@ -1723,14 +1771,25 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         }
         let v = sh.heap.make(sh.tmp.view_of()[s.at..s.at + s.len])
         v = shaped(mut sh, flags, v)
+        if sh.aerr { break }
         let plus = k != NONE && k < SUB_JOIN && (sh.c.at(k) & 0x100) != 0
         let sub = if k != NONE && k < SUB_JOIN && (sh.c.at(k) & 0x300) != 0 { sh.c.at(k + 1) } else { k }
         if assoc {
             let mark = sh.tmp.len()
             if sub < SUB_JOIN { expand_text(mut sh, sh.c.at(sub + 1)) }
+            if sh.tmp.len() == mark {
+                let m = bytes_of(b"['']=")
+                quote_single(mut m, sh.tmp.view_of()[s.at..s.at + s.len])
+                m.push_str(": bad array subscript")
+                complain(mut sh, m)
+                i += 1
+                continue
+            }
             let key = sh.heap.make(sh.tmp.view_of()[mark..])
             if plus {
-                let was = assoc_get(sh, if fresh != NONE { fresh } else { old }, sh.tmp.view_of()[mark..])
+                // The old elements are still there for this.
+                let was = assoc_get(sh, old, sh.tmp.view_of()[mark..])
+                if was.tag == TAG_UNSET && fresh != NONE { was = assoc_get(sh, fresh, sh.tmp.view_of()[mark..]) }
                 v = added(mut sh, flags, was, v)
             }
             sh.tmp.truncate(mark)
@@ -1768,7 +1827,19 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
     sh.vars[id.to_u64()].flags |= F_DECL | F_FILLED
     sh.args.truncate(am)
     sh.tmp.truncate(tm)
+    if sh.aerr {
+        fail_line(mut sh)
+        return false
+    }
     ok
+}
+
+/// A reference to one element is used as if it were an array.
+priv fn not_a_name(mut sh: Sh, id: u32) needs { Sys } {
+    let m = bytes_of(b"`")
+    push_val(mut m, sh.heap, sh.vars[id.to_u64()].val)
+    m.push_str("': not a valid identifier")
+    complain(mut sh, m)
 }
 
 pub fn empty_subscript(mut sh: Sh, id: u32) needs { Sys } {
@@ -1816,7 +1887,8 @@ pub fn arg(sh: Sh, i: u64) -> [u8] {
 }
 
 priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
-    if Sys.g_pending() != 0 { run_traps(mut sh) }
+    // Inside a subshell without a process it isn't the shell's turn: what the trap changes would be lost.
+    if Sys.g_pending() != 0 && (sh.virt == 0 || sh.interactive) { run_traps(mut sh) }
     if sh.out.len() > sh.obase && sh.ofd >= 0 {
         // Output that waits doesn't wait for long.
         sh.waited += 1
@@ -1894,6 +1966,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.cmd_at = sh.c.at(n + 6)
         sh.cmd_len = sh.c.at(n + 7)
     }
+    let trap = sh.err_trap
     run_command(mut sh, id, n, ns, am, redirs, nr, tail)
     if sh.args.len() > am && sh.args[sh.args.len() - 1].len != ASSIGN_LEN {
         let s = sh.args[sh.args.len() - 1]
@@ -1911,7 +1984,13 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     if sh.nowait || sh.background { return }
     if sh.jump != 0 { return }
     one_status(mut sh)
-    if !spare { check(mut sh) }
+    if spare { return }
+    if sh.err_trap && !trap {
+        // A trap that the command itself has set isn't for its own status.
+        sh.err_trap = false
+        check(mut sh)
+        sh.err_trap = true
+    } else { check(mut sh) }
 }
 
 /// Words that expanded to nothing: the assignments last, and redirections are only opened.

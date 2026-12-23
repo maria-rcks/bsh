@@ -14,7 +14,7 @@ priv fn new_shell() -> Sh {
         virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], in_trap: false, err_trap: false
         paths: [], hits: [], aliases: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: 0, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
         away_cwd: b.clone(), pin: -1, pout: -1, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, cut: false, norc: false, turned: false, spare: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
-        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), saved: 0, past_from: 0, rmw: false, rmw_at: 0, rmw_key: b.clone(), rmw_sub: NONE, raw_tilde: false
+        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), saved: 0, past_from: 0, err_at: 0, debug_at: 0, rmw: false, rmw_at: 0, rmw_key: b.clone(), rmw_sub: NONE, raw_tilde: false
     }
 }
 
@@ -178,6 +178,18 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
         if p.err != 0 {
             let all = sh.texts[own].clone()
             syntax_error(mut sh, p, all, what)
+            if p.soft && p.err == PE_TOKEN && sh.jump == 0 {
+                // bash goes on after the line with the mistake.
+                sh.status = 1
+                let to = std.bytes.find_byte(all, p.pos, all.len(), '\n')
+                let line = at_line
+                for i in from..to { if all.byte(i) == '\n' { line += 1 } }
+                p = fresh_parse(if to < all.len() { to + 1 } else { to }, all.len(), line + 1)
+                sh.c.ops.truncate(ops)
+                sh.c.text.truncate(lits)
+                sh.c.kids.clear()
+                continue
+            }
             if top && sh.jump == 0 { sh.jump = J_EXIT }
             break
         }
@@ -352,7 +364,7 @@ priv fn put_int(mut sh: Sh, id: u32, v: i64, flags: u32) {
 
 priv fn prepare(mut sh: Sh) needs { Sys } {
     for id in [V_RANDOM, V_SRANDOM, V_SECONDS, V_LINENO, V_BASHPID, V_EPOCHSECONDS, V_EPOCHREALTIME, V_BASH_SUBSHELL, V_PIPESTATUS, V_FUNCNAME, V_BASH_SOURCE, V_BASH_LINENO, V_GROUPS, V_DIRSTACK, V_ARGV0, V_SHELLOPTS, V_BASHOPTS, V_UNDER, V_COMMAND] { sh.vars[id.to_u64()].flags = F_DYN }
-    for id in [V_IFS, V_PATH, V_LANG, V_LC_ALL, V_LC_CTYPE, V_COLLATE, V_OPTIND, V_POSIXLY] { sh.vars[id.to_u64()].flags = F_HOOK }
+    for id in [V_IFS, V_PATH, V_LANG, V_LC_ALL, V_LC_CTYPE, V_COLLATE, V_OPTIND, V_POSIXLY, V_ARGV0] { sh.vars[id.to_u64()].flags = F_HOOK }
     sh.vars[V_RANDOM.to_u64()].flags |= F_HOOK | F_INT
     sh.vars[V_SECONDS.to_u64()].flags |= F_HOOK | F_INT
     import(mut sh)

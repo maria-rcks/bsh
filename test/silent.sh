@@ -154,3 +154,88 @@ trap 'echo "[$LINENO]"' DEBUG
 for (( i=3 ; i < 5; ++i )); do
   echo i=$i
 done
+
+### a quoted subscript of something that is no array
+declare u; unset -v 'u["key"]'; echo $?; a=(one two); unset -v 'a[1]'; echo $?; declare -p a
+
+### a mistake inside a list costs only its line
+arr=(a (b) c); echo same
+echo next $? ${arr[0]}
+declare arr=(b|c)
+echo d $?
+eval 'arr=(b & c); echo b'; echo $?
+
+### caller, logout and BASH_ARGV0 at the top
+caller; echo $?; caller 0; echo $?; logout; echo $?; BASH_ARGV0=zz; echo $0 $BASH_ARGV0
+
+### ${@@A}
+set -- p 'q r'; echo "${@@A}" ${*@A}; set --; echo "[${@@A}]"
+
+### declare -p and -n with a list
+declare -r -p n=(~ 2 z); declare -p n; declare -n x=(1 2); echo $?; a=(1); declare -n a; echo $?; declare -p a
+
+### unset of all elements, and of a name with a subscript as a reference
+a=(1 2); unset 'a[@]'; declare -p a; a+=(3); declare -p a; b=(1 2); unset -n 'b[0]'; declare -p b
+
+### the variable of a loop is a reference
+x=foo y=bar; declare -n r=x; for r in x y; do echo $r; done; declare -p r x
+
+### writing through a reference to one element
+a=(1 2 3); declare -n r='a[1]'; r+=z; declare -p a; r=5; ((r+=2)); declare -p a; r=(1 2); echo $?; r[0]=1; echo $?; unset r; declare -p a; declare -A m=([k]=v); declare -n q='m[k]'; q+=w; declare -p m; unset q; declare -p m
+
+### %c of nothing
+printf '%c|%5c|%-3c|' '' '' | od -c
+
+### options that export and readonly don't have
+export -t x=1; echo $?; readonly -g y=1; echo $?; declare -p x y
+
+### a trap that is due before a pipeline or subshell
+trap 'echo usr; x=9' USR1; kill -USR1 $$; echo after | cat; echo $x; x=1; kill -USR1 $$; (echo sub); echo $x; x=1; y=$(kill -USR1 $$; echo in); echo "$x $y"
+
+### ERR and DEBUG traps set in a function
+f() { trap 'echo err $LINENO' ERR; false; g; }; g() { false; :; }; f; false; g; h() { false; :; }; h; trap - ERR; false
+k() { trap 'echo dbg' DEBUG; :; m; }; m() { :; }; k; :; m
+
+### slices with a negative length
+a=(x); echo "[${a[@]:1:-1}]"; b=(); echo "[${b[@]:0:-1}]"; a=(x y z)
+echo "[${a[@]:0:-1}]"; echo $?
+set -- p q; echo "[${@:3:-1}]"; echo "[${@:1:-1}]"; echo $?
+
+### pairs of an associative array
+declare -A m=([k]=v [j]="a b"); echo "[${m[@]@K}]"; a=(x y); echo "[${a[@]@K}]"
+
+### braces inside $( ) where braces mean nothing outside
+[[ $(echo {a,b}) == "a b" ]]; echo $?; cat <<< "$(echo {1..3})"; cat <<< $(echo {1..3}); cat <<< {a,b}; [[ {a,b} == "{a,b}" ]]; echo $?
+case $(echo {a,b}) in "a b") echo y;; $(echo {c,d})) echo z;; esac; case {a,b} in {a,b}) echo {x,y};; esac; [[ `echo {a,b}` == "a b" ]]; echo $?; echo x{1,2}$(echo {a,b}); a=($(echo {a,b})); echo ${#a[@]}
+
+### += in a list looks at the old elements
+declare -A m=([z]=9); m=([z]+=2); echo "${m[z]}"; m=([z]=1 [z]+=2); echo "${m[z]}"; m=([y]+=5); declare -p m
+a=(x y); a=([1]+=z [0]+=q); declare -p a; a=([1]=k [1]+=z); declare -p a
+
+### too many arguments end the line
+shift 1 2; echo no
+echo $?; shift x; echo no2
+f() { return 1 2; echo no3; }; f; echo $?
+echo $?; for i in 1; do break 1 2; echo no4; done; echo $?
+exit 1 2; echo $?
+echo end
+
+### wrong numbers in a list
+declare -i y=(é 2 z); echo no
+echo $? "${y[@]}"; f() { local -i q=("a b"); echo no; }; f; echo no
+declare -ai v; v=(1+1 "x y"); echo no
+echo $?
+
+### read -n and escapes
+read -N 4 x <<< 'a\\ b\c'; echo "[$x]"; read -n 4 x <<< 'a\\ b\c'; echo "[$x]"; read -n 3 x <<< $'a\\\nbcd'; echo "[$x]"; read -rn 3 x <<< 'a\b'; echo "[$x]"
+
+### unset -n of something that is no reference
+m=1; unset -n m; echo "[$m]"; declare -n r=m; unset -n r; echo "[$r][$m]"; unset -n nothing; echo $?
+
+### the level of a subshell in <( )
+cat <(echo $BASH_SUBSHELL); echo a | cat <(echo $BASH_SUBSHELL); (cat <(echo $BASH_SUBSHELL))
+
+### small things from random scripts
+printf -v x 'a%cb' ''; echo "[$x]"; f() { trap 'echo ret' RETURN; echo $((1/0)); }
+f; f
+cat f 2>/dev/null | cat; type cat; hash 2>&1; declare -A m=([""]=1 [z]=2); echo ${#m[@]}; g() { trap 'echo err' ERR; return 3; }; g; echo $?; trap - ERR; h() { local -n u=2; declare -p u; }; h

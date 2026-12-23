@@ -298,7 +298,8 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                 }
                 'c' => {
                     let t = next_text(sh, mut p)
-                    put_text(mut o, Spec { prec: -1, ..f }, t.view_of()[0..(if t.len() > 0 { 1u64 } else { 0u64 })])
+                    // Of nothing, bash prints a NUL.
+                    put_text(mut o, Spec { prec: -1, ..f }, if t.len() > 0 { t.view_of()[0..1] } else { b"\0"[..] })
                 }
                 'b' => {
                     let t = next_text(sh, mut p)
@@ -444,6 +445,9 @@ pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     let o = std.bytes.Bytes.new()
     let st = print_into(mut sh, at, mut o)
+    // A variable ends at a NUL.
+    let zero = std.bytes.find_byte(o, 0, o.len(), 0)
+    o.truncate(zero)
     let v = sh.heap.make(o)
     let id = target(mut sh, to)
     if id == NONE { return 1 }

@@ -283,6 +283,8 @@ pub fn pairs_text(mut sh: Sh, id: u32) needs { Sys } {
         push_val(mut b, sh.heap, sh.arrs[l.arr.to_u64()].vals[l.places[i].to_u64()])
         quote_double(mut sh.tmp, b)
     }
+    // bash ends an associative array with a blank.
+    if l.n > 0 && l.kind == L_VALS && sh.arrs[l.arr.to_u64()].heads.len() > 0 { sh.tmp.push_byte(' ') }
 }
 
 /// ${x@A}

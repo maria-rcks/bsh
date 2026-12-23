@@ -388,6 +388,8 @@ pub struct Sh {
     past: Vec<std.bytes.Bytes> // the history
     killring: std.bytes.Bytes
     saved: u64 // how many lines of `past` are in the file
+    err_at: u32 // the function depth at which the ERR and DEBUG traps were set: functions called from there don't have them
+    debug_at: u32
     rmw: bool // the next element that is read is also written: remember which one it was
     rmw_at: i64
     rmw_key: std.bytes.Bytes

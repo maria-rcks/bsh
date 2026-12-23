@@ -94,8 +94,14 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.trap_text.push(text.clone())
             sh.traps[n] = (sh.trap_text.len() - 1).to_u32()
         }
-        if n == TR_ERR { sh.err_trap = !reset && text.len() > 0 }
-        if n == TR_DEBUG { sh.debug = !reset && text.len() > 0 }
+        if n == TR_ERR {
+            sh.err_trap = !reset && text.len() > 0
+            sh.err_at = sh.depth
+        }
+        if n == TR_DEBUG {
+            sh.debug = !reset && text.len() > 0
+            sh.debug_at = sh.depth
+        }
         if n > 0 && n < 65 && n != 9 && n != 19 { let _ = Sys.g_signal(n.to_i32(), if reset { 0 } else if text.len() == 0 { 1 } else { 2 }) }
     }
     let any = false
@@ -194,7 +200,7 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
 
 @inline
 pub fn debug_trap(mut sh: Sh) needs { Sys } {
-    if sh.debug && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE && (sh.depth == 0 || sh.o.functrace) { special_trap(mut sh, TR_DEBUG) }
+    if sh.debug && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE && (sh.depth <= sh.debug_at || sh.o.functrace) { special_trap(mut sh, TR_DEBUG) }
 }
 
 pub fn run_traps(mut sh: Sh) needs { Sys } {

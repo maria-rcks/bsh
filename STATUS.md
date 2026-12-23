@@ -24,20 +24,21 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 162 of 162 |
+| Our own, `test/*.sh` | 184 of 184 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 15 of 15 |
-| Oils' spec files for bash's language | 2,518 of 2,609, a few more or less from run to run |
+| Oils' spec files for bash's language | 2,524 of 2,609, a few more or less from run to run |
 | One-liners like the ones people type, `bench/oneliners.txt` | 339 of 339 |
 | Real scripts in [the table](docs/numbers.md) | all |
 | Functions of git, bash-completion and others through `declare -f` | all of about 1,900 |
-| Random scripts, `test/fuzz.py` | about 99 of 100 |
+| Random scripts, `test/fuzz.py`, error texts included | about 99 of 100 |
+| Random scripts that use every builtin in unusual ways, `--wide`: output, exit code and files | about 995 of 1,000 |
 
 What the fuzzer still finds is nearly all the wording of errors for nonsense, mostly in arithmetic, and line numbers inside `$( )`. When a background program is killed inside a loop or group, bash's message names the line of the loop, bsh's the line of the command.
 
 ### Why Oils' cases differ
 
-91 cases:
+Counted in a run with 91 differences:
 
 | Cases | Cause |
 |---|---|
@@ -50,7 +51,7 @@ What the fuzzer still finds is nearly all the wording of errors for nonsense, mo
 | 2 | `trap .. ERR`: one run more, or another line number |
 | 5 | one of a kind |
 
-What still gives another **result** without saying so, as far as we know: `readonly -p name` and `local -p name`, one extra run of the ERR trap after `&` with `set -E`, the texts of `wait -n` with something that isn't a job, `x=${a[*]:-y}` when `IFS` is empty and all elements are, and an `exit` code in a pipeline whose reader has gone already: bash may still get to it, bsh ends with SIGPIPE. `test/silent.sh` holds the cases that were like this once.
+What still gives another **result** without saying so, as far as we know (`test/fuzz.py --wide` looks for more, and finds about one in 200 of its odd scripts, most of them wrong uses of `declare`, `readonly` and `export`): `readonly -p name` and `local -p name`, one extra run of the ERR trap after `&` with `set -E`, the texts of `wait -n` with something that isn't a job, `x=${a[*]:-y}` when `IFS` is empty and all elements are, and an `exit` code in a pipeline whose reader has gone already: bash may still get to it, bsh ends with SIGPIPE. `test/silent.sh` holds the cases that were like this once.
 
 ## What it refuses
 
@@ -78,6 +79,7 @@ Only where a shell with a mistake can do no harm:
 ```sh
 python3 test/compare.py ./bsh test/*.sh
 python3 test/fuzz.py ./bsh --seconds 60
+python3 test/fuzz.py ./bsh --seconds 60 --wide
 python3 test/prompt.py ./bsh
 python3 test/jobs.py ./bsh
 python3 test/edit.py ./bsh

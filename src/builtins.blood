@@ -44,7 +44,7 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         5 | 6 => 0, 7 => 1, 8 => pwd(mut sh, am), 9 => read(mut sh, am), 10 => cd(mut sh, am)
         11 => declare(mut sh, am, "export"), 12 => declare(mut sh, am, "declare"), 13 => declare(mut sh, am, "local"), 14 => declare(mut sh, am, "readonly"), 15 => declare(mut sh, am, "typeset")
         16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), 19 => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => times_(mut sh)
-        24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 | 38 => exit(mut sh, am), 29 => caller(mut sh, am)
+        24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 => exit(mut sh, am), 38 => logout(mut sh, am), 29 => caller(mut sh, am)
         30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am)
         35 => complete(mut sh, am), 36 => refuse(mut sh, "compopt"), 37 => refuse(mut sh, "bind")
         40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
@@ -354,6 +354,9 @@ priv fn number_arg(mut sh: Sh, am: u64, cmd: str, mut ok: bool) -> i64 needs { S
     if sh.args.len() > i + 1 {
         say(mut sh, cmd, "too many arguments")
         ok = false
+        // The rest of the line doesn't run.
+        if sh.jump == 0 { sh.jump = J_LINE }
+        sh.status = 1
         return 1
     }
     n
@@ -370,6 +373,12 @@ priv fn exit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     sh.jump = J_EXIT
     (n & 255).to_i32()
+}
+
+priv fn logout(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    if sh.login { return exit(mut sh, am) }
+    say(mut sh, "logout", "not login shell: use `exit'")
+    1
 }
 
 priv fn return_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -637,10 +646,21 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             continue
         }
         let id = sh.c.find(t.view_of()[0..open])
-        if id == NONE { continue }
+        if id == NONE || (has(f, 'n') && open < t.len()) { continue }
         grow_vars(mut sh)
+        if has(f, 'n') && (sh.vars[id.to_u64()].flags & F_REF) == 0 { continue }
         let to = if has(f, 'n') { id } else { target(mut sh, id) }
-        if to == NONE { continue }
+        if to == NONE {
+            // A reference to an element: that element goes.
+            let v = sh.vars[id.to_u64()].val
+            if v.tag >= TAG_BIG && open == t.len() && std.bytes.find_byte(sh.heap.view(v), 0, sh.heap.view(v).len(), '[') < sh.heap.view(v).len() {
+                let e = bytes_of(sh.heap.view(v))
+                i -= 1
+                sh.args[i] = Span { at: sh.tmp.len(), len: e.len() }
+                sh.tmp.push_bytes(e)
+            }
+            continue
+        }
         if open < t.len() {
             let k = bytes_of(t.view_of()[open + 1..t.len() - 1])
             if k.len() == 0 { continue }
@@ -652,7 +672,9 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             }
             if v.arr == NONE {
                 if v.val.tag == TAG_UNSET && (v.flags & F_DECL) == 0 { continue }
-                let n = arith_text(mut sh, k)
+                let key = subscript_text(mut sh, k)
+                let n = arith_text(mut sh, key)
+                sh.aerr = false
                 if n == 0 { let _ = unset_var(mut sh, to) } else {
                     flush_err_name(mut sh, "unset: ", to, ": not an array variable")
                     st = 1
@@ -665,7 +687,12 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 assoc_unset(mut sh, to, key)
             } } else {
                 if k.len() == 1 && (k.byte(0) == '@' || k.byte(0) == '*') {
-                    let _ = unset_var(mut sh, to)
+                    // The array stays, without elements.
+                    let none = arr_new(mut sh)
+                    let old = sh.vars[to.to_u64()].arr
+                    sh.vars[to.to_u64()].arr = none
+                    sh.vars[to.to_u64()].flags |= F_DECL | F_FILLED
+                    arr_free(mut sh, old)
                     continue
                 }
                 let key = subscript_text(mut sh, k)
@@ -795,6 +822,11 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
                 if minus { on |= bit } else { off |= bit }
                 continue
             }
+            let only = export_ || readonly_
+            if only && (a[k] == 't' || a[k] == 'g' || a[k] == 'I' || a[k] == 'F') {
+                let ch = a[k]
+                return usage(mut sh, cmd, ch, if export_ { "export [-fn] [name[=value] ...] or export -p" } else { "readonly [-aAf] [name[=value] ...] or readonly -p" })
+            }
             match a[k] {
                 'p' => print = true
                 'f' => funcs = true
@@ -824,7 +856,13 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
     if print && !export_ && !readonly_ {
         let st: i32 = 0
         while i < sh.args.len() {
-            let t = bytes_of(arg(sh, i))
+            let t = std.bytes.Bytes.new()
+            if sh.args[i].len == ASSIGN_LEN {
+                // A list is assigned all the same.
+                t.push_bytes(sh.c.name(sh.c.at(sh.args[i].at.to_u32() + 1)))
+                let _ = declare_one(mut sh, i, cmd, on & ~(F_RO | F_EXPORT), off, false, local || (sh.depth > 0 && !global), global)
+                if sh.jump != 0 { return 1 }
+            } else { t.push_bytes(arg(sh, i)) }
             i += 1
             let id = sh.c.find(t)
             grow_vars(mut sh)
@@ -920,6 +958,11 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
     let from = eq + (if add { 2 } else { 1 })
     if (on & F_REF) != 0 {
         let was = sh.vars[name.to_u64()]
+        if node != NONE || (eq > name_end && name_end < t.len()) || was.arr != NONE {
+            let m = if node != NONE { bytes_of(sh.c.name(name)) } else { bytes_of(t.view_of()[0..eq]) }
+            complain_at(mut sh, cmd, m, ": reference variable cannot be an array")
+            return false
+        }
         if !has_value && was.val.tag != TAG_UNSET && (was.flags & F_REF) == 0 && (was.val.tag < TAG_BIG || !is_name(sh.heap.view(was.val))) {
             // bash complains and keeps the variable as it is.
             let b = bytes_of(b"`")
@@ -927,8 +970,6 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
             complain_at(mut sh, cmd, b, "': invalid variable name for name reference")
             return false
         }
-        touch(mut sh, name, !has_value)
-        sh.vars[name.to_u64()].flags |= F_REF | F_DECL
         if has_value {
             let v = bytes_of(t.view_of()[from..])
             let open = std.bytes.find_byte(v, 0, v.len(), '[')
@@ -940,9 +981,14 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
                 complain_name(mut sh, name, ": nameref variable self references not allowed")
                 return false
             }
+            touch(mut sh, name, false)
+            sh.vars[name.to_u64()].flags |= F_REF | F_DECL
             let old = sh.vars[name.to_u64()].val
             sh.heap.drop(old)
             sh.vars[name.to_u64()].val = sh.heap.make(v)
+        } else {
+            touch(mut sh, name, true)
+            sh.vars[name.to_u64()].flags |= F_REF | F_DECL
         }
         return true
     }
@@ -985,7 +1031,13 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
         return true
     }
     let ok = true
-    if node != NONE { ok = assign_list(mut sh, id, sh.c.at(node + 3), add) } else if has_value {
+    if node != NONE {
+        // Messages about the elements don't name the builtin.
+        let was = sh.where
+        sh.where = NONE
+        ok = assign_list(mut sh, id, sh.c.at(node + 3), add)
+        sh.where = was
+    } else if has_value {
         let v = sh.heap.make(t.view_of()[from..])
         if subscripted {
             let kt = if node != NONE { bytes_of(t.view_of()[name_end + 1..eq - 1]) } else { subscript_text(mut sh, bytes_of(t.view_of()[name_end + 1..eq - 1])) }
@@ -1418,7 +1470,7 @@ priv fn describe(mut sh: Sh, k: u64, how: u8, cmd: str) -> bool needs { Sys } {
         sh.out.push_str(if how == 't' { "builtin\n" } else if full { if is_special(n.builtin) && sh.o.posix { " is a special shell builtin\n" } else { " is a shell builtin\n" } } else { "\n" })
         return true
     }
-    let hashed = n.path != NONE && sh.paths[n.path.to_u64()].len() > 0
+    let hashed = n.path != NONE && sh.paths[n.path.to_u64()].len() > 0 && sh.hits[n.path.to_u64()] != NONE
     let p: Option<std.bytes.Bytes> = if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { if stat_path(t, true).kind() == 0x8000 && may_run(t) { Option.Some(t.clone()) } else { .None } } else if hashed { Option.Some(sh.paths[n.path.to_u64()].clone()) } else { search_path(mut sh, t, true) }
     if p is .Some(f) {
         if how == 't' { sh.out.push_str("file") } else if full {
@@ -1541,14 +1593,14 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if i >= sh.args.len() {
         if has(f, 'r') { return 0 }
         let some = false
-        for k in 0..sh.paths.len() { if sh.paths[k].len() > 0 { some = true } }
+        for k in 0..sh.paths.len() { if sh.paths[k].len() > 0 && sh.hits[k] != NONE { some = true } }
         if !some {
             sh.out.push_str("hash: hash table empty\n")
             return 0
         }
         sh.out.push_str("hits\tcommand\n")
         for k in 0..sh.paths.len() {
-            if sh.paths[k].len() == 0 { continue }
+            if sh.paths[k].len() == 0 || sh.hits[k] == NONE { continue }
             let h = std.bytes.Bytes.new()
             h.push_u64(sh.hits[k].to_u64())
             for _ in h.len()..4 { sh.out.push_byte(' ') }
@@ -1568,7 +1620,7 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { continue }
         if has(f, 't') {
             let slot = sh.c.names[id.to_u64()].path
-            if slot != NONE && sh.paths[slot.to_u64()].len() > 0 {
+            if slot != NONE && sh.paths[slot.to_u64()].len() > 0 && sh.hits[slot.to_u64()] != NONE {
                 sh.out.push_bytes(sh.paths[slot.to_u64()])
                 sh.out.push_byte('\n')
                 continue
@@ -1585,6 +1637,10 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
 
 priv fn caller(mut sh: Sh, am: u64) -> i32 {
     let n = if sh.args.len() > am + 1 { number_of(arg(sh, am + 1)).to_u64() } else { 0 }
+    if sh.frames.len() == 0 && sh.args.len() == am + 1 {
+        sh.out.push_str("0 NULL\n")
+        return 0
+    }
     if n >= sh.frames.len() { return 1 }
     let at = sh.tmp.len()
     push_frame_line(mut sh, n)
@@ -1862,6 +1918,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
     } else if limit >= 0 {
         let n: i64 = 0
+        let escaped = false
         while n < limit {
             if sh.rfd != fd || sh.rpos >= sh.rbuf.len() || sh.rkind == 4 {
                 if sh.rkind == 4 && sh.rfd == fd { sh.rpos = sh.rbuf.len() }
@@ -1874,8 +1931,19 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             }
             let ch = sh.rbuf.byte(sh.rpos)
             sh.rpos += 1
-            if ch == delim && !exact { break }
+            if escaped && ch == '\n' {
+                // The line goes on: neither of the two counts.
+                line.truncate(line.len() - 1)
+                escaped = false
+                continue
+            }
+            if ch == delim && !exact && !escaped { break }
             line.push_byte(ch)
+            if !raw && ch == '\\' && !escaped {
+                escaped = true
+                continue
+            }
+            escaped = false
             // Characters count, not bytes.
             if !sh.utf8 || !half_char(line) { n += 1 }
         }

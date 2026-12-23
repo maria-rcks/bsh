@@ -305,7 +305,12 @@ pub fn hook(mut sh: Sh, id: u32) needs { Sys } {
     } else if id == V_OPTIND { sh.opt_at = 0 } else if id == V_RANDOM {
         let v = sh.vars[id.to_u64()].val
         sh.seed = (var_int(sh, v) & 0xffff_ffff).to_u32()
-    } else if id == V_SECONDS { sh.seconds = NOW_NEEDED } else if id == V_POSIXLY { sh.o.posix = sh.vars[id.to_u64()].val.tag != TAG_UNSET }
+    } else if id == V_SECONDS { sh.seconds = NOW_NEEDED } else if id == V_ARGV0 {
+        let v = sh.vars[id.to_u64()].val
+        sh.zero.clear()
+        push_val(mut sh.zero, sh.heap, v)
+        sh.sources[0] = sh.zero.clone()
+    } else if id == V_POSIXLY { sh.o.posix = sh.vars[id.to_u64()].val.tag != TAG_UNSET }
 }
 pub const NOW_NEEDED: i64 = -1
 
