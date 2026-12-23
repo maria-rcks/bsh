@@ -36,7 +36,7 @@ CASES = {
     'job control off': ['set +m\n', 'sleep 0.3 &\n', 'fg\n', 0.5, 'echo a\n', 'exit\n'],
     'a program that dies': ["sh -c 'kill -9 $$'\n", 0.2, 'echo $?\n', "sh -c 'kill $$'; echo $?\n", "(kill -9 $BASHPID)\n", "sh -c 'kill -9 $$' | cat\n", 'exit\n'],
     'told in the middle of a line': ['sleep 0.1 & sleep 0.3; echo x; sleep 0.1; echo y\n', 0.8, 'echo z\n', 'exit\n'],
-    'stopped behind the back': ['sleep 3 &\n', 'kill -STOP $!\n', 0.2, 'echo a\n', 'echo b\n', 'kill -CONT $!; sleep 0.1\n', 0.3, 'echo c\n', 'jobs\n', 'kill -STOP %1; sleep 0.1; kill -9 %1; sleep 0.1; echo d\n', 0.4, 'echo e\n', 'exit\n'],
+    'stopped behind the back': ['sleep 3 &\n', 'kill -STOP $!; sleep 0.1\n', 0.3, 'echo a\n', 'echo b\n', 'kill -CONT $!; sleep 0.1\n', 0.3, 'echo c\n', 'jobs\n', 'kill -STOP %1; sleep 0.1; kill -9 %1; sleep 0.1; echo d\n', 0.4, 'echo e\n', 'exit\n'],
     'stopped, killed, later': ['sleep 3\n', 0.2, Z, 0.2, 'kill -9 %1; sleep 0.1; echo a\n', 0.3, 'echo b\n', 'jobs\n', 'exit\n'],
     'nested loops': ['for i in 1 2; do for j in a b; do sleep 2; echo no; done; echo $i; done; echo end\n', 0.3, Z, 0.4, 'g() { sleep 2; echo g; }; for i in 1 2; do g; echo $i; done; echo end\n', 0.3, Z, 0.4, 'while sleep 2; do echo w; done; echo $?\n', 0.3, Z, 0.3, 'echo\n', 'exit\n', 0.2, 'exit\n'],
     'conditions': ['if sleep 2; then echo then; else echo else; fi\n', 0.3, Z, 0.4, '{ sleep 2; echo in; } > /dev/null; echo out\n', 0.3, Z, 0.4, '! sleep 2; echo $?\n', 0.3, Z, 0.4, 'exit\n', 'exit\n'],
