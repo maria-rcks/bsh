@@ -384,3 +384,50 @@ arr=(x y z); declare -A m=([k]=1); p() { printf '<%s>' "$@"; echo; }; v1=1 v2=2;
 
 ### arrays that have become empty
 f() { local arr[1]=x; unset 'arr[-1]'; declare -p arr; }; f; a[1]=1; unset 'a[1]'; declare -p a; declare -A m; declare -p m; m[a]=1; unset 'm[a]'; declare -p m
+
+### programs that can't start, in pipelines and in the background
+echo 'echo script $0 $# "$1"; cat' >plain; printf 'a\0b\n' >bin; echo '#!/nowhere/x' >noint; echo 'echo no' >noexec; mkdir dir; chmod +x plain bin noint
+for p in ./plain ./bin ./noint ./noexec ./dir ./gone; do $p 'a b' </dev/null | cat; echo "${PIPESTATUS[@]}"; echo in | $p x; echo $?; echo in | $p 'c d' | cat; echo "${PIPESTATUS[*]:1}"; done 2>&1
+for p in ./plain ./bin ./noint ./noexec ./dir ./gone; do $p 'a b' 2>&1 & wait $!; echo $?; $p x >out 2>&1 & wait $!; echo $?; cat out; done
+nosuch | cat; echo "${PIPESTATUS[@]}"; nosuch & wait $!; echo $?
+
+### many programs side by side
+for i in 1 2 3 4 5 6 7 8 9 10; do for j in 1 2 3 4 5 6 7 8 9 10; do /bin/echo $i $j >>o$i & p[i*10+j]=$!; done; done; for k in "${p[@]}"; do wait $k || echo bad; done; cat o? o?? | sort -u | wc -l; rm o*
+for i in 1 2 3; do echo $i | /bin/cat | /bin/cat | /bin/cat | /bin/cat | /bin/cat; done; A=x /usr/bin/env | grep '^A='; A=y /usr/bin/env >e & wait; grep '^A=' e; rm e; big=$(printf '%070000d' 5); /bin/echo $big | wc -c; export big; /usr/bin/env | grep -c '^big='; /bin/echo $big >g & wait; wc -c <g
+
+### signals and descriptors of programs that start side by side
+trap 'echo usr' USR1; trap '' HUP; sh -c 'kill -HUP $$; echo lives; kill -USR1 $$; echo no' | cat; echo "${PIPESTATUS[@]}"; trap - HUP; sh -c 'kill -INT $$; echo ignored' & wait $!; echo $?; exec 5>five; /bin/sh -c 'echo x >&5' | cat; cat five; /bin/sh -c 'echo y >&2' 2>&1 >/dev/null | cat; (cd /; /bin/pwd | cat; /bin/pwd & wait); kill -USR1 $$; sleep 0.05 & wait $!; echo $?
+
+### the word about a program that was killed
+sh -c 'kill -9 $$'; sh -c 'kill -15 $$'; echo a | sh -c 'kill -9 $$'
+sh -c 'exit 3' | sh -c 'kill -9 $$'; sh -c 'kill -9 $$' | cat; sh -c 'kill -9 $$' | sh -c 'kill -15 $$'
+x=$(sh -c 'kill -9 $$'; true); trap 'echo u' USR1; sh -c 'kill -USR1 $$'; set -o pipefail; sh -c 'kill -9 $$' | cat; echo $?
+
+### a script without a first line as the last command
+echo 'echo "$0 $1"' >p; chmod +x p; (./p a); ./p b | cat; q=./p; $q c | cat; bash -c './p d'; exec ./p e
+
+### exec gives a script its whole path
+printf '#!/bin/sh\necho "$0 $1"\n' >r; echo 'echo "$0 $1"' >p; mkdir d; chmod +x r p; cp r p d; (exec ./r a); (exec ./p a); (exec d/../p b); (cd d; exec ../r c); PATH=$PWD/d:$PATH; (exec r d); r e; (exec -a name /bin/sh -c 'echo $0'); (exec ./gone); echo $?; (exec ./d); echo $?; echo x >n; (exec ./n); echo $?; echo '#!/nowhere' >m; chmod +x m; (exec ./m); echo $?; exec ./p f
+
+### local and a variable that is set before the call
+e() { env | grep '^v='; }; s() { echo "[${v-unset}] $(declare -p v 2>&1 | sed 's/.*: //') $(e)"; }
+f() { local v; s; v=2; s; unset v; s; }; v=g; v=1 f; s; f() { local v=3; s; unset v; s; }; v=1 f; s
+f() { local v; s; }; h() { f; s; }; v=1 h; s; h() { local v; f; }; v=1 h; h() { local v=5; f; }; v=1 h; h() { v=6; f; s; }; v=1 h; s
+f() { declare v; s; declare -i v; s; }; v=1 f; f() { typeset -a v; echo "${#v[@]}"; }; v=1 f; f() { local -i v; s; }; v=3 f; f() { local v+=2; s; }; v=1 f; v=1 eval f; v=1 eval 'f; s'; s
+f() { local IFS; echo "[$IFS]"; x=a:b; echo $x; }; IFS=: f; echo a:b; f() { local -A v; v[a]=1; declare -p v; }; v=1 f; f() { local v=(1 2); declare -p v; }; v=1 f; f() { local v; v[2]=1; declare -p v; }; v=1 f
+x=1; f() { local x; echo "$x"; }; x=2; f; (x=3 f); shopt -s localvar_inherit; f; x=4 f; shopt -u localvar_inherit; f() { for x in 1 2; do :; done; local x; echo "[$x]"; }; x=9 f; echo $x; f() { local x=$x; echo $x; }; x=9 f; echo $x
+
+### unset uncovers what is below
+u() { unset -v "$1"; }; s() { echo "[${v-unset}]"; }
+f() { local v=l; u v; s; u v; s; u v; s; }; v=g; v=t f; s; f() { u v; s; u v; s; }; v=g; v=t f; s
+f() { local v=l; h; s; }; h() { u v; s; local v=m; u v; s; }; v=g; v=t f; s; v=g; f; s
+f() { local v=1; v=2 h; s; }; h() { local v; s; u v; s; u v; s; }; v=g; f; s; f() { local v=1; v=2 eval 'local v=3; s; u v; s; u v; s'; s; }; v=g; f; s
+f() { unset v; s; }; v=g; v=t f; s; f() { local v; unset v; s; unset v; s; }; v=t f; s
+f() { local v; unset v; declare -p v; unset v; echo ${v-u}; v=5; echo $v; }; v=g; f; echo $v; (f; echo $v); f() { local v=3; unset v; v=4; g; echo $v; }; g() { unset v; echo ${v-u}; }; v=g; f; echo $v
+
+### variables are set although a file can't be opened
+abc=def > /does/not/exist1; echo "$? abc=$abc"; a=1 b=$(echo 2) >/no/x; echo "$? $a $b"; a=3 < /no/y || echo or $a; a[2]=5 >/no/z; echo "$? ${a[2]}"; readonly r=1; r=2 >/no/z; echo $?
+set -e; a=9 >/no/x; echo no
+
+### the name of an unset variable behind !
+hs=pre; set -u; (echo ${!hs}); (echo ${!hs-x}); (echo "${!hs}"); (hs='a[1]'; echo ${!hs}); (set -- nope; echo ${!1}); (echo ${!nope}); (echo ${!hs:1}); (echo ${!hs#a}); (echo ${nope#a})

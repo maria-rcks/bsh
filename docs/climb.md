@@ -10,6 +10,10 @@ Start: commit 3d154dc on December 23, 2026, best of all twelve shells in 45 of 6
 |---|---|--:|--:|
 | one copy of the script's text, and room for its code set aside at once | 20,000 lines of functions, time | 22.1 ms | 18.3 ms |
 | | the same, memory | 8.5 MB | 6.5 MB |
+| programs in pipelines and in the background start side by side: the shell goes on before they have begun | 300 programs started with `&` | 23.5 ms | 16.7 ms |
+| | three programs in a pipeline, 150 times | 94 ms | 85 ms |
+
+The last two are from a machine with 8 processors, old and new in turn, medians of 15. dash took 25.5 and 111 ms there. The table in [the numbers](numbers.md) hasn't been measured again yet.
 
 ## Tried and dropped
 
@@ -21,6 +25,5 @@ Start: commit 3d154dc on December 23, 2026, best of all twelve shells in 45 of 6
 
 - **BusyBox ash with small tools.** `basename`, `grep` and others are part of its own program and start no process. bsh needs the same: tools it can run itself, with the output of the GNU ones.
 - **Parsing and holding files of functions.** dash keeps a function as a tree without its text. bsh keeps the text too, because `declare -f` and exported functions need it.
-- **Programs in the background.** bsh starts them with `vfork` and waits until each has begun. dash forks and goes on at once, so on several processors its programs begin side by side: 70 ms against 184 for 300 of them.
 - **Patterns for file names** that go through several folders.
 - **Size.** 1.1 MB against dash's 127 KB. Two thirds are the shell itself, the rest is Blood's runtime and the C library.

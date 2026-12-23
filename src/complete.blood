@@ -163,7 +163,9 @@ pub fn compgen(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if t.func is .Some(_) { complain(mut sh, b"compgen: warning: -F option may not work as you expect") }
     if t.cmd is .Some(_) { complain(mut sh, b"compgen: warning: -C option may not work as you expect") }
     settle(mut sh)
+    sh.where = NONE
     let list = generate(mut sh, t, b"compgen", word, b"")
+    if sh.jump == J_LINE { return 1 }
     if list.len() == 0 && (t.opts & (CO_DEFAULT | CO_BASHDEFAULT)) != 0 { files(mut sh, word, false, mut list) }
     for w in list {
         sh.out.push_bytes(w)
@@ -571,7 +573,10 @@ priv fn from_function(mut sh: Sh, name: [u8], cmd: [u8], word: [u8], before: [u8
     settle(mut sh)
     sh.completing = was
     sh.args.truncate(am)
-    if sh.jump == J_LINE { sh.jump = 0 }
+    if sh.jump == J_LINE {
+        // An error in the function: no choices, and the line with compgen ends too.
+        sh.status = 1
+    }
     if sh.jump != 0 { return }
     grow_vars(mut sh)
     let st = sh.status
@@ -596,7 +601,11 @@ priv fn from_function(mut sh: Sh, name: [u8], cmd: [u8], word: [u8], before: [u8
 /// All that a specification makes of a word, in bash's order.
 pub fn generate(mut sh: Sh, t: Spec2, cmd: [u8], word: [u8], before: [u8]) -> Vec<std.bytes.Bytes> needs { Sys } {
     let out: Vec<std.bytes.Bytes> = []
-    for x in 0..ACTS.len() { if (t.acts & (1u32 << x.to_u32())) != 0 { by_action(mut sh, x, word, mut out) } }
+    // Functions come before variables, the rest in the order of the list.
+    for i in 0..ACTS.len() {
+        let x = if i == A_VAR { A_FUNCTION } else if i > A_VAR && i <= A_FUNCTION { i - 1 } else { i }
+        if (t.acts & (1u32 << x.to_u32())) != 0 { by_action(mut sh, x, word, mut out) }
+    }
     if t.glob is .Some(g) {
         let made = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, all: false, star: sh.o.globstar, buf: std.bytes.Bytes.new() }
         glob(mut made, g)

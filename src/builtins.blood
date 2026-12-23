@@ -951,7 +951,15 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
             complain_name(mut sh, id, ": readonly variable")
             return false
         }
+        let temp = (sh.vars[id.to_u64()].flags & F_TEMP) != 0
         make_local(mut sh, id)
+        if temp && (on & (F_ARR | F_ASSOC)) != 0 && (sh.vars[id.to_u64()].flags & (F_ARR | F_ASSOC)) == 0 {
+            // As an array it begins empty.
+            touch(mut sh, id, true)
+            let old = sh.vars[id.to_u64()].val
+            sh.heap.drop(old)
+            sh.vars[id.to_u64()].val = UNSET
+        }
     }
     // -g reaches past the locals that hide the global variable.
     let hidden = NONE.to_u64()

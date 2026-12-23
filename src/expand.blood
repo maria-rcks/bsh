@@ -499,6 +499,12 @@ priv fn push_param(mut sh: Sh, n: u32) -> bool needs { Sys } {
     }
 }
 
+/// The parameter that `set -u` misses: of ${!x} what is written there, not where it leads.
+priv fn asked_name(sh: Sh, at: u32, n: u32) -> std.bytes.Bytes {
+    if (sh.c.at(at) & PF_IND) == 0 { return param_name(sh, n) }
+    bytes_of(join_bytes(b"!", param_name(sh, at)))
+}
+
 priv fn param_name(sh: Sh, n: u32) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     if sh.c.at(n + 1) == K_VAR {
@@ -642,7 +648,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
                 return
             }
             if !have && sh.o.nounset {
-                let m = param_name(sh, n)
+                let m = asked_name(sh, at, n)
                 unbound_text(mut sh, m)
                 return
             }
@@ -721,7 +727,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
     let w = sh.c.at(n + 5)
     match op {
         O_NONE => if !have && sh.o.nounset {
-            let m = param_name(sh, n)
+            let m = asked_name(sh, at, n)
             unbound_text(mut sh, m)
             return
         }
@@ -763,7 +769,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
         }
         O_ERR => if !good {
             sh.tmp.truncate(s)
-            let m = param_name(sh, n)
+            let m = asked_name(sh, at, n)
             m.push_str(": ")
             expand_text(mut sh, w)
             if sh.jump != 0 { return }
@@ -776,7 +782,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
         }
         _ => {
             if !have && sh.o.nounset {
-                let m = param_name(sh, n)
+                let m = asked_name(sh, at, n)
                 unbound_text(mut sh, m)
                 return
             }

@@ -549,6 +549,7 @@ pub fn substitute(mut sh: Sh, body: u32, late: u32) needs { Sys } {
     let pw = sh.pipe_w
     let v = enter(mut sh)
     if !sh.o.inherit && !sh.o.posix { sh.o.errexit = false }
+    sh.mute += 1
     // Unlike in ( ), `break` still counts the loops around it.
     sh.loops = v.loops
     sh.ofd = -1
@@ -575,6 +576,7 @@ pub fn substitute(mut sh: Sh, body: u32, late: u32) needs { Sys } {
         sh.jump = 0
     }
     leave(mut sh, v)
+    sh.mute -= 1
     sh.pipe_r = pr
     sh.pipe_w = pw
     sh.ofd = ofd
@@ -665,6 +667,7 @@ pub fn wait_for(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
         break
     }
     let sig = st[0] & 0x7f
+    sh.raw = st[0]
     if sig != 0 && sig != 13 && sig != 2 && !sh.real { say_killed(mut sh, pid, st[0]) }
     status_of(st[0])
 }
@@ -707,6 +710,7 @@ priv fn wait_polling(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
         pause = if pause < 5 { pause + 1 } else { 5 }
     }
     let sig = st[0] & 0x7f
+    sh.raw = st[0]
     if sig != 0 && sig != 13 && sig != 2 && !sh.real { say_killed(mut sh, pid, st[0]) }
     status_of(st[0])
 }
@@ -980,12 +984,22 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
         }
         let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
         sh.efd = 2
+        if r == -8 { r = run_as_script(mut sh, file, [], -1, -1, -1) }
         start_failed(mut sh, file, r, am)
         sh.jump = J_EXIT
         return
     }
     let flags: i32 = (if left { 2 } else { 0 }) | (if has_traps(sh) || sh.interactive { 8 } else { 0 }) | (if sh.interactive && (sh.traps.len() == 0 || sh.traps[2] == NONE) { 16 } else { 0 })
-    let pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32())
+    let pid: i64 = -11
+    if ahead {
+        // Nobody waits for this one now, so the shell goes on while it begins.
+        let head = message_head(sh)
+        head.push_bytes(file)
+        head.push_str(": \0")
+        let zero = cpath(sh.zero)
+        pid = Sys.g_start(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32(), head.view_of(), zero.view_of())
+    }
+    if pid == -11 { pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32()) }
     if pid == -8 { pid = run_as_script(mut sh, file, p.ops, flags, group, tty) }
     if c.byte(clen - 1).black_box() != 0 { return }
     for f in p.opened { close_fd(f) }
@@ -1054,7 +1068,10 @@ priv fn run_as_script(mut sh: Sh, file: [u8], ops: Vec<i32>, flags: i32, group: 
     let base = Sys.g_addr(mut b.slice_mut(0, len), b"\0", 0)
     let argv: Vec<u64> = [base + at[0], base + at[1]]
     for i in 1..sh.argptr.len() { argv.push(sh.argptr[i]) }
-    let r = Sys.g_spawn(b"/proc/self/exe\0", argv, sh.envat, ops, flags, group.to_i32(), tty.to_i32())
+    argv.push(0)
+    // Flags of -1: in place of this process.
+    let r = if flags < 0 { Sys.sc_exec(SYS_EXECVE, b"/proc/self/exe\0", argv, sh.envat) } else { 0 }
+    if flags >= 0 { r = Sys.g_spawn(b"/proc/self/exe\0", argv, sh.envat, ops, flags, group.to_i32(), tty.to_i32()) }
     if b.byte(0).black_box() == 0 && r == 0 { return -2 }
     r
 }
@@ -1930,7 +1947,7 @@ pub fn empty_subscript(mut sh: Sh, id: u32) needs { Sys } {
 }
 
 /// The variables before a command, only for that command.
-priv fn assign_for(mut sh: Sh, n: u32, k: u32) -> bool needs { Sys } {
+priv fn assign_for(mut sh: Sh, n: u32, k: u32, fun: bool) -> bool needs { Sys } {
     for i in 0..k {
         let a = sh.c.at(n + 8 + i)
         let id = sh.c.at(a + 1)
@@ -1950,8 +1967,9 @@ priv fn assign_for(mut sh: Sh, n: u32, k: u32) -> bool needs { Sys } {
         if (sh.c.at(a) & AF_ADD) != 0 { x = added(mut sh, v.flags, v.val, x) }
         sh.saves.push(Save { kind: SV_TEMP, id, var: v, at: 0 })
         let t = NO_VAR
-        t.depth = sh.depth
-        t.flags = (v.flags & (F_HOOK | F_INT | F_LOWER | F_UPPER)) | F_EXPORT | F_LOCAL
+        // Before a function it belongs to that function.
+        t.depth = if fun { sh.depth + 1 } else { sh.depth }
+        t.flags = (v.flags & (F_HOOK | F_INT | F_LOWER | F_UPPER)) | F_EXPORT | F_LOCAL | F_TEMP
         t.mark = sh.virt
         t.val = shaped(mut sh, t.flags, x)
         sh.vars[id.to_u64()] = t
@@ -2093,10 +2111,21 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     } else { check(mut sh) }
 }
 
-/// Words that expanded to nothing: the assignments last, and redirections are only opened.
+/// Words that expanded to nothing: only assignments are left, and redirections that are opened and closed again.
 priv fn nothing_left(mut sh: Sh, n: u32, ns: u32, redirs: u32, nr: u32) needs { Sys } {
     let sub = sh.subst_status
     let was = sh.status
+    // The variables are set even if a file can't be opened.
+    for i in 0..ns {
+        if !assign(mut sh, sh.c.at(n + 8 + i)) {
+            if sh.jump == 0 {
+                sh.status = 1
+                sh.strict = true
+                sh.jump = J_LINE
+            }
+            return
+        }
+    }
     if nr > 0 {
         let ends = Ends { ofd: sh.ofd, obase: sh.obase, efd: sh.efd, ifd: sh.ifd }
         let opened: Vec<i64> = []
@@ -2112,16 +2141,6 @@ priv fn nothing_left(mut sh: Sh, n: u32, ns: u32, redirs: u32, nr: u32) needs { 
             return
         }
     }
-    for i in 0..ns {
-        if !assign(mut sh, sh.c.at(n + 8 + i)) {
-            if sh.jump == 0 {
-                sh.status = 1
-                sh.strict = true
-                sh.jump = J_LINE
-            }
-            return
-        }
-    }
     sh.status = if sub || sh.subst_status { if sub && !sh.subst_status { was } else { sh.status } } else { 0 }
 }
 
@@ -2132,7 +2151,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
     if !fun && b == 0 {
         if sh.nowait || sh.background || ns == 0 {
             let saves = sh.saves.len()
-            if ns > 0 && !assign_for(mut sh, n, ns) { return }
+            if ns > 0 && !assign_for(mut sh, n, ns, false) { return }
             external(mut sh, id, am, redirs, nr, tail)
             if sh.saves.len() > saves { end_locals(mut sh, saves, true) }
             return
@@ -2144,7 +2163,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         return
     }
     let saves = sh.saves.len()
-    if (nr == 0 || (b == 0 && !fun)) && ns > 0 && !assign_for(mut sh, n, ns) {
+    if (nr == 0 || (b == 0 && !fun)) && ns > 0 && !assign_for(mut sh, n, ns, fun) {
         end_locals(mut sh, saves, true)
         return
     }
@@ -2157,7 +2176,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
                 sh.status = 1
                 if b == B_EXEC && !fun && !sh.interactive && sh.o.posix { sh.jump = J_EXIT }
             }
-        } else if later && !assign_for(mut sh, n, ns) { } else if fun {
+        } else if later && !assign_for(mut sh, n, ns, fun) { } else if fun {
             if stage { sh.words_of -= 1 }
             call(mut sh, id, am)
         } else {
@@ -2177,7 +2196,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
             settle(mut sh)
             let ends = Ends { ofd: sh.ofd, obase: sh.obase, efd: sh.efd, ifd: sh.ifd }
             let opened: Vec<i64> = []
-            if soft_redirect(mut sh, redirs, nr, mut opened) && (!later || assign_for(mut sh, n, ns)) {
+            if soft_redirect(mut sh, redirs, nr, mut opened) && (!later || assign_for(mut sh, n, ns, fun)) {
                 if stage { sh.words_of -= 1 }
                 sh.where = id
                 let st = builtin(mut sh, b, am, tail)
@@ -2459,19 +2478,44 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
         attend(mut sh, mut pids, mut done, group, n)
         if sh.jump != 0 || sh.status > 128 && pids[pids.len() - 1] != 0 { return }
     }
+    // Only a pipeline that failed because one of its programs was killed is worth a word, when all of them have ended.
+    let raws: Vec<i32> = []
+    for d in done { raws.push(d << 8) }
+    sh.mute += 1
+    let early = pids.len()
     if pids.len() > 0 && sh.ofd == -1 && pids[pids.len() - 1] > 0 {
         // The last program writes into the substitution: read while it runs.
-        done[pids.len() - 1] = wait_reading(mut sh, pids[pids.len() - 1])
+        early = pids.len() - 1
+        done[early] = wait_reading(mut sh, pids[early])
+        raws[early] = sh.raw
         drain(mut sh)
-        pids[pids.len() - 1] = 0
     }
-    for i in 0..pids.len() { if pids[i] > 0 { done[i] = wait_for(mut sh, pids[i]) } }
+    for i in 0..early {
+        if pids[i] <= 0 { continue }
+        done[i] = wait_for(mut sh, pids[i])
+        raws[i] = sh.raw
+    }
+    sh.mute -= 1
     if sh.ofd == -1 && sh.pipe_r >= 0 { drain(mut sh) }
     if sh.jump != 0 { return }
     let status = done[done.len() - 1]
     if sh.o.pipefail {
         status = 0
         for d in done { if d != 0 { status = d } }
+    }
+    if status > 128 && !sh.real {
+        let which = done.len() - 1
+        while which > 0 && done[which] == 0 { which -= 1 }
+        let sig = raws[which] & 0x7f
+        if pids[which] > 0 && sig != 0 && sig != 13 && sig != 2 {
+            let line = sh.line
+            for i in 0..done.len() {
+                let c = sh.c.at(n + 2 + i.to_u32())
+                if (sh.c.at(c) & 0xff) == C_SIMPLE { sh.line = sh.c.at(c + 1) }
+            }
+            say_pipe_killed(mut sh, n, pids, raws, which)
+            sh.line = line
+        }
     }
     sh.pipestatus = move done
     sh.status = status

@@ -38,3 +38,8 @@ complete -F; echo $?; complete -W x; echo $?; complete; echo $?; complete -Z a; 
 
 ### compopt
 compopt -o nospace; echo $?; complete -W 'a' x; compopt -o nospace x; complete -p x; compopt +o nospace x; complete -p x; compopt x; compopt -o nothing x; echo $?; compopt -o nospace nothere; echo $?
+
+### errors while compgen works
+compgen -W 'foo $(( 1 / 0 )) bar'; echo no
+echo $?; f() { COMPREPLY=(foo bar); COMPREPLY+=( $((1/0)) ); }; compgen -F f foo; echo no
+echo $?; PA_F() { :; }; PA_V=1; compgen -v -A function PA_

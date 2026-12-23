@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
+#include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -46,7 +48,8 @@ int bsh_next_signal(void) {
   }
   return 0;
 }
-void bsh_forked(void) { home = getpid(); for (int i = 0; i < 65; i++) got[i] = 0; any = 0; }
+static void drop_seats(void);
+void bsh_forked(void) { drop_seats(); home = getpid(); for (int i = 0; i < 65; i++) got[i] = 0; any = 0; }
 /* how: 0 default, 1 ignore, 2 count */
 int bsh_signal(int s, int how) {
   struct sigaction a; memset(&a, 0, sizeof a); home = getpid();
@@ -95,6 +98,130 @@ long bsh_spawn(const char *path, char *const *argv, char *const *envp, const int
   if (p < 0) return -e;
   if (err) { int s; while (waitpid(p, &s, 0) < 0 && errno == EINTR) {} return -err; }
   return p;
+}
+
+/* Starts a program without waiting until it has begun, for pipelines and the background: several then begin side by side
+   on several processors. The new process shares the shell's memory until it has become the program, so it works on a
+   seat: a stack and copies of all it needs. The kernel sets `busy` to 0 when it no longer uses the memory. It makes
+   system calls only, because errno and libc's own state are the shell's. */
+enum { SEATS = 32, STACK = 16384, ROOM = 65536 };
+struct seat {
+  volatile int busy;
+  int flags, group, tty;
+  unsigned long n;
+  int ops[64];
+  const char *path, *head;
+  char **argv, **envp;
+  char data[ROOM];
+  _Alignas(16) char stack[STACK];
+};
+static struct seat *seats[SEATS];
+/* A forked shell has a copy of the seats, which nobody frees. */
+static void drop_seats(void) { memset(seats, 0, sizeof seats); }
+
+struct ksig { void (*fn)(int); unsigned long flags; void (*restorer)(void); unsigned long mask; };
+static void plain_signal(int s, void (*fn)(int)) {
+  struct ksig a = {fn, 0, 0, 0};
+  bsh_sys(SYS_rt_sigaction, s, (long)&a, 0, 8, 0, 0);
+}
+static void tell(const char *t) { unsigned long n = 0; while (t[n]) n++; bsh_sys(SYS_write, 2, (long)t, n, 0, 0, 0); }
+static const char *why(long e) {
+  switch (e) {
+    case EPERM: return "Operation not permitted\n"; case ENOENT: return "No such file or directory\n"; case EIO: return "Input/output error\n";
+    case E2BIG: return "Argument list too long\n"; case ENOMEM: return "Cannot allocate memory\n"; case EACCES: return "Permission denied\n";
+    case ENOTDIR: return "Not a directory\n"; case EINVAL: return "Invalid argument\n"; case ENFILE: return "Too many open files in system\n";
+    case EMFILE: return "Too many open files\n"; case ETXTBSY: return "Text file busy\n"; case ELOOP: return "Too many levels of symbolic links\n";
+    case EISDIR: return "Is a directory\n"; case EAGAIN: return "Resource temporarily unavailable\n"; case ENOEXEC: return "Exec format error\n";
+    case EBADF: return "Bad file descriptor\n"; default: return "Unknown error\n";
+  }
+}
+__attribute__((noreturn)) static void leave_with(int code) { for (;;) bsh_sys(SYS_exit_group, code, 0, 0, 0, 0, 0); }
+__attribute__((noreturn, used)) static void in_seat(struct seat *t) {
+  if (t->group >= 0) {
+    bsh_sys(SYS_setpgid, 0, t->group, 0, 0, 0, 0);
+    if (t->tty >= 0) { int g = t->group ? t->group : (int)bsh_sys(SYS_getpid, 0, 0, 0, 0, 0, 0); bsh_sys(SYS_ioctl, t->tty, TIOCSPGRP, (long)&g, 0, 0, 0); }
+    plain_signal(SIGTSTP, SIG_DFL); plain_signal(SIGTTIN, SIG_DFL); plain_signal(SIGTTOU, SIG_DFL);
+  }
+  if (t->flags & 1) plain_signal(SIGPIPE, SIG_DFL);
+  if (t->flags & 16) { plain_signal(SIGINT, SIG_DFL); plain_signal(SIGQUIT, SIG_DFL); plain_signal(SIGTERM, SIG_DFL); }
+  if (t->flags & 2) { plain_signal(SIGINT, SIG_IGN); plain_signal(SIGQUIT, SIG_IGN); }
+  for (unsigned long i = 0; i < t->n; i += 2) {
+    int from = t->ops[i], to = t->ops[i + 1];
+    long r = from < 0 ? 0 : from == to ? bsh_sys(SYS_fcntl, from, F_SETFD, 0, 0, 0, 0) : bsh_sys(SYS_dup2, from, to, 0, 0, 0, 0);
+    if (from < 0) bsh_sys(SYS_close, to, 0, 0, 0, 0, 0);
+    if (r < 0) { tell(t->head); tell(why(-r)); leave_with(126); }
+  }
+  if (t->flags & 8) {
+    struct ksig a;
+    for (int s = 1; s < 32; s++) if (bsh_sys(SYS_rt_sigaction, s, 0, (long)&a, 8, 0, 0) == 0 && a.fn == on_signal) plain_signal(s, SIG_DFL);
+  }
+  unsigned long none = 0;
+  bsh_sys(SYS_rt_sigprocmask, SIG_SETMASK, (long)&none, 0, 8, 0, 0);
+  char **argv = t->argv + 1;
+  long e = -bsh_sys(SYS_execve, (long)t->path, (long)argv, (long)t->envp, 0, 0, 0);
+  if (e == ENOEXEC) {
+    /* A script without #!: this shell runs it, unless it isn't text. */
+    char b[80]; int text = 1;
+    long f = bsh_sys(SYS_open, (long)t->path, O_RDONLY | O_CLOEXEC, 0, 0, 0, 0), k = f < 0 ? 0 : bsh_sys(SYS_read, f, (long)b, sizeof b, 0, 0, 0);
+    for (long i = 0; i < k && b[i] != '\n'; i++) if (!b[i]) text = 0;
+    if (!text) { tell(t->head); tell("cannot execute binary file: Exec format error\n"); leave_with(126); }
+    argv[0] = (char *)t->path;
+    e = -bsh_sys(SYS_execve, (long)"/proc/self/exe", (long)t->argv, (long)t->envp, 0, 0, 0);
+  }
+  tell(t->head);
+  if (e == ENOENT && bsh_sys(SYS_access, (long)t->path, 0, 0, 0, 0, 0) == 0) tell("cannot execute: required file not found\n");
+  else if (e == EACCES && bsh_sys(SYS_open, (long)t->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0, 0) >= 0) tell(why(EISDIR));
+  else tell(why(e));
+  leave_with(e == ENOENT ? 127 : 126);
+}
+static long begin(struct seat *t) {
+  long r;
+  register long tid __asm__("r10") = (long)&t->busy, tls __asm__("r8") = 0;
+  long *top = (long *)(t->stack + STACK - 32);
+  top[0] = (long)t;
+  __asm__ volatile("syscall\n\ttest %%rax, %%rax\n\tjnz 1f\n\txor %%ebp, %%ebp\n\tpop %%rdi\n\tand $-16, %%rsp\n\tcall *%[go]\n\tud2\n1:"
+    : "=a"(r) : "a"(SYS_clone), "D"((long)(CLONE_VM | CLONE_CHILD_CLEARTID | SIGCHLD)), "S"(top), "d"(0L), "r"(tid), "r"(tls), [go] "b"(in_seat) : "rcx", "r11", "memory");
+  return r;
+}
+static char *lay(struct seat *t, unsigned long *at, const char *s) {
+  unsigned long n = strlen(s) + 1;
+  if (*at + n > ROOM) return 0;
+  char *p = memcpy(t->data + *at, s, n); *at += n; return p;
+}
+static char **lay_all(struct seat *t, unsigned long *at, char *const *v, unsigned long first) {
+  unsigned long n = 0; while (v[n]) n++;
+  *at = (*at + 7) & ~7ul;
+  char **o = (char **)(t->data + *at);
+  if (*at + (first + n + 1) * 8 > ROOM) return 0;
+  *at += (first + n + 1) * 8;
+  for (unsigned long i = 0; i < n; i++) if (!(o[first + i] = lay(t, at, v[i]))) return 0;
+  o[first + n] = 0;
+  return o;
+}
+/* As bsh_spawn, but answers at once. `head` begins the message if it fails, `zero` is the shell's $0. */
+long bsh_start(const char *path, char *const *argv, char *const *envp, const int *ops, unsigned long n, int flags, int group, int tty, const char *head, const char *zero) {
+  struct seat *t = 0;
+  static int off;
+  for (int i = 0; n <= 64 && !off && i < SEATS; i++) {
+    if (!seats[i]) {
+      void *m = mmap(0, sizeof(struct seat), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (m == MAP_FAILED) break;
+      seats[i] = m;
+    }
+    if (!seats[i]->busy) { t = seats[i]; break; }
+  }
+  unsigned long at = 0;
+  if (!t || !(t->path = lay(t, &at, path)) || !(t->head = lay(t, &at, head)) || !(t->argv = lay_all(t, &at, argv, 1)) || !(t->argv[0] = lay(t, &at, zero)) || !(t->envp = lay_all(t, &at, envp, 0)))
+    return -EAGAIN;
+  memcpy(t->ops, ops, n * sizeof(int));
+  t->n = n; t->flags = flags; t->group = group; t->tty = tty;
+  unsigned long all = ~0ul, old;
+  bsh_sys(SYS_rt_sigprocmask, SIG_BLOCK, (long)&all, (long)&old, 8, 0, 0);
+  t->busy = 1;
+  long p = begin(t);
+  if (p < 0) { t->busy = 0; off = 1; } else if (group >= 0) bsh_sys(SYS_setpgid, p, group ? group : p, 0, 0, 0, 0);
+  bsh_sys(SYS_rt_sigprocmask, SIG_SETMASK, (long)&old, 0, 8, 0, 0);
+  return p < 0 ? -EAGAIN : p;
 }
 long bsh_fork(void) { pid_t p = fork(); if (p == 0) bsh_forked(); return p < 0 ? -errno : p; }
 

@@ -379,6 +379,10 @@ pub fn unset_var(mut sh: Sh, id: u32) -> bool needs { Sys } {
     n.mark = now.mark
     n.depth = now.depth
     n.flags = now.flags & (F_HOOK | F_LOCAL)
+    if (now.flags & F_LOCAL) != 0 && (now.flags & F_DECL) != 0 && now.depth == sh.depth {
+        // It stays the function's own, without a value.
+        n.flags |= F_DECL | (if (now.flags & F_TEMP) != 0 { now.flags & (F_TEMP | F_EXPORT) } else { 0 })
+    }
     // An unset local uncovers the variable of the caller, unless it belongs to the function that runs now.
     if (now.flags & F_LOCAL) != 0 && (now.depth != sh.depth || (now.flags & F_DECL) == 0) {
         let i = sh.saves.len()
@@ -408,13 +412,20 @@ pub fn unset_var(mut sh: Sh, id: u32) -> bool needs { Sys } {
 /// `local`: the variable as it was comes back when the function returns.
 pub fn make_local(mut sh: Sh, id: u32) needs { Sys } {
     let v = sh.vars[id.to_u64()]
-    if (v.flags & F_LOCAL) != 0 && v.depth == sh.depth { return }
+    if (v.flags & F_LOCAL) != 0 && v.depth == sh.depth {
+        // `v=1 f`, and f says `local v`: that is the same variable, with its value.
+        if (v.flags & F_TEMP) != 0 && (v.flags & F_DECL) == 0 {
+            touch(mut sh, id, true)
+            sh.vars[id.to_u64()].flags |= F_DECL
+        }
+        return
+    }
     sh.saves.push(Save { kind: SV_LOCAL, id, var: v, at: 0 })
     let n = NO_VAR
     n.flags = F_LOCAL | (v.flags & F_HOOK)
     n.depth = sh.depth
     n.mark = sh.virt
-    if sh.o.localvar_inherit {
+    if sh.o.localvar_inherit || (v.flags & F_TEMP) != 0 {
         n.val = sh.heap.dup(v.val)
         n.flags = v.flags | F_LOCAL
         if v.arr != NONE { n.arr = arr_clone(mut sh, v.arr) }

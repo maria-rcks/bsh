@@ -24,11 +24,11 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 223 of 223 |
+| Our own, `test/*.sh` | 234 of 234 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
-| Oils' spec files for bash's language | 2,525 of 2,609, a few more or less from run to run |
+| Oils' spec files for bash's language | 2,760 of 2,849, a few more or less from run to run |
 | One-liners like the ones people type, `bench/oneliners.txt` | 339 of 339 |
 | Real scripts in [the table](docs/numbers.md) | all |
 | Functions of git, bash-completion and others through `declare -f` | all of about 1,900 |
@@ -39,7 +39,7 @@ What the fuzzer still finds is nearly all the wording of errors for nonsense, mo
 
 ### Why Oils' cases differ
 
-Counted in a run with 91 differences:
+Counted in an earlier run, with 91 differences in 2,609 cases:
 
 | Cases | Cause |
 |---|---|
@@ -59,12 +59,14 @@ Where bash itself seems to be wrong, and bsh does what the script says:
 - Inside `$( )` bash writes the commands out again before it runs them. With a here-document inside a second `$( )`, or a `coproc`, that text is no longer the same, and bash runs something else. (`1<>file` in `$( )` opens standard input in bash; bsh copies that one.)
 - `${a[*]#x}` and `${a[*]%x}` with an empty `IFS` hold bytes in bash that nobody put there.
 - An unquoted `$*` with an empty `IFS`, in a `$( )` that is assigned to a variable, is one word in bash and several everywhere else.
+- After `v=1 f`, where `f` says `local -r v`, `v` stays read-only for good.
 - `readonly` with a wrong name as the last command of a pipeline, `$_` after `unset "a[1]"`, the ERR trap once more after `&` with `set -E`.
 
 Where bsh is different:
 
 - A formula that is wrong. bash counts while it reads, so `n++ + )` has already changed `n`, and with `set -u` an unset name in front of the mistake ends the script. bsh reads all of it first and changes nothing.
 - `readonly -p name` and `local -p name`, the texts of `wait -n` with something that isn't a job.
+- The message about a killed program in a function, a loop or `( )`: bash names other lines, and shows the whole `( )`. bsh names the line of the command.
 - `x=${a[*]:-y}` when `IFS` is empty and all elements are.
 - The exit code of a command in a pipeline whose reader has gone already: which of the two is faster decides between its own code and SIGPIPE, in bash too.
 

@@ -18,6 +18,14 @@ pub fn err_text(mut sh: Sh, t: [u8]) needs { Sys } {
 
 /// `name: line N: message`
 pub fn complain(mut sh: Sh, m: [u8]) needs { Sys } {
+    let b = message_head(sh)
+    b.push_bytes(m)
+    b.push_byte('\n')
+    err_text(mut sh, b)
+}
+
+/// `script: line 5: `
+pub fn message_head(sh: Sh) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     b.push_bytes(if sh.source == 0 { sh.zero.view_of() } else { sh.sources[sh.source.to_u64()].view_of() })
     if !sh.interactive {
@@ -25,9 +33,7 @@ pub fn complain(mut sh: Sh, m: [u8]) needs { Sys } {
         b.push_u64(sh.line.to_u64())
     }
     b.push_str(": ")
-    b.push_bytes(m)
-    b.push_byte('\n')
-    err_text(mut sh, b)
+    b
 }
 
 pub fn complain_name(mut sh: Sh, id: u32, m: str) needs { Sys } {
@@ -547,14 +553,59 @@ pub fn push_pid(mut m: std.bytes.Bytes, pid: i64) {
     m.push_bytes(n)
 }
 
+/// `Done`, `Exit 3` or `Killed`, filled up to the column where the command begins.
+priv fn push_end(mut m: std.bytes.Bytes, raw: i32) {
+    let s = std.bytes.Bytes.new()
+    if (raw & 0x7f) != 0 { s.push_str(signal_text(raw & 0x7f)) } else if raw == 0 { s.push_str("Done") } else {
+        s.push_str("Exit ")
+        s.push_i64((raw >> 8).to_i64())
+    }
+    m.push_bytes(s)
+    for _ in s.len()..(if s.len() < 24 { 24 } else { s.len() }) { m.push_byte(' ') }
+    if (raw & 0x80) != 0 { m.push_str("(core dumped) ") }
+}
+
+/// Of a program that was ended with SIGTERM, or with a signal the script has a trap for, bash says no more than that.
+priv fn short_word(mut sh: Sh, raw: i32) -> bool needs { Sys } {
+    let s = (raw & 0x7f).to_u64()
+    if sh.interactive || (s != 15 && (sh.traps.len() <= s || sh.traps[s] == NONE)) { return false }
+    let m = bytes_of(signal_text(raw & 0x7f))
+    m.push_byte('\n')
+    err_text(mut sh, m)
+    true
+}
+
+/// The same for a pipeline, all of whose commands are simple ones.
+pub fn say_pipe_killed(mut sh: Sh, n: u32, pids: Vec<i64>, raws: Vec<i32>, which: u64) needs { Sys } {
+    if sh.mute > 0 || short_word(mut sh, raws[which]) { return }
+    let m = std.bytes.Bytes.new()
+    let plain = true
+    for i in 0..pids.len() { if (sh.c.at(sh.c.at(n + 2 + i.to_u32())) & 0xff) != C_SIMPLE { plain = false } }
+    for i in 0..pids.len() {
+        if !plain && i != which { continue }
+        if m.len() > 0 { m.push_str("\n     ") }
+        push_pid(mut m, if pids[i] > 0 { pids[i] } else { sh.pid })
+        m.push_byte(' ')
+        push_end(mut m, raws[i])
+        let c = sh.c.at(n + 2 + i.to_u32())
+        if (sh.c.at(c) & 0xff) == C_SIMPLE {
+            if i > 0 && plain { m.push_str("| ") }
+            sh.cmd_unit = sh.unit
+            sh.cmd_at = sh.c.at(c + 6)
+            sh.cmd_len = sh.c.at(c + 7)
+            let t = command_shown(mut sh)
+            m.push_bytes(t)
+        }
+    }
+    complain(mut sh, m)
+}
+
 pub fn say_killed(mut sh: Sh, pid: i64, raw: i32) needs { Sys } {
+    if sh.mute > 0 || short_word(mut sh, raw) { return }
     let m = std.bytes.Bytes.new()
     push_pid(mut m, pid)
     m.push_byte(' ')
-    let s = signal_text(raw & 0x7f)
-    m.push_str(s)
-    for _ in s.len()..(if s.len() < 24 { 24 } else { s.len() }) { m.push_byte(' ') }
-    if (raw & 0x80) != 0 { m.push_str("(core dumped) ") }
+    push_end(mut m, raw)
     let c = command_shown(mut sh)
     m.push_bytes(c)
     complain(mut sh, m)

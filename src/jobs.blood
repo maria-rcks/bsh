@@ -775,6 +775,13 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if !sh.execfail && !sh.interactive { sh.jump = J_EXIT }
         return 127
     }
+    if p.len() > 0 && p.byte(0) != '/' {
+        // A script finds its own folder by $0, so it gets the whole path.
+        let whole = sh.cwd.clone()
+        if whole.len() == 0 || whole.byte(whole.len() - 1) != '/' { whole.push_byte('/') }
+        whole.push_bytes(p.view_of()[if p.view_of().starts_with(b"./") { 2u64 } else { 0u64 }..])
+        p = move whole
+    }
     if clear { for k in 0..sh.vars.len() { sh.vars[k].flags &= ~F_EXPORT } }
     sh.env_old = sh.env_old || clear
     if login && name.len() == 0 { name.push_bytes(arg(sh, i)) }
@@ -794,24 +801,22 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let c = cpath(p)
     let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
     if r == -8 {
-        let pid = run_as_script(mut sh, p, [], 0, -1, -1)
-        if pid > 0 {
-            let st = wait_for(mut sh, pid)
-            sh.jump = J_EXIT
-            return st
-        }
+        let _ = run_as_script(mut sh, p, [], -1, -1, -1)
     }
     let st: i32 = if r == -2 { 127 } else { 126 }
     let m = p.clone()
     m.push_str(": ")
-    m.push_str(error_text(-r))
+    let folder = r == -13 && stat_path(p, true).kind() == 0x4000
+    let why = if folder { "Is a directory" } else if r == -2 && stat_path(p, true).ok { "cannot execute: required file not found" } else { error_text(-r) }
+    m.push_str(why)
     complain(mut sh, m)
-    if r == -13 || r == -8 || r == -2 {
+    if r == -13 {
+        // bash says it twice.
         let b = bytes_of(b"exec: ")
         b.push_bytes(p)
         b.push_str(": cannot execute: ")
-        b.push_str(if r == -2 { "required file not found" } else if stat_path(p, true).kind() == 0x4000 { "Is a directory" } else { error_text(-r) })
-        let _ = b
+        b.push_str(why)
+        complain(mut sh, b)
     }
     if !sh.execfail && !sh.interactive { sh.jump = J_EXIT }
     st

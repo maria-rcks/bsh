@@ -155,6 +155,7 @@ pub const F_HOOK: u32 = 1024 // setting it changes the shell
 pub const F_DECL: u32 = 2048 // declared, perhaps without a value
 pub const F_LOCAL: u32 = 4096
 pub const F_FILLED: u32 = 8192 // an array that was given elements, perhaps none
+pub const F_TEMP: u32 = 16384 // set before a command, or a local that began as such a variable
 pub const F_SLOW: u32 = 0x6fe // anything that a plain assignment must look at
 
 @derive(Copy)
@@ -394,6 +395,8 @@ pub struct Sh {
     comp_opts: u32
     hung: bool // SIGHUP came: the prompt is over
     saved: u64 // how many lines of `past` are in the file
+    mute: u32 // no word about programs that were killed: inside $( ), and while a pipeline is waited for
+    raw: i32 // how the process ended that was last waited for, as the kernel says it
     words_of: u32 // a stage's own words are worked out before its subshell counts for BASH_SUBSHELL
     stage: bool // the next simple command is such a stage
     unbound: i32 // the exit code of an unset variable under `set -u`, whatever the command makes of it

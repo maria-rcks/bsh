@@ -75,7 +75,7 @@ def once(shell, text):
             try: left[os.path.relpath(q, d)] = open(q, 'rb').read() if os.path.isfile(q) else None
             except OSError: left[os.path.relpath(q, d)] = 'unreadable'
         for f in ds: left[os.path.relpath(os.path.join(r, f), d) + '/'] = None
-    fix = lambda b: re.sub(rb'\b\d{3,7}\b(?= (Killed|Terminated|Aborted|Segm|Hangup))', b'PID', b.replace(top.encode(), b'TOP'))
+    fix = lambda b: re.sub(rb'\b\d{3,7}\b(?= (Killed|Terminated|Aborted|Segm|Hangup|Done|Exit|User|Broken))', b'PID', b.replace(top.encode(), b'TOP'))
     shutil.rmtree(top, ignore_errors=True)
     return fix(o), fix(e), code, left
 
