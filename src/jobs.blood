@@ -248,6 +248,30 @@ pub fn add_job(mut sh: Sh, pid: i64, at: u32, len: u32) {
     sh.jobs.push(Job { pid, status: 0, done: false, text, num: num + 1, told: false, group: false })
 }
 
+/// Takes note of background programs that have ended, so that their numbers are free and `kill` no longer finds them.
+/// Each is asked for by its number: other children belong to a pipeline that is still at work.
+pub fn reap(mut sh: Sh) needs { Sys } {
+    for i in 0..sh.jobs.len() {
+        if sh.jobs[i].done { continue }
+        let st: [i32; 1] = [0]
+        let r = Sys.sc_wait(SYS_WAIT4, sh.jobs[i].pid, mut st, 1, 0)
+        if r > 0 { ended(mut sh, i, st[0]) } else if r == -10 {
+            sh.jobs[i].done = true
+            sh.jobs[i].status = 127
+        }
+    }
+}
+
+priv fn ended(mut sh: Sh, i: u64, raw: i32) needs { Sys } {
+    sh.jobs[i].done = true
+    sh.jobs[i].status = status_of(raw)
+    let sig = raw & 0x7f
+    if sig != 0 && sig != 2 && sig != 13 && sig != 15 {
+        let j = sh.jobs[i]
+        say_job_killed(mut sh, j.pid, raw, j)
+    }
+}
+
 /// Waits for one child, any if `pid` is -1. Answers its number, or 0 when a trap has to run first, or -1.
 priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
     let st: [i32; 1] = [0]
@@ -255,15 +279,7 @@ priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
     if r == -4 { return 0 }
     if r < 0 { return -1 }
     for i in 0..sh.jobs.len() {
-        if sh.jobs[i].pid == r {
-            sh.jobs[i].done = true
-            sh.jobs[i].status = status_of(st[0])
-            let sig = st[0] & 0x7f
-            if sig != 0 && sig != 2 && sig != 13 && sig != 15 && pid != -1 {
-                let j = sh.jobs[i]
-                say_job_killed(mut sh, r, st[0], j)
-            }
-        }
+        if sh.jobs[i].pid == r && !sh.jobs[i].done { ended(mut sh, i, st[0]) }
     }
     r
 }
@@ -444,15 +460,11 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         // A subshell still lists the jobs of its parent.
         sh.jobs = std.mem.replace(mut sh.old_jobs, [])
     }
+    if !sh.real || sh.jobs.len() > 0 { reap(mut sh) }
     let last: u64 = 0
     let before: u64 = 0
     for k in 0..sh.jobs.len() {
         if sh.jobs[k].told { continue }
-        let st: [i32; 1] = [0]
-        if !sh.jobs[k].done && Sys.sc_wait(SYS_WAIT4, sh.jobs[k].pid, mut st, 1, 0) > 0 {
-            sh.jobs[k].done = true
-            sh.jobs[k].status = status_of(st[0])
-        }
         before = last
         last = k + 1
     }
@@ -541,6 +553,7 @@ pub fn kill(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     if i < end && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
     settle(mut sh)
+    reap(mut sh)
     let st: i32 = 0
     while i < end {
         let t = bytes_of(arg(sh, i))

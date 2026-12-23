@@ -25,3 +25,9 @@ false; for i in 1; do echo $?; done; if false; then :; else echo $?; fi; false; 
 ### prefixes and suffixes that are empty
 x=; echo "${x/#/pre}" "${x/%/post}" "${x/*/none}"; x=ab; echo "${x/#/pre}" "${x/%/post}" "${x//b/}" "${x/a*/[&]}"
 e=; for q in "${u/#/pre}" "${u/%/post}" "${u/*/none}" "${u//*/all}" "${e/*/none}" "${e//*/all}" "${e/a/b}" "${e/#*/x}" "${e/#a/y}"; do echo "[$q]"; done; a=("" b); echo "${a[@]/*/z}"; set -- ""; echo "${@/*/z}" "${1/*/z}" "${2/*/z}"; echo [${u/*/z}] [${e/*/z}]
+### a background program that has ended is gone
+sleep 0.05 & p=$!; sleep 0.3; kill -0 $p 2>/dev/null; echo $?; wait $p; echo $?; (exit 5) & p=$!; sleep 0.2; ! kill $p 2>/dev/null; echo $?; wait $p; echo $?
+### waiting with kill -0
+sleep 0.2 & p=$!; n=0; while kill -0 $p 2>/dev/null; do sleep 0.05; n=$((n+1)); [ $n -gt 60 ] && break; done; [ $n -lt 60 ]; echo $?; wait $p; echo $?
+### background programs beside a pipeline
+sleep 0.05 & (exit 3) | while read x; do :; done; echo ${PIPESTATUS[@]}; (sleep 0.1; exit 4) | { /bin/true; /bin/true; cat; }; echo ${PIPESTATUS[@]}; wait; echo $?

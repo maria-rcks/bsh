@@ -879,6 +879,7 @@ priv fn plan_bad(mut sh: Sh, p: Plan, r: u32, fd: i64) needs { Sys } {
 priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) needs { Sys } {
     settle(mut sh)
     sync_in(mut sh)
+    if sh.jobs.len() > 0 && !sh.nowait { reap(mut sh) }
     let p = Plan { ops: [], opened: [] }
     if sh.background && sh.pin < 0 {
         let f = open_at(b"/dev/null", 0)
