@@ -24,8 +24,16 @@ pub fn set_get(o: Options, i: u64) -> bool {
 }
 pub fn set_put(mut o: Options, i: u64, v: bool) {
     match i {
-        0 => o.allexport = v, 1 => o.braces = v, 2 => o.emacs = v, 3 => o.errexit = v, 4 => o.errtrace = v, 5 => o.functrace = v, 6 => o.hashall = v, 7 => o.histexpand = v, 8 => o.history = v, 9 => o.ignoreeof = v, 11 => o.keyword = v, 12 => o.monitor = v, 13 => o.noclobber = v,
-        14 => o.noexec = v, 15 => o.noglob = v, 17 => o.notify = v, 18 => o.nounset = v, 19 => o.onecmd = v, 20 => o.physical = v, 21 => o.pipefail = v, 22 => o.posix = v, 23 => o.privileged = v, 24 => o.verbose = v, 25 => o.vi = v, 26 => o.xtrace = v, _ => {}
+        0 => o.allexport = v, 1 => o.braces = v, 2 => {
+            o.emacs = v
+            if v { o.vi = false }
+        }
+        3 => o.errexit = v, 4 => o.errtrace = v, 5 => o.functrace = v, 6 => o.hashall = v, 7 => o.histexpand = v, 8 => o.history = v, 9 => o.ignoreeof = v, 11 => o.keyword = v, 12 => o.monitor = v, 13 => o.noclobber = v,
+        14 => o.noexec = v, 15 => o.noglob = v, 17 => o.notify = v, 18 => o.nounset = v, 19 => o.onecmd = v, 20 => o.physical = v, 21 => o.pipefail = v, 22 => o.posix = v, 23 => o.privileged = v, 24 => o.verbose = v, 25 => {
+            o.vi = v
+            if v { o.emacs = false }
+        }
+        26 => o.xtrace = v, _ => {}
     }
 }
 /// The option behind a letter such as the e of `set -e`.

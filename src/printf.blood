@@ -21,7 +21,7 @@ pub fn echo(mut sh: Sh, am: u64) -> i32 {
         let s = sh.args[i]
         if escapes {
             let stop = false
-            echo_text(mut sh.out, sh.tmp.view_of()[s.at..s.at + s.len], mut stop)
+            echo_text(mut sh.out, sh.tmp.view_of()[s.at..s.at + s.len], mut stop, false)
             if stop { return 0 }
         } else { sh.out.push_bytes(sh.tmp.view_of()[s.at..s.at + s.len]) }
         i += 1
@@ -30,8 +30,8 @@ pub fn echo(mut sh: Sh, am: u64) -> i32 {
     0
 }
 
-/// The escapes of echo -e and printf %b. \c stops all output.
-pub fn echo_text(mut o: std.bytes.Bytes, s: [u8], mut stop: bool) {
+/// The escapes of echo -e and, with `all`, printf %b, which also knows \141 without a 0. \c stops all output.
+pub fn echo_text(mut o: std.bytes.Bytes, s: [u8], mut stop: bool, all: bool) {
     let i: u64 = 0
     while i < s.len() {
         let ch = s[i]
@@ -45,9 +45,9 @@ pub fn echo_text(mut o: std.bytes.Bytes, s: [u8], mut stop: bool) {
             stop = true
             return
         }
-        if d == '0' {
+        if d == '0' || (all && d >= '1' && d <= '7') {
             let v: u32 = 0
-            i += 2
+            i += if d == '0' { 2 } else { 1 }
             let n: u64 = 0
             while n < 3 && i < s.len() && s[i] >= '0' && s[i] <= '7' {
                 v = v * 8 + (s[i] - '0').to_u32()
@@ -127,13 +127,13 @@ priv fn next_number(mut sh: Sh, mut p: Printer, signed: bool) -> i64 needs { Sys
         complain_at(mut sh, "printf", b, if base == 8 && i < b.len() && is_digit(b[i]) { ": invalid octal number" } else if base == 16 { ": invalid hex number" } else { ": invalid number" })
         p.bad = true
     }
-    if over || (v > 0x7fff_ffff_ffff_ffff && minus && v != 0x8000_0000_0000_0000) {
-        complain_at(mut sh, "printf", b, ": Numerical result out of range")
-        v = if minus { 0x8000_0000_0000_0000 } else if signed { 0x7fff_ffff_ffff_ffff } else { std.u64.MAX }
+    if over || (signed && v > 0x7fff_ffff_ffff_ffff && minus && v != 0x8000_0000_0000_0000) {
+        complain_at(mut sh, "printf: warning", b, ": Numerical result out of range")
+        v = if minus && signed { 0x8000_0000_0000_0000 } else if signed { 0x7fff_ffff_ffff_ffff } else { std.u64.MAX }
         return v.to_i64()
     }
     if signed && !minus && v > 0x7fff_ffff_ffff_ffff {
-        complain_at(mut sh, "printf", b, ": Numerical result out of range")
+        complain_at(mut sh, "printf: warning", b, ": Numerical result out of range")
         return std.i64.MAX
     }
     let r = v.to_i64()
@@ -304,7 +304,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                     let t = next_text(sh, mut p)
                     let x = std.bytes.Bytes.new()
                     let stop = false
-                    echo_text(mut x, t, mut stop)
+                    echo_text(mut x, t, mut stop, true)
                     put_text(mut o, f, x)
                     p.stop = stop
                 }

@@ -287,7 +287,10 @@ pub fn change_case(mut out: std.bytes.Bytes, b: [u8], up: bool, all: bool) {
 
 /// What the shell itself has to do when a variable changes.
 pub fn hook(mut sh: Sh, id: u32) needs { Sys } {
-    if id == V_IFS { set_ifs(mut sh) } else if id == V_PATH {
+    if id == V_IFS {
+        set_ifs(mut sh)
+        if sh.utf8 && !std.bytes.is_ascii(sh.heap.view(sh.vars[id.to_u64()].val)) { let _ = refuse(mut sh, "an IFS that isn't ASCII") }
+    } else if id == V_PATH {
         for i in 0..sh.paths.len() { sh.paths[i].clear() }
     } else if id == V_LANG || id == V_LC_ALL || id == V_LC_CTYPE || id == V_COLLATE {
         locale_warning(mut sh, id)

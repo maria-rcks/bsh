@@ -179,7 +179,11 @@ priv fn empty_arr(mut sh: Sh) -> u32 {
 priv fn push_list(mut sh: Sh, l: List, all: bool, quoted: bool, f: Fx, n: u32) needs { Sys } {
     for i in 0..l.n {
         if i > 0 {
-            if f.on && (all || !quoted) { note(mut sh, f, MK_BREAK) } else if all && !f.on {
+            if f.on && !quoted && !sh.ifs_none && (sh.ifs[sh.ifs_first.to_u64()] & 2) != 0 {
+                // Joined by a separator that isn't a blank, and split there again: empty ones stay.
+                sh.tmp.push_byte(sh.ifs_first)
+                marks(mut sh, f, MK_EXP)
+            } else if f.on && (all || !quoted) { note(mut sh, f, MK_BREAK) } else if all && !f.on {
                 sh.tmp.push_byte(' ')
             } else {
                 if !sh.ifs_none { sh.tmp.push_byte(sh.ifs_first) }
@@ -631,6 +635,12 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
         let star = if k == K_VAR { sub == SUB_JOIN } else { which == '*' }
         have = l.n > 0
         filled = l.n > 1
+        if star && sh.ifs_none && l.n > 1 {
+            // "$*" with nothing in between is empty when all of them are.
+            for i in 0..l.n { push_item(mut sh, l, i) }
+            filled = sh.tmp.len() > s
+            sh.tmp.truncate(s)
+        }
         if l.n == 1 {
             push_item(mut sh, l, 0)
             filled = sh.tmp.len() > s
@@ -727,7 +737,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
                 unbound_text(mut sh, m)
                 return
             }
-            if op == O_CUT { cut_text(mut sh, n, s) } else if have || op != O_AT {
+            if op == O_CUT { cut_text(mut sh, n, s) } else if !have && op >= O_REP && op <= O_REPE { } else if have || op != O_AT {
                 let none = List { kind: L_ONE, arr: if k == K_VAR { which } else { NONE }, places: [], from: 0, n: 1 }
                 apply_op(mut sh, n, s, none, 0)
             } else if op == O_AT && k == K_VAR && (w == 'a' || w == 'A') {
@@ -979,6 +989,7 @@ priv fn replace(mut sh: Sh, n: u32, s: u64) needs { Sys } {
                 if hit { put_replacement(mut o, w, v[v.len() - cut..], amp) }
             }
         } else {
+            if v.len() == 0 && matches(p, v, m) { put_replacement(mut o, w, v, amp) }
             while at < v.len() {
                 let .Some(hit) = find_match(p, v, at, m) else { break }
                 o.push_bytes(v[at..hit.0])

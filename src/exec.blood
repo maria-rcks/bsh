@@ -212,9 +212,10 @@ pub fn number_of(t: [u8]) -> i64 {
     v
 }
 
-priv fn bad_fd(mut sh: Sh, n: i64) needs { Sys } {
+priv fn bad_fd(mut sh: Sh, r: u32, n: i64) needs { Sys } {
     let m = std.bytes.Bytes.new()
-    m.push_i64(n)
+    // A word that had to be expanded is shown as it was written.
+    if sh.c.at(r + 4) > 0 && (sh.c.at(sh.c.at(r + 2)) & 0xff) != W_LIT { m.push_bytes(sh.c.lit(sh.c.at(r + 3), sh.c.at(r + 4))) } else { m.push_i64(n) }
     m.push_str(": Bad file descriptor")
     complain(mut sh, m)
 }
@@ -234,10 +235,11 @@ priv fn soft_redirect(mut sh: Sh, first: u32, n: u32, mut opened: Vec<i64>) -> b
         if op == R_DUPIN || op == R_DUPOUT {
             let (from, _) = dup_source(mut sh, r)
             if from == -3 { return false }
+            if from == fd.to_i64() { continue }
             if from != -2 {
                 let real = if from == -1 { -3 } else if from == 1 { sh.ofd } else if from == 2 { sh.efd } else if from == 0 { sh.ifd } else { from }
                 if real > 2 && !fd_open(real) {
-                    bad_fd(mut sh, from)
+                    bad_fd(mut sh, r, from)
                     return false
                 }
                 point(mut sh, fd, real)
@@ -273,6 +275,7 @@ pub fn redirect(mut sh: Sh, first: u32, n: u32, keep: bool) -> bool needs { Sys 
         if op == R_DUPIN || op == R_DUPOUT {
             let (from, move_it) = dup_source(mut sh, r)
             if from == -3 { return false }
+            if from == fd && !named { continue }
             if from != -2 {
                 if named {
                     if from == -1 {
@@ -289,7 +292,7 @@ pub fn redirect(mut sh: Sh, first: u32, n: u32, keep: bool) -> bool needs { Sys 
                 }
                 if from == 1 && sh.ofd == -1 { if !go_real(mut sh) { return false } }
                 if from >= 0 && !fd_open(from) {
-                    bad_fd(mut sh, from)
+                    bad_fd(mut sh, r, from)
                     return false
                 }
                 if from == fd { continue }
@@ -598,7 +601,15 @@ pub fn process_file(mut sh: Sh, body: u32, into: bool) needs { Sys } {
         close_fd(p[0].to_i64())
         close_fd(p[1].to_i64())
         sh.o.errexit = false
-        run(mut sh, body, true)
+        if simple_read(sh, body) {
+            let f = open_target(mut sh, sh.c.at(body + 8))
+            let b = std.bytes.Bytes.new()
+            while f >= 0 && read_more(f, mut b, 65536) > 0 {
+                if write_all(1, b) < 0 { break }
+                b.clear()
+            }
+            sh.status = if f < 0 { 1 } else { 0 }
+        } else { run(mut sh, body, true) }
         leave_process(mut sh)
     }
     close_fd((if into { p[0] } else { p[1] }).to_i64())
@@ -813,11 +824,12 @@ priv fn plan_redirects(mut sh: Sh, mut p: Plan, first: u32, n: u32) -> bool need
         if op == R_DUPIN || op == R_DUPOUT {
             let (from, move_it) = dup_source(mut sh, r)
             if from == -3 { return false }
+            if from == fd.to_i64() { continue }
             if from != -2 {
                 if from >= 0 {
                     let real = plan_find(p, from)
                     if real < 0 || (from > 2 && real == from && !fd_open(from)) || (from <= 2 && real == from && !fd_open(from)) {
-                        plan_bad(mut sh, p, from)
+                        plan_bad(mut sh, p, r, from)
                         return false
                     }
                 }
@@ -855,11 +867,11 @@ priv fn plan_redirects(mut sh: Sh, mut p: Plan, first: u32, n: u32) -> bool need
 }
 
 /// Says that a descriptor isn't open, where the program's own errors would go.
-priv fn plan_bad(mut sh: Sh, p: Plan, fd: i64) needs { Sys } {
+priv fn plan_bad(mut sh: Sh, p: Plan, r: u32, fd: i64) needs { Sys } {
     let e = sh.efd
     let err = plan_find(p, 2)
     if err != 2 { sh.efd = if err < 0 { -3 } else { err } }
-    bad_fd(mut sh, fd)
+    bad_fd(mut sh, r, fd)
     sh.efd = e
 }
 
@@ -1002,6 +1014,10 @@ priv fn start_failed(mut sh: Sh, file: [u8], e: i64, am: u64) needs { Sys } {
 // Commands
 
 pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
+    if sh.turned {
+        run_turned(mut sh, n)
+        return
+    }
     let head = sh.c.at(n)
     match head & 0xff {
         C_SIMPLE => run_simple(mut sh, n, tail)
@@ -1027,9 +1043,9 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             run(mut sh, sh.c.at(n + 2), tail)
         }
         C_NOT => {
-            sh.quiet += 1
+            sh.turned = true
             run(mut sh, sh.c.at(n + 1), false)
-            sh.quiet -= 1
+            sh.turned = false
             if sh.jump != 0 { return }
             settle(mut sh)
             sh.status = if sh.status == 0 { 1 } else { 0 }
@@ -1048,7 +1064,10 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         C_FOR => for_loop(mut sh, n)
         C_CFOR => count_loop(mut sh, n)
         C_CASE => case_of(mut sh, n, tail)
-        C_GROUP => run(mut sh, sh.c.at(n + 1), tail)
+        C_GROUP => {
+            sh.spare = false
+            run(mut sh, sh.c.at(n + 1), tail)
+        }
         C_SUB => {
             let v = enter(mut sh)
             run(mut sh, sh.c.at(n + 1), true)
@@ -1109,6 +1128,23 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         C_SELECT => select(mut sh, n)
         _ => run_coproc(mut sh, n)
     }
+}
+
+/// The command after `!`. When `set -e` is on already, nothing inside it ends the shell. When a function turns it on
+/// itself, only the status that is turned around doesn't count.
+priv fn run_turned(mut sh: Sh, n: u32) needs { Sys } {
+    sh.turned = false
+    let k = sh.c.at(n) & 0xff
+    let inner = k == C_GROUP || (k == C_SIMPLE && sh.c.at(n + 2) != NONE && sh.c.names[sh.c.at(n + 2).to_u64()].func != NONE)
+    if !inner || sh.quiet > 0 || sh.o.errexit {
+        sh.quiet += 1
+        run(mut sh, n, false)
+        sh.quiet -= 1
+        return
+    }
+    sh.spare = true
+    run(mut sh, n, false)
+    sh.spare = false
 }
 
 priv fn one_status(mut sh: Sh) {
@@ -1699,6 +1735,8 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.cmd_len = sh.c.at(n + 7)
     }
     if sh.debug && !sh.nowait { debug_trap(mut sh) }
+    let spare = sh.spare
+    sh.spare = false
     let tm = sh.tmp.len()
     let am = sh.args.len()
     let procs = sh.procs.len()
@@ -1762,7 +1800,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     if sh.jump != 0 { return }
     if sh.nowait || sh.background { return }
     one_status(mut sh)
-    check(mut sh)
+    if !spare { check(mut sh) }
 }
 
 /// Words that expanded to nothing: the assignments last, and redirections are only opened.
@@ -1826,7 +1864,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         if nr > 0 && !redirect(mut sh, redirs, nr, !fun && b == B_EXEC && (sh.args.len() == am + 1 || (sh.args.len() == am + 2 && std.bytes.eq(arg(sh, am + 1), b"--")))) {
             if sh.jump == 0 {
                 sh.status = 1
-                if b == B_EXEC && !fun && !sh.interactive { sh.jump = J_EXIT }
+                if b == B_EXEC && !fun && !sh.interactive && sh.o.posix { sh.jump = J_EXIT }
             }
         } else if later && !assign_for(mut sh, n, ns) { } else if fun { call(mut sh, id, am) } else {
             let st = builtin(mut sh, b, am, tail)

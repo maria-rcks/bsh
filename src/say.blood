@@ -106,6 +106,10 @@ pub fn quote_ansi(mut o: std.bytes.Bytes, b: [u8]) {
 
 /// '..', with a quote inside written as '\''
 pub fn quote_single(mut o: std.bytes.Bytes, b: [u8]) {
+    if b.len() == 1 && b[0] == '\'' {
+        o.push_str("\\'")
+        return
+    }
     o.push_byte('\'')
     for ch in b { if ch == '\'' { o.push_str("'\\''") } else { o.push_byte(ch) } }
     o.push_byte('\'')

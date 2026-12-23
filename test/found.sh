@@ -1,0 +1,27 @@
+### exec with a redirection that fails goes on
+exec 5>/nope/x; echo $?; echo x >&5; echo still; exec 5<nofile || echo caught
+### a descriptor onto itself
+: 3>&3; echo $?; : 3>&3-; echo $?; echo hi 1>&1; fd=77; echo no >&$fd; echo $?; cat 7<&7 </dev/null; echo $?
+### set -e and !
+set -e; f() { false; echo "after false"; }; ! true; echo a; ! { true; }; echo b; ! f; echo not reached
+### set -e, ! and a tested function
+set -e; f() { false; echo in; }; if ! f; then echo x; else echo y; fi; ! (false); echo c; ! f || echo d; echo e
+### set -e that a function turns on itself
+f() { set -e; echo $-; false; echo in; }; (! f; echo out); echo $?; (if f; then echo y; fi; echo z); echo $?; g() { set +e; set -e; false; echo g; }; set -e; ! g; echo out; trap 'echo E' ERR; ! false; h() { false; echo h; }; ! h; echo end
+### empty arguments and separators
+set -- one '' two; IFS=:; for i in $*; do echo "<$i>"; done; for i in $@; do echo "[$i]"; done; IFS=; for i in $*; do echo "($i)"; done; set -- '' ''; echo "${*:-none}" "${@:-none}"; unset IFS; for i in $*; do echo no; done
+### kill in the background
+sleep 5 & kill $!; wait $!; echo $?; sleep 5 & kill -9 $!; wait $!; echo $?
+### a file through a process
+echo FOO >foo; cat <(<foo); tr A-Z a-z < <(<foo); echo $(<foo) "$(< foo)"
+### printf's numbers and octals
+printf '%b|' '\141' '\0141' '\1419' 'a\cb'; printf '%u\n' -5; printf '%d\n' 99999999999999999999; echo $?; printf '%d\n' ''; echo $?
+### a lone quote
+x="'"; echo ${x@Q}; set -x; echo "'" '"' "it's"
+### values before changes in arithmetic
+n=2; echo $((++n*${n})) $n; n=2; echo $((n|=++n>>7)); c=0; echo $((c-=--c)); (( (n) ++ )); n=5; echo $((-n**2)) $((n--)) $((--n))
+### $? in the branches
+false; for i in 1; do echo $?; done; if false; then :; else echo $?; fi; false; case a in a) echo $?;; esac; false; case a in b) ;; esac; echo $?; false; case a in a) ;; esac; echo $?
+### prefixes and suffixes that are empty
+x=; echo "${x/#/pre}" "${x/%/post}" "${x/*/none}"; x=ab; echo "${x/#/pre}" "${x/%/post}" "${x//b/}" "${x/a*/[&]}"
+e=; for q in "${u/#/pre}" "${u/%/post}" "${u/*/none}" "${u//*/all}" "${e/*/none}" "${e//*/all}" "${e/a/b}" "${e/#*/x}" "${e/#a/y}"; do echo "[$q]"; done; a=("" b); echo "${a[@]/*/z}"; set -- ""; echo "${@/*/z}" "${1/*/z}" "${2/*/z}"; echo [${u/*/z}] [${e/*/z}]

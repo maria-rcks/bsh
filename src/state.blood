@@ -346,6 +346,8 @@ pub struct Sh {
     typed: u64 // lines at the prompt
     cut: bool // Ctrl+C ended a command
     norc: bool
+    turned: bool // the next command comes after `!`
+    spare: bool // the status of the command that begins now doesn't count for `set -e`
     console: i64 // the device typed at when it has no terminal calls, or 0
     job_texts: std.bytes.Bytes // each after its length
     locale_new: bool

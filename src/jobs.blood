@@ -259,7 +259,7 @@ priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
             sh.jobs[i].done = true
             sh.jobs[i].status = status_of(st[0])
             let sig = st[0] & 0x7f
-            if sig != 0 && sig != 2 && sig != 13 && pid != -1 {
+            if sig != 0 && sig != 2 && sig != 13 && sig != 15 && pid != -1 {
                 let j = sh.jobs[i]
                 say_job_killed(mut sh, r, st[0], j)
             }
