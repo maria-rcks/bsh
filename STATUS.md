@@ -2,6 +2,26 @@
 
 bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at a terminal shows a prompt with job control (Ctrl+C, Ctrl+Z, `fg`, `bg`, `jobs`, `%1`), history (`$HISTFILE`, `!!` and its relatives) the usual keys of readline's emacs mode, Ctrl+R included, and completion with Tab: commands, files, variables, users, and what `complete` defines. The package bash-completion works. `~/.inputrc` and vi mode are missing. The editor needs a terminal; with `TERM=dumb` or `--noediting` lines are read as the terminal gives them. The history is written when the shell ends, also by SIGHUP; `PROMPT_COMMAND='history -a'` writes every line at once. The file only grows, `$HISTFILESIZE` is ignored. It is young: don't trust it with a machine you need.
 
+## Known faults
+
+An independent check of a2e9a83 against bash 5.2.37 found these, and they aren't fixed yet. Don't use bsh as `/bin/sh`.
+
+- After `(cd a; (cd b))`, `$(pwd)` can be empty, so `rm -rf "$(pwd)"/*` would delete from `/`.
+- After `exec 3>&1`, a `read` from a pipe can end the script or print its input for ever. Debian packages that use `ucf` then install without their settings files, and apt reports no error.
+- With an `INT` trap, or at a prompt, Ctrl+C can let the commands after the interrupted one run.
+- When a subshell changes folder and the way back is closed, the script goes on in the wrong folder.
+- `set -n` doesn't stop commands, `local -` doesn't exist, and `set -e` misses some errors, such as a loop over a read-only name.
+- `{ exec 10>>file; } >>log` leaves the output in `file`.
+- `cat <fifo & echo x >fifo` hangs, and `read -t` can hang after a signal with a trap.
+- `${unset-$@}` splits its words again.
+- Aliases are ignored when the script comes from standard input.
+- `sh` mode differs from bash's POSIX mode: `. lib` runs `./lib`, for one.
+- `[ -s /dev/stdin ]` is false for a file.
+- `=~` works on bytes, also in `C.UTF-8`.
+- Some broken or very deep input crashes bsh, `${#` for one.
+- The memory of functions, traps and aliases that are defined again is never freed.
+- 12 files of git's own tests fail and 3 hang. They pass under bash and dash.
+
 ## Build
 
 ```sh
@@ -102,9 +122,9 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
 - an alias inside a here-document, a range such as `x{Z..a}y` that runs over a backquote
 - a function whose name holds an expansion, an `IFS` that isn't ASCII
-- sorting names or comparing words that aren't ASCII, in a locale with an order of its own such as `en_US.UTF-8`; in `C` and `C.UTF-8` everything works
+- sorting names or comparing words that aren't ASCII, in a locale with an order of its own such as `en_US.UTF-8`; in `C` and `C.UTF-8` everything but `=~` works
 
-`sh` mode follows bash's POSIX mode so far. dash's own answers haven't been compared.
+`sh` mode is meant to follow bash's POSIX mode, and [doesn't everywhere](#known-faults). dash's own answers haven't been compared.
 
 ## Measured
 
