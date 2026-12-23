@@ -252,7 +252,10 @@ pub fn element(mut sh: Sh, name: u32, sub: u32) -> Val needs { Sys } {
     }
     if sub >= SUB_JOIN { return elem_zero(sh, id) }
     let i = arith(mut sh, sh.c.at(sub + 2))
-    if sh.aerr { return UNSET }
+    if sh.aerr {
+        sh.far = true
+        return UNSET
+    }
     if keep { sh.rmw_at = i }
     if (v.flags & F_DYN) != 0 {
         let count = dyn_count(sh, id)
@@ -316,7 +319,10 @@ pub fn set_element(mut sh: Sh, id: u32, sub: u32, v: Val) -> bool needs { Sys } 
     }
     let e = sh.c.at(sub + 2)
     let i = if known { sh.rmw_at } else { arith(mut sh, e) }
-    if sh.aerr { return false }
+    if sh.aerr {
+        sh.far = true
+        return false
+    }
     let n = shaped(mut sh, f, v)
     if sh.aerr { return false }
     if i >= 0 && sh.vars[id.to_u64()].arr != NONE && (f & F_RO) == 0 {

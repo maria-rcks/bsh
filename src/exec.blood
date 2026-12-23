@@ -89,6 +89,11 @@ priv fn open_target(mut sh: Sh, r: u32) -> i64 needs { Sys } {
     let op = sh.c.at(r) & 0xff
     let mark = sh.tmp.len()
     let w = sh.c.at(r + 2)
+    if op == R_HERE && w != NONE && (sh.c.at(w) & 0xff) == W_BROKEN {
+        let m = bytes_of(sh.c.lit(sh.c.at(w + 1), sh.c.at(w + 2)))
+        complain(mut sh, m)
+        return -1
+    }
     if op == R_HERE || op == R_HERESTR {
         expand_text(mut sh, w)
         if sh.jump != 0 { return -1 }
@@ -395,6 +400,7 @@ priv fn leave(mut sh: Sh, v: Virt) needs { Sys } {
     sh.tmp.truncate(v.tmp)
     sh.args.truncate(v.args)
     sh.aerr = false
+    sh.far = false
     sh.words_of = v.words_of
     sh.stage = false
     let status = sh.status
@@ -1203,6 +1209,10 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             sh.where = NONE
             if sh.jump != 0 { return }
             if sh.aerr {
+                if sh.far {
+                    fail_line(mut sh)
+                    return
+                }
                 sh.aerr = false
                 sh.status = 1
             } else { sh.status = if v != 0 { 0 } else { 1 } }
@@ -1429,6 +1439,7 @@ priv fn count_loop(mut sh: Sh, n: u32) needs { Sys } {
     }
     sh.loops -= 1
     if sh.aerr {
+        if sh.far { fail_line(mut sh) }
         sh.aerr = false
         sh.status = 1
         return
@@ -1810,7 +1821,8 @@ priv fn index_key(mut sh: Sh, sub: u32) -> Key needs { Sys } {
         if t.len() == 0 { key.kind = KEY_EMPTY } else { key.x = arith_text(mut sh, t) }
     } else if is_empty(mut sh, w) { key.kind = KEY_EMPTY } else { key.x = arith(mut sh, sh.c.at(sub + 2)) }
     if sh.aerr && sh.jump == 0 {
-        sh.aerr = false
+        sh.far = true
+        fail_line(mut sh)
         key.kind = KEY_BAD
     }
     key
@@ -2761,6 +2773,14 @@ priv fn select(mut sh: Sh, n: u32) needs { Sys } {
         sh.tmp.truncate(tm)
         return
     }
+    if !is_name(sh.c.name(id)) {
+        complain_name_quoted(mut sh, id)
+        sh.args.truncate(am)
+        sh.tmp.truncate(tm)
+        sh.status = 1
+        check(mut sh)
+        return
+    }
     let end = sh.args.len()
     let count = end - am
     sh.status = 0
@@ -2777,7 +2797,7 @@ priv fn select(mut sh: Sh, n: u32) needs { Sys } {
         err_text(mut sh, t)
         let line = std.bytes.Bytes.new()
         if !read_line(mut sh, 0, mut line) {
-            err_text(mut sh, b"\n")
+            sh.out.push_byte('\n')
             sh.status = 1
             break
         }

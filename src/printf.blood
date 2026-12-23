@@ -462,6 +462,7 @@ pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         sh.where = was
         if sh.aerr {
             sh.heap.drop(v)
+            sh.far = true
             fail_line(mut sh)
             return 1
         }

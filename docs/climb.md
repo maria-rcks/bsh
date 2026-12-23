@@ -19,7 +19,7 @@ Start: commit 3d154dc on December 23, 2026, best of all twelve shells in 45 of 6
 | | the same, memory | 6.4 MB | 2.2 MB |
 | | loaded with `.`, memory | 6.7 MB | 2.6 MB |
 
-All but the first change are from a machine with 8 processors, old and new in turn, medians. dash took 25.5, 111, 26.1, 13.0, 70 and 9.3 ms there, and 4.4 MB. The table in [the numbers](numbers.md) hasn't been measured again yet.
+All but the first change are from a machine with 8 processors, old and new in turn, medians. dash took 25.5, 111, 26.1, 13.0, 70 and 9.3 ms there, and 4.4 MB.
 
 ## Tried and dropped
 

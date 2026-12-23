@@ -419,6 +419,7 @@ pub struct Sh {
     once_op: u32
     anchor: bool // the pattern that was worked out last begins with a # or % from an expansion
     virt_at: u64 // where the changes of the subshell at work begin in `saves`
+    far: bool // it was in a subscript or an integer variable: that ends eval's and sourced text too, up to the script's own line
     strict: bool // the error that ends this line also ends the shell under `set -e`; arithmetic errors don't
     return_at: u32 // the subshell that the RETURN trap was set in
     err_at: u32 // the function depth at which the ERR and DEBUG traps were set: functions called from there don't have them

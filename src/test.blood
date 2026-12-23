@@ -65,7 +65,7 @@ pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
         if r == NONE { return false }
         let v = get_key(mut sh, r, key)
         sh.heap.drop(key)
-        sh.aerr = false
+        if sh.aerr { fail_line(mut sh) }
         return v.tag != TAG_UNSET
     }
     if is_number(t) { return number_of(t).to_u64() <= sh.pos_n }

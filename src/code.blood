@@ -31,6 +31,7 @@ pub const C_COPROC: u32 = 22 // line, name, command
 pub const W_LIT: u32 = 1 // text, length
 pub const W_PARTS: u32 = 2 // n, parts
 pub const W_ASSIGN: u32 = 3 // an assignment as an argument of declare and its like
+pub const W_BROKEN: u32 = 4 // text, length: a here-document with a mistake in it, and what to say
 pub const WF_QUOTED: u32 = 1
 pub const WF_GLOB: u32 = 2 // an unquoted glob character in the text itself
 pub const WF_EXP: u32 = 4 // an unquoted expansion
@@ -146,11 +147,12 @@ pub struct Code {
     tracks: Vec<(u32, u32, u32)> // node, text, length
     low_ops: u64 // what lies below stays, whoever forgets the code of a line: a function was built there
     low_text: u64
+    bad_sub: u8 // what a subscript lacks that was read just now, such as a quote; else 0
     raw: Vec<(u32, u32, u32)> // node, from, to: only while a command is read to be printed
 }
 
 pub fn Code.new() -> Code {
-    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], track: false, tracks: [], low_ops: 0, low_text: 0, raw: [] }
+    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], track: false, tracks: [], low_ops: 0, low_text: 0, bad_sub: 0, raw: [] }
 }
 
 @overflow(wrap)

@@ -271,6 +271,7 @@ pub fn shaped(mut sh: Sh, f: u32, v: Val) -> Val needs { Sys } {
         let b = bytes_of(sh.heap.view(v))
         sh.heap.drop(v)
         let n = arith_text(mut sh, b)
+        if sh.aerr { sh.far = true }
         return Val { tag: TAG_INT, len: 0, x: n }
     }
     if (f & (F_LOWER | F_UPPER)) != 0 && v.tag >= TAG_BIG {
@@ -833,6 +834,7 @@ pub fn get_key(mut sh: Sh, id: u32, key: Val) -> Val needs { Sys } {
     push_val(mut b, sh.heap, key)
     if (v.flags & F_ASSOC) != 0 { return assoc_get(sh, v.arr, b) }
     let i = arith_text(mut sh, b)
+    if sh.aerr { sh.far = true }
     if v.arr == NONE { return if i == 0 { v.val } else { UNSET } }
     if i < 0 { i += arr_top(sh, v.arr) }
     arr_get(sh, v.arr, i)

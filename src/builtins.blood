@@ -495,6 +495,25 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         for f in sh.funcs { let _ = f }
         return if sh.funcs.len() > 0 { list_functions(mut sh, false) } else { 0 }
     }
+    // A letter that doesn't exist: nothing is switched, not even the letters before it.
+    let look = i
+    while look < sh.args.len() && arg(sh, look).len() > 1 && (arg(sh, look)[0] == '-' || arg(sh, look)[0] == '+') && !std.bytes.eq(arg(sh, look), b"--") {
+        let a = bytes_of(arg(sh, look))
+        for k in 1..a.len() {
+            let ch = a.byte(k)
+            if ch == 'o' {
+                look += 1
+                continue
+            }
+            if ch == 'r' { return refuse(mut sh, "set -r, the restricted shell") }
+            if letter_index(ch) is .None {
+                complain_at(mut sh, "set", [a.byte(0), ch], ": invalid option")
+                err_text(mut sh, b"set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]\n")
+                return 2
+            }
+        }
+        look += 1
+    }
     while i < sh.args.len() {
         let a = bytes_of(arg(sh, i))
         if std.bytes.eq(a, b"--") {
@@ -534,11 +553,6 @@ priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 continue
             }
             let .Some(x) = letter_index(ch) else {
-                let b = std.bytes.Bytes.new()
-                b.push_byte(a.byte(0))
-                b.push_byte(ch)
-                complain_at(mut sh, "set", b, ": invalid option")
-                err_text(mut sh, b"set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]\n")
                 return 2
             }
             if on && option_missing(x) { return refuse(mut sh, "set -k") }
@@ -696,9 +710,9 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 let key = subscript_text(mut sh, k)
                 let n = arith_text(mut sh, key)
                 if sh.aerr {
-                    sh.aerr = false
-                    st = 1
-                    continue
+                    sh.far = true
+                    fail_line(mut sh)
+                    return 1
                 }
                 if n < 0 {
                     n += arr_top(sh, sh.vars[to.to_u64()].arr)
@@ -1249,6 +1263,7 @@ priv fn let_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let t = bytes_of(arg(sh, i))
         v = arith_text(mut sh, t)
         if sh.aerr {
+            if sh.far { fail_line(mut sh) }
             sh.aerr = false
             return 1
         }

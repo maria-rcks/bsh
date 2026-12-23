@@ -97,6 +97,10 @@ pub struct Parse {
     in_list: bool = false // name=( )
     printed: bool = false // inside $( ), whose text bash writes out again before it runs it
     soft: bool = false // the mistake was in such a list: only its line is lost
+    in_sub: bool = false // it was a wrong token inside $( ) or <( )
+    open_list: bool = false // name=( never closes
+    open_sub: bool = false // $( doesn't
+    open_docs: Vec<(std.bytes.Bytes, u32, u32)> // here-documents without an end: the delimiter, and their first and last line
     wf: u32 = 0
     rop: u32 = 0
     rfd: u32 = 0
@@ -121,7 +125,7 @@ pub struct Parse {
     ends: Vec<u64> // where alias texts end that end in a blank: the next word may be an alias too
 }
 
-pub fn Parse.new(from: u64, to: u64, line: u32) -> Parse { Parse { pos: from, end: to, line, docs: [], extra: [], ends: [] } }
+pub fn Parse.new(from: u64, to: u64, line: u32) -> Parse { Parse { pos: from, end: to, line, docs: [], extra: [], ends: [], open_docs: [] } }
 
 priv fn fail_at(mut p: Parse, why: u32) -> u32 {
     if p.err == 0 {
@@ -131,6 +135,12 @@ priv fn fail_at(mut p: Parse, why: u32) -> u32 {
     NONE
 }
 
+priv fn sub_ran_out(mut c: Code, mut p: Parse) -> u32 {
+    let want = c.bad_sub
+    c.bad_sub = 0
+    ran_out(mut p, want, p.line)
+}
+
 /// The text ran out: ask for more of it, or say what is missing.
 priv fn ran_out(mut p: Parse, want: u8, line: u32) -> u32 {
     if p.err != 0 { return NONE }
@@ -138,6 +148,7 @@ priv fn ran_out(mut p: Parse, want: u8, line: u32) -> u32 {
     p.want = want
     let _ = fail_at(mut p, if want == 0 { PE_EOF } else { PE_MATCH })
     if want != 0 { p.eline = line }
+    if p.in_list { p.open_list = true }
     NONE
 }
 
@@ -523,21 +534,28 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if p.keep && p.err == 0 { c.raw.push((body | 0x8000_0000, from.to_u32(), p.from.to_u32())) }
     if p.err == 0 {
         if peek(mut c, mut p, s) != K_RP {
-            let _ = if p.tok == K_EOF { ran_out(mut p, ')', line) } else { unexpected(mut p) }
+            let _ = if p.tok == K_EOF {
+                p.open_sub = true
+                ran_out(mut p, ')', line)
+            } else { unexpected(mut p) }
         }
     }
     if p.err == PE_EOF {
+        p.open_sub = true
         p.err = PE_MATCH
         p.want = ')'
         p.eline = line
     }
+    if p.err != 0 && p.err != PE_MATCH && p.err != PE_MORE { p.in_sub = true }
     p.have = false
     p.wf = wf
     p.assign = assign
     p.in_list = in_list
     p.whole = whole
     p.printed = printed
-    p.docs = move docs
+    // `$(cat <<E)`: the text comes after the line, like that of a here-document outside.
+    let inner = std.mem.replace(mut p.docs, move docs)
+    if p.err == 0 { for d in inner { p.docs.push(Doc { redir: d.redir, delim: d.delim.clone(), quoted: d.quoted, strip: d.strip }) } }
     p.extra = move extra
     body
 }
@@ -714,8 +732,29 @@ priv fn dollar(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool) {
                 return
             }
         }
+        let twice = p.pos + 2 < p.end && s[p.pos + 2] == '('
+        let start = p.pos + 2
+        let first = p.line
+        let kids = c.kids.len()
         p.pos += 2
         let body = nested(mut c, mut p, s)
+        if p.err != 0 && p.err != PE_REFUSE && p.err != PE_MORE && p.err != PE_ALIAS && twice {
+            // What looked like $((..)) and isn't is read as commands only when it runs.
+            let close = skip_nested(s, start - 1, p.end)
+            if close > 0 {
+                c.kids.truncate(kids)
+                p.err = 0
+                p.want = 0
+                p.in_sub = false
+                p.open_sub = false
+                p.have = false
+                p.line = first + count_lines(s, start, close)
+                p.pos = close + 1
+                let at = c.keep(s[start..close])
+                c.kids.push(c.put4(P_LATE | q, at, (close - start).to_u32(), first))
+                return
+            }
+        }
         if p.err == 0 { c.kids.push(c.put2(P_CMD | q, body)) }
         return
     }
@@ -797,10 +836,15 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         if i < p.end && s[i] == '[' {
             let close = match_bracket(s, i, p.end)
             if close == 0 {
-                let _ = ran_out(mut p, '}', line)
+                // The brace may still close: then it's a mistake for when the line runs.
+                bad = true
+                close = i
+            }
+            if close <= i + 1 { bad = true } else { sub = subscript(mut c, s, i + 1, close) }
+            if c.bad_sub != 0 {
+                let _ = sub_ran_out(mut c, mut p)
                 return
             }
-            if close == i + 1 { bad = true } else { sub = subscript(mut c, s, i + 1, close) }
             i = close + 1
         }
     } else if i < p.end && is_digit(s[i]) {
@@ -909,7 +953,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
     }
     p.wf = wf
     if bad {
-        let close = brace_end(s, start + 1, p.end)
+        let close = wrong_end(s, start + 2, p.end)
         if close == 0 {
             let _ = ran_out(mut p, '}', line)
             return
@@ -943,6 +987,31 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
     c.ops.push(at)
     c.ops.push(len)
     c.kids.push(n)
+}
+
+/// The brace that closes a wrong ${ .. }: another ${ inside counts, a { alone doesn't.
+priv fn wrong_end(s: [u8], from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end {
+        let ch = s[i]
+        if ch == '}' { return i }
+        if ch == '\\' { i += 1 } else if ch == '\'' || ch == '"' || ch == '`' {
+            i += 1
+            while i < end && s[i] != ch {
+                if s[i] == '\\' && ch != '\'' { i += 1 }
+                i += 1
+            }
+            if i >= end { return 0 }
+        } else if ch == '$' && i + 1 < end && s[i + 1] == '{' {
+            i = wrong_end(s, i + 2, end)
+            if i == 0 { return 0 }
+        } else if ch == '$' && i + 1 < end && s[i + 1] == '(' {
+            i = skip_nested(s, i + 1, end)
+            if i == 0 { return 0 }
+        }
+        i += 1
+    }
+    0
 }
 
 priv fn brace_end(s: [u8], at: u64, end: u64) -> u64 { skip_nested(s, at, end) }
@@ -1250,7 +1319,10 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let sub_to: u64 = 0
     if s[i] == '[' {
         let close = match_bracket(s, i, p.end)
-        if close == 0 { return 0 }
+        if close == 0 {
+            let _ = ran_out(mut p, ']', p.line)
+            return 0
+        }
         sub_from = i + 1
         sub_to = close
         i = close + 1
@@ -1266,6 +1338,10 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let sub = NONE
     if sub_to > 0 {
         if sub_to == sub_from { flags |= AF_EMPTY } else { sub = subscript(mut c, s, sub_from, sub_to) }
+        if c.bad_sub != 0 {
+            let _ = sub_ran_out(mut c, mut p)
+            return 0
+        }
     }
     p.pos = i + 1
     if p.pos < p.end && s[p.pos] == '(' && (sub != NONE || (flags & AF_EMPTY) != 0) {
@@ -1306,11 +1382,19 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         }
         if p.pos < p.end && s[p.pos] == '[' {
             let close = match_bracket(s, p.pos, p.end)
+            if close == 0 {
+                p.open_list = true
+                return ran_out(mut p, ']', p.line)
+            }
             let j = close + 1
             let add = close > 0 && j + 1 < p.end && s[j] == '+' && s[j + 1] == '='
             if add { j += 1 }
             if close > p.pos + 1 && j < p.end && s[j] == '=' {
                 let sub = subscript(mut c, s, p.pos + 1, close)
+                if c.bad_sub != 0 {
+                    p.open_list = true
+                    return sub_ran_out(mut c, mut p)
+                }
                 p.pos = j + 1
                 let m = c.kids.len()
                 p.wf = 0
@@ -1330,7 +1414,10 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         if p.err != 0 { return NONE }
         if k == K_NL { continue() }
         if k == K_RP { break }
-        if k == K_EOF { return ran_out(mut p, ')', line) }
+        if k == K_EOF {
+            p.open_list = true
+            return ran_out(mut p, ')', line)
+        }
         if k != K_WORD { return unexpected(mut p) }
         c.kids.push(NONE)
         c.kids.push(p.word)
@@ -1344,6 +1431,12 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.have = false
     p.assign = assign
     p.in_list = false
+    if p.pos < p.end && !is_blank(s[p.pos]) && std.bytes.find_byte(b"\n;&|()<>", 0, 8, s[p.pos]) == 8 && !(s[p.pos] == '`' && p.other) {
+        p.err = PE_REFUSE
+        p.why = "text right behind name=( )"
+        p.eline = p.line
+        return NONE
+    }
     let n = ((c.kids.len() - mark) / 2).to_u32()
     let node = c.put2(A_LIST, n)
     c.take_kids(mark)
@@ -1375,6 +1468,18 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
                 p.line += 1
                 break
             }
+            if p.printed && s[a..nl].starts_with(d.delim) {
+                // `$(cat <<E .. E)`: inside $( ) the parenthesis may follow the delimiter.
+                let z = a + d.delim.len()
+                while z < nl && is_blank(s[z]) { z += 1 }
+                if z < nl && s[z] == ')' {
+                    p.open_docs.push((d.delim.clone(), first - 1, p.line))
+                    done = true
+                    whole = p.pos
+                    p.pos = z
+                    break
+                }
+            }
             let b = nl
             if !d.quoted {
                 while true {
@@ -1386,7 +1491,8 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
                 }
             }
             if d.strip { body.push_bytes(s[a..b]) } else { body.push_bytes(s[a..b]) }
-            if b < p.end { body.push_byte('\n') }
+            // A last line without an end gets one.
+            if b < p.end || b > a { body.push_byte('\n') }
             p.line += 1
             p.pos = if b < p.end { b + 1 } else { b }
         }
@@ -1394,6 +1500,7 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
             let _ = fail_at(mut p, PE_MORE)
             return
         }
+        if !done { p.open_docs.push((d.delim.clone(), first - 1, p.line - 1)) }
         if p.keep { c.raw.push((d.redir + 0x4000_0000, from.to_u32(), whole.to_u32())) }
         let node = NONE
         if d.quoted {
@@ -1410,12 +1517,28 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
                 q.err = PE_REFUSE
                 q.why = "an alias inside a here-document or backquotes"
             }
-            if q.err != 0 {
+            if q.err == PE_REFUSE {
                 p.err = q.err
                 p.want = q.want
                 p.eline = q.eline
                 p.why = q.why.clone()
                 return
+            }
+            if q.err != 0 {
+                // A mistake in the text is only one for the command that gets it.
+                let m = std.bytes.Bytes.new()
+                if q.in_sub || q.open_sub || (q.err == PE_MATCH && q.want != '}' && q.want != '`') {
+                    m.push_str("command substitution: line ")
+                    m.push_u64(q.eline.to_u64())
+                    m.push_str(if q.err == PE_MATCH { ": unexpected EOF while looking for matching `" } else { ": syntax error near unexpected token `" })
+                    if q.err == PE_MATCH { m.push_byte(q.want) } else { m.push_bytes(body.view_of()[q.from..q.pos]) }
+                    m.push_byte('\'')
+                } else {
+                    m.push_bytes(body)
+                    m.push_str(": bad substitution")
+                }
+                let at = c.keep(m)
+                node = c.put3(W_BROKEN, at, m.len().to_u32())
             }
         }
         c.ops[(d.redir + 2).to_u64()] = node
@@ -1750,7 +1873,7 @@ priv fn command(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if k == K_LP {
         if p.pos < p.end && s[p.pos] == '(' {
             let close = skip_nested(s, p.from, p.end)
-            if close == 0 && !p.last { return fail_at(mut p, PE_MORE) }
+            if close == 0 { return ran_out(mut p, ')', line) }
             if close > 0 && s[close - 1] == ')' && arith_closes(s, p.pos, close) {
                 let from = p.pos + 1
                 let e = arith_node(mut c, s, from, close - 1)
@@ -1957,7 +2080,8 @@ priv fn for_rest(mut c: Code, mut p: Parse, s: [u8], line: u32, select: bool) ->
     }
     if peek(mut c, mut p, s) != K_WORD || p.err != 0 { return unexpected(mut p) }
     let id = plain_name(mut c, p.word)
-    if id == NONE { return unexpected(mut p) }
+    // `for $x in ..`: a wrong name is only found when it runs.
+    if id == NONE { id = c.intern(s[p.from..p.pos]) }
     p.have = false
     if p.extra.len() > 0 { p.extra.clear() }
     let mark = c.kids.len()

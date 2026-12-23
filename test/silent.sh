@@ -570,3 +570,65 @@ echo 'f() { echo "$1"; }; g() { declare -f f; f hi; type g; }; trap g EXIT; echo
 
 ### functions of a large sourced file
 { for i in {1..900}; do echo "f$i() {"; echo '  local a="$1" b=${2:-none}'; echo '  if [ -n "$a" ] && [ "$b" != none ]; then echo "$FUNCNAME: $a" "$LINENO" "${BASH_SOURCE[0]}"; for x in one two; do case $x in one) echo 1;; *) : $((v+=1));; esac; done; else return 3; fi'; echo '}'; done; echo 'f1 a b; g() { cat <<X'; echo 'here $1'; echo X; echo '}'; echo 'g x; f3() { echo new; }; f3'; } >big; . ./big; f2 c d; f900 e f; f2 c d; g y; f3; declare -f f4 | head -4; type f5 | head -2; (f6 g h); x=$(f7 i j); echo "$x"; f8 k; echo $?; f9 l m | cat; export -f f10; bash -c 'f10 n o' | head -1; unset -f f11; f11; set -x; f12 1; set +x; . ./big >/dev/null; f2 p q; eval 'f13 r s'; trap 'f14 t u; f15 v' EXIT; caller; f16 w x & wait; set -m; f17 y z & wait; set +m; (exit 3); f900 q r
+
+### an error in a line of a sourced file or eval, and the lines after it
+printf 'x=abc; echo a\necho ${x:1:-9}; echo same\necho next $?\necho $((1/0))\necho ${a b}\nreadonly r=1; r=2\necho more $?\n' >s1; . ./s1; echo back $?; eval "$(cat s1)"; echo back $?; f() { . ./s1; echo in $?; }; f; (. ./s1; echo no); echo $?; x=$(. ./s1; echo no); echo "$x $?"; if . ./s1; then echo t; fi; for i in 1 2; do . ./s1 || echo or; done; g() { echo $((1/0)); echo no; }; printf 'g\necho after\n' >s2; . ./s2; echo $?; (set -e; . ./s1; echo z); echo $?
+
+### a wrong token inside $( ) of a sourced file ends the shell
+printf 'echo a\necho $(fi); echo same\necho next\n' >s1; (. ./s1; echo no); echo $?; (eval "$(cat s1)"; echo no); echo $?; printf 'echo a\ncat <(fi)\n' >s2; (. ./s2; echo no); echo $?; printf 'echo a\necho `fi`\necho on\n' >s3; . ./s3; echo $?; printf 'echo a\nfi\n' >s4; . ./s4; echo $?; . ./s1; echo no
+
+### the exit code of a script that ends inside quotes
+for p in true '(exit 4)' false; do for q in 'echo "a' "echo 'a" 'echo `a' 'echo $(a' 'echo ${a' 'echo $((1' '((1' '[[ a' 'if true' '(echo a' 'a=(1 2' 'a[1' '{ echo' 'x=$(echo "a' fi 'cat <' 'm=(["a b"=c)' 'echo "${#a[@}"'; do printf '%s\n%s\necho end\n' "$p" "$q" >s; /proc/$$/exe s 2>/dev/null; echo "$? $q"; done; done
+
+### a here-document without an end
+printf 'x=1; cat <<A; cat <<-"B"\none $x\nA\n\ttwo $x\nthree' >s; /proc/$$/exe s; printf 'cat <<A\none\n' >s; /proc/$$/exe s; . ./s; printf 'cat <<A; cat <<B\none\nB' >s; . ./s; x=$(printf 'cat <<X\nlast'); eval "$x"
+
+### set looks at all letters first
+set -e!; echo $-; false; set -eZ x; echo $- $#; set +e -u +Z; echo $-; set -e -Z y; echo $- $#; set -ue -o pipefail a b; echo $- $#
+
+### a mistake inside a here-document is one of its command only
+t() { printf '%s\n' "$@" >s; /proc/$$/exe s 2>/dev/null; echo "rc $?"; }
+t 'cat <<X' 'a $(fi) b' X 'echo on $?'; t 'cat <<X >o1; echo same' 'a $(echo q' X 'echo on $?'; ls o1 2>/dev/null; t 'cat <<X' 'a $(echo "q) b' X 'echo on $?'; t 'cat <<X' 'a ${x b' X 'echo on $?'; t 'cat <<X' 'a `echo b' X 'echo on $?'; t 'cat <<X' 'a $((1 b' X 'echo on $?'; t 'f() { cat <<X; echo in $?; }' 'a $(fi) b' X f 'echo on $?'; t 'read a <<X' 'a $(fi) b' X 'echo on $? $a'; t '(cat <<X' 'a $(echo' X 'echo in)' 'echo on $?'; t "cat <<'X'" 'a $(fi) ${ `' X 'echo on $?'
+
+### $(( that is something else
+t() { printf '%s\n' "$@" >s; /proc/$$/exe s 2>/dev/null; echo "rc $?"; }; t 'echo a $((x * (2 + 3))' fi ') b' 'echo on $?'; t 'echo $(()echo a)' 'echo on $?'; t 'echo $((echo a) ; fi)' 'echo on $?'; t 'echo $((echo a); echo b)' 'echo on $?'; t '((1' 'echo a' '))' 'echo on'; t '((1 + '; t 'echo a' '((a) ; (b'
+
+### quotes in subscripts that never close
+t() { printf '%s\n' "$@" >s; /proc/$$/exe s 2>/dev/null; echo "rc $?"; }; t 'a=(["x`"]=1)' 'echo on'; t 'a["x`"]=1' 'echo on'; t 'echo ${a["x`"]}' 'echo on'; t 'a=([$(]=1)' 'echo on'; t 'echo ${#a[@} x' 'echo on $?'; t 'echo "${a[1}"' 'echo on $?'; t 'a=(1 "2' 'echo on'; t 'false' 'a=(1 "2' 'echo on'; for i in 'y=$(})' 'y=$(fi)' 'fi' 'echo "a' '(exit 3)
+echo "a'; do /proc/$$/exe -c "$i" 2>/dev/null; echo $?; done
+
+### errors in subscripts end sourced text and -c
+printf 'a=(1 2 3); echo ${a[1 2]}; echo same\necho on $?\n' >s1; . ./s1; echo same $?
+echo back $?; eval "$(cat s1)"; echo same
+echo back $?; f() { . ./s1; echo in; }; f; echo same
+echo back $?; for q in 'a[1 2]=3' '((a[1 2]++))' 'declare -i z="1 2"' 'b=([1 2]=3)' 'unset "a[1 2]"' 'printf -v "a[1 2]" q' 'let "a[1 2]=1"' 'echo $((1/0))' 'echo ${a[-9]}' 'for ((a[1 2]=1;;)); do :; done' '[[ -v a[1/0] ]]'; do printf 'a=(1 2)\n%s\necho on $?\n' "$q" >s2; /proc/$$/exe s2; echo "file $?"; /proc/$$/exe -c "$(cat s2)"; echo "-c $?"; printf '. ./s2; echo same\necho back $?\n' >s3; /proc/$$/exe s3; echo "sourced $?"; done 2>/dev/null
+
+### here-documents and the end of $( )
+exec 2>/dev/null
+y=$(cat <<E)
+body $((1+1))
+E
+echo "[$y]"; y="$(cat <<E
+one
+E)"; echo "[$y]"; y=$(cat <<-E
+	two
+	E ); echo "[$y]"; cat <(cat <<E
+three
+E); y=$(cat <<A; cat <<B)
+a
+A
+b
+B
+echo "[$y]"; y=$(cat <<E
+E) x
+E
+); echo no
+
+### wrong names in for, wrong braces, a last backslash
+x=q; for $x in 1; do echo no; done; echo $?; for $((1)) in 1; do echo no; done; echo $?; for "x" in 1; do echo no; done; echo $?; for x$x; do echo no; done; echo $?; select $x in 1; do echo no; done; echo $?; for x in 1; do echo $x; done
+echo ${f g { a; } b; echo no
+echo $?; echo "${f { }"; echo no
+printf 'echo a \\' >s; /proc/$$/exe s; printf 'echo b\\\\' >s; /proc/$$/exe s; /proc/$$/exe -c 'echo c \'; printf 'echo d\\' >s; . ./s
+
+### a brace that is missing stops the script before that line
+t() { printf 'a=(1 2)\n%s\necho on\n' "$1" >s; /proc/$$/exe s 2>/dev/null; echo "$?"; }; t 'echo "${#a[@] ${a[1]}"'; t 'echo ${#a[@] ${a[1]}'; t 'echo "${${#a[@]} ${a[1]}"'; t 'echo "}${m${a b]}"'; t 'echo "${`a[@]}"'; t 'echo "${#a[@"} ${a[1]}"'; t 'echo "${f g { a; } b"'; t 'echo "${a b $(echo }) }"'; t 'echo ${a '"'}'"' b}'; t 'echo "${a[@] b}"'; t 'echo ${a b'

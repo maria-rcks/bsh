@@ -443,6 +443,11 @@ pub fn subscript(mut c: Code, s: [u8], from: u64, to: u64) -> u32 {
     if to == from + 1 && s[from] == '*' { return SUB_JOIN }
     let p = Parse.new(from, to, 0)
     let w = text_word(mut c, mut p, s, M_ALL)
+    if p.err != 0 {
+        // Whoever asked for it says so.
+        c.bad_sub = if p.want != 0 { p.want } else { ']' }
+        return NONE
+    }
     let e = arith_node(mut c, s, from, to)
     c.put3(S_SUB, w, e)
 }
