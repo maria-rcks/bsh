@@ -23,6 +23,7 @@ Start: commit 3d154dc on December 23, 2026, best of all twelve shells in 45 of 6
 | | 20,000 lines of functions, never called | 7.06 ms | 6.35 ms |
 | | 20,000 lines read with `while read` | 6.98 ms | 6.12 ms |
 | | memory with 20,000 lines of functions | 2.7 MB | 2.8 MB |
+| the long output of a `$( )` changes places with the buffer it goes to instead of being copied | memory with a 1 MB variable | 4.6 MB | 3.6 MB |
 
 All but the first change are from a machine with 8 processors, old and new in turn, medians. dash took 25.5, 111, 26.1, 13.0, 70 and 9.3 ms there, and 4.4 MB; for the four times of the allocator, measured on two machines, 0.48, 3.60, 6.02 and 326 ms.
 

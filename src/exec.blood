@@ -600,8 +600,14 @@ pub fn substitute(mut sh: Sh, body: u32, late: u32) needs { Sys } {
     sh.ofd = ofd
     sh.obase = obase
     let at = sh.tmp.len()
-    sh.tmp.push_bytes(sh.out.view_of()[base..])
-    sh.out.truncate(base)
+    if at == 0 && base == 0 && sh.out.len() > 65536 {
+        // A long output changes places with the empty words instead of being there twice.
+        let words = std.mem.replace(mut sh.tmp, std.bytes.Bytes.new())
+        sh.tmp = std.mem.replace(mut sh.out, move words)
+    } else {
+        sh.tmp.push_bytes(sh.out.view_of()[base..])
+        sh.out.truncate(base)
+    }
     trim_output(mut sh, at)
     sh.subst_status = true
     if Sys.g_doomed() != 0 { run_traps(mut sh) }
