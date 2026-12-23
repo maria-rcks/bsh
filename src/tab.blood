@@ -378,7 +378,7 @@ priv fn by_shell(mut sh: Sh, b: [u8], to: u64, h: Here, mut f: Found) needs { Sy
     // A pattern becomes the one file it matches.
     let word = plain(raw, h.quote)
     if h.quote == 0 && has_glob(word, sh.o.extglob) {
-        let made = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, all: false, star: sh.o.globstar, buf: std.bytes.Bytes.new() }
+        let made = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, all: false, star: sh.o.globstar, buf: std.bytes.Bytes.new(), keys: [], spare: [] }
         glob(mut made, word)
         if made.at.len() == 1 {
             f.dir = 0

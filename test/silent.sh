@@ -431,3 +431,9 @@ set -e; a=9 >/no/x; echo no
 
 ### the name of an unset variable behind !
 hs=pre; set -u; (echo ${!hs}); (echo ${!hs-x}); (echo "${!hs}"); (hs='a[1]'; echo ${!hs}); (set -- nope; echo ${!1}); (echo ${!nope}); (echo ${!hs:1}); (echo ${!hs#a}); (echo ${nope#a})
+
+### patterns that end in ordinary characters
+shopt -s extglob; m() { [[ $1 == $2 ]] && echo y || echo n; }
+for t in a.c .c c a.c.c a.cc 'é.c' '' 'a*c' 'a+c' a@c ac; do for q in '*.c' '*c' 'a*c' '*.c*c' '?*.c' '*é.c' '*\.c' '*@c' '*+c' 'a+c' 'a@c' 'a\*c' '*[c]' '*!c' '+(a).c' '*+(c)' '*a.c' '' '*'; do m "$t" "$q"; done; done | tr -d '\n'; echo
+shopt -s nocasematch; m a.C '*.c'; m A.C 'a.c'; shopt -u nocasematch; x=/a/b.c/d.txt; echo ${x##*/} ${x%/*} ${x%.txt} ${x#*b.c} ${x%%/*} ${x##*b} ${x/%txt/q} ${x//b.c/z}
+mkdir -p d/e; touch d/a.c d/e/b.c z.c; echo *.c */*.c */*/*.c */.c; LC_ALL=C; m $'\xc3\xa9' $'*\xa9'; LC_ALL=C.UTF-8; m $'\xc3\xa9' $'*\xa9'; m $'\xa9' $'*\xa9'

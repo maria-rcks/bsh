@@ -399,6 +399,7 @@ pub struct Sh {
     raw: i32 // how the process ended that was last waited for, as the kernel says it
     words_of: u32 // a stage's own words are worked out before its subshell counts for BASH_SUBSHELL
     stage: bool // the next simple command is such a stage
+    globs: Glob // its buffers, for the next pattern
     unbound: i32 // the exit code of an unset variable under `set -u`, whatever the command makes of it
     virt_at: u64 // where the changes of the subshell at work begin in `saves`
     strict: bool // the error that ends this line also ends the shell under `set -e`; arithmetic errors don't

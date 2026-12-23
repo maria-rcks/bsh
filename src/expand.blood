@@ -1216,7 +1216,15 @@ priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys }
         p.push_byte(ch)
     }
     if !has_glob(p, sh.o.extglob) { return false }
-    let g = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob || sh.vars[V_GLOBIGNORE.to_u64()].val.tag >= TAG_BIG, all: !sh.skipdots && sh.vars[V_GLOBIGNORE.to_u64()].val.tag < TAG_BIG, star: sh.o.globstar, buf: std.bytes.Bytes.new() }
+    let g = std.mem.replace(mut sh.globs, new_glob())
+    g.out.clear()
+    g.at.clear()
+    g.utf8 = sh.utf8
+    g.nocase = sh.o.nocaseglob
+    g.ext = sh.o.extglob
+    g.dots = sh.o.dotglob || sh.vars[V_GLOBIGNORE.to_u64()].val.tag >= TAG_BIG
+    g.all = !sh.skipdots && sh.vars[V_GLOBIGNORE.to_u64()].val.tag < TAG_BIG
+    g.star = sh.o.globstar
     glob(mut g, p)
     let hide = sh.vars[V_GLOBIGNORE.to_u64()].val
     if hide.tag >= TAG_BIG {
@@ -1224,6 +1232,7 @@ priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys }
         glob_ignore(mut g, h)
     }
     if g.at.len() == 0 {
+        sh.globs = move g
         if sh.o.failglob {
             let m = std.bytes.Bytes.new()
             m.push_str("no match: ")
@@ -1253,5 +1262,7 @@ priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys }
     let base = sh.tmp.len()
     sh.tmp.push_bytes(g.out)
     for s in g.at { sh.args.push(Span { at: base + s.at, len: s.len }) }
+    // Buffers of a very large folder aren't worth keeping.
+    if g.out.len() < 1 << 20 { sh.globs = move g }
     true
 }

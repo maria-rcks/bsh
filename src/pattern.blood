@@ -25,6 +25,14 @@ pub fn char_at(s: [u8], i: u64, n: u64) -> u32 {
 /// Whether all of `s` matches all of `p`.
 pub fn matches(p: [u8], s: [u8], m: Match) -> bool { match_from(p, 0, s, 0, m) }
 
+@inline
+priv fn magic(ch: u8) -> bool { ch == '*' || ch == '?' || ch == '[' || ch == '\\' || ch == '@' || ch == '+' || ch == '!' }
+
+priv fn all_plain(p: [u8], from: u64) -> bool {
+    for i in from..p.len() { if magic(p[i]) { return false } }
+    true
+}
+
 priv fn is_ext(p: [u8], i: u64, m: Match) -> bool {
     if !m.ext || i + 1 >= p.len() || p[i + 1] != '(' { return false }
     let ch = p[i]
@@ -39,6 +47,12 @@ priv fn match_from(p: [u8], pi: u64, s: [u8], si: u64, m: Match) -> bool {
     let star_s: u64 = 0
     let star = false
     while true {
+        // Ordinary characters, which is most of them.
+        while i < p.len() && k < s.len() && p[i] == s[k] && !magic(p[i]) {
+            i += 1
+            k += 1
+        }
+        if !star && !m.nocase && i < p.len() && !magic(p[i]) { return false }
         let ok = false
         if i >= p.len() { if k >= s.len() { return true } } else {
             let ch = p[i]
@@ -49,6 +63,13 @@ priv fn match_from(p: [u8], pi: u64, s: [u8], si: u64, m: Match) -> bool {
                 i += 1
                 while i < p.len() && p[i] == '*' && !is_ext(p, i, m) { i += 1 }
                 if i >= p.len() { return !m.path || std.bytes.find_byte(s, k, s.len(), '/') == s.len() }
+                if !m.nocase && all_plain(p, i) {
+                    // `*.c`: only the end of the text counts.
+                    let rest = p[i..]
+                    if s.len() - k < rest.len() { return false }
+                    let from = s.len() - rest.len()
+                    return s[from..] == rest && (!m.path || std.bytes.find_byte(s, k, from, '/') == from)
+                }
                 star = true
                 star_p = i
                 star_s = k

@@ -1,7 +1,10 @@
 /// File names that match a pattern.
 namespace bsh
 
-pub struct Glob { out: std.bytes.Bytes, at: Vec<Span>, utf8: bool, nocase: bool, ext: bool, dots: bool, all: bool, star: bool, buf: std.bytes.Bytes }
+pub struct Glob { out: std.bytes.Bytes, at: Vec<Span>, utf8: bool, nocase: bool, ext: bool, dots: bool, all: bool, star: bool, buf: std.bytes.Bytes, keys: Vec<(u64, u32)>, spare: Vec<Span> }
+
+/// One without a pattern yet. Its buffers serve again and again.
+pub fn new_glob() -> Glob { Glob { out: std.bytes.Bytes.new(), at: [], utf8: false, nocase: false, ext: false, dots: false, all: false, star: false, buf: std.bytes.Bytes.new(), keys: [], spare: [] } }
 
 pub fn glob(mut g: Glob, p: [u8]) needs { Sys } {
     let from: u64 = 0
@@ -20,8 +23,43 @@ pub fn glob_sort(mut g: Glob, words: bool) {
         g.at = move at
         return
     }
-    at.sort_unstable_by { a, b => std.bytes.cmp(g.out.view_range(a.at, a.at + a.len), g.out.view_range(b.at, b.at + b.len)) }
-    g.at = move at
+    if at.len() < 2 {
+        g.at = move at
+        return
+    }
+    // The names often share a folder. What follows it, eight bytes as one number, decides nearly every comparison.
+    let same = at[0].len
+    for x in at {
+        let k: u64 = 0
+        let most = if x.len < same { x.len } else { same }
+        while k < most && g.out.byte(at[0].at + k) == g.out.byte(x.at + k) { k += 1 }
+        same = k
+    }
+    let end = g.out.len()
+    g.out.push_str("        ")
+    let keys = std.mem.replace(mut g.keys, [])
+    keys.clear()
+    keys.reserve(at.len())
+    for i in 0..at.len() {
+        let n = at[i].len - same
+        let key = std.bytes.load_u64_be(g.out, at[i].at + same)
+        if n < 8 { key = if n == 0 { 0 } else { key >> (64 - 8 * n) << (64 - 8 * n) } }
+        keys.push((key, i.to_u32()))
+    }
+    g.out.truncate(end)
+    keys.sort_unstable_by { a, b =>
+        if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else {
+            let x = at[a.1.to_u64()]
+            let y = at[b.1.to_u64()]
+            std.bytes.cmp(g.out.view_range(x.at, x.at + x.len), g.out.view_range(y.at, y.at + y.len))
+        }
+    }
+    g.at = std.mem.replace(mut g.spare, [])
+    g.at.clear()
+    g.at.reserve(at.len())
+    for k in keys { g.at.push(at[k.1.to_u64()]) }
+    g.spare = move at
+    g.keys = move keys
 }
 
 // How en_US and its relatives order ASCII: letters and digits first, upper and lower case alike; then lower case first;
