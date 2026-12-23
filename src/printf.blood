@@ -451,7 +451,26 @@ pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let v = sh.heap.make(o)
     let id = target(mut sh, to)
     if id == NONE { return 1 }
+    let was = sh.where
+    if key.tag != TAG_UNSET && (sh.vars[id.to_u64()].flags & F_ASSOC) == 0 {
+        // A mistake in the subscript isn't printf's.
+        sh.where = NONE
+        let t = std.bytes.Bytes.new()
+        push_val(mut t, sh.heap, key)
+        sh.heap.drop(key)
+        key = Val { tag: TAG_INT, len: 0, x: arith_text(mut sh, t) }
+        sh.where = was
+        if sh.aerr {
+            sh.heap.drop(v)
+            fail_line(mut sh)
+            return 1
+        }
+    }
     let ok = if key.tag != TAG_UNSET { arr_set_key(mut sh, id, key, v) } else { set_val(mut sh, to, v) }
+    if sh.aerr {
+        fail_line(mut sh)
+        return 1
+    }
     if ok { st } else { 1 }
 }
 

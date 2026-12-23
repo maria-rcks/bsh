@@ -395,6 +395,8 @@ pub struct Sh {
     hung: bool // SIGHUP came: the prompt is over
     saved: u64 // how many lines of `past` are in the file
     virt_at: u64 // where the changes of the subshell at work begin in `saves`
+    strict: bool // the error that ends this line also ends the shell under `set -e`; arithmetic errors don't
+    return_at: u32 // the subshell that the RETURN trap was set in
     err_at: u32 // the function depth at which the ERR and DEBUG traps were set: functions called from there don't have them
     debug_at: u32
     rmw: bool // the next element that is read is also written: remember which one it was

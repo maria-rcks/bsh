@@ -71,6 +71,13 @@ priv fn a_fail(mut a: Arith, why: u32) -> u32 {
     NONE
 }
 
+/// Whether ++ or -- at the cursor belongs to the name behind it. In front of anything else it is two signs.
+priv fn before_name(a: Arith, s: [u8]) -> bool {
+    let i = a.pos + 2
+    while i < a.end && (is_blank(s[i]) || s[i] == '\n') { i += 1 }
+    i < a.end && is_name_start(s[i])
+}
+
 /// The binary operator at the cursor: its kind, length and strength. Strength 0 means there is none.
 priv fn a_binary(a: Arith, s: [u8]) -> (u32, u64, u32) {
     if a.pos >= a.end { return (0, 0, 0) }
@@ -78,8 +85,8 @@ priv fn a_binary(a: Arith, s: [u8]) -> (u32, u64, u32) {
     let d: u8 = if a.pos + 1 < a.end { s[a.pos + 1] } else { 0 }
     let e: u8 = if a.pos + 2 < a.end { s[a.pos + 2] } else { 0 }
     match c {
-        '+' => if d == '=' || d == '+' { (0, 0, 0) } else { (B_ADD, 1, 11) },
-        '-' => if d == '=' || d == '-' { (0, 0, 0) } else { (B_SUB, 1, 11) },
+        '+' => if d == '=' || (d == '+' && before_name(a, s)) { (0, 0, 0) } else { (B_ADD, 1, 11) },
+        '-' => if d == '=' || (d == '-' && before_name(a, s)) { (0, 0, 0) } else { (B_SUB, 1, 11) },
         '*' => if d == '*' { (B_POW, 2, 13) } else if d == '=' { (0, 0, 0) } else { (B_MUL, 1, 12) },
         '/' => if d == '=' { (0, 0, 0) } else { (B_DIV, 1, 12) },
         '%' => if d == '=' { (0, 0, 0) } else { (B_MOD, 1, 12) },
@@ -241,12 +248,6 @@ priv fn a_unary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
             a.pos += 2
             return c.put2(E_INC | 0x200 | minus, t)
         }
-        // `7--5`: the number, a minus and a negative number.
-        a.pos += 1
-        let off = a.pos - a.base
-        let op = if s[a.pos] == '-' { B_SUB } else { B_ADD }
-        let r = a_climb(mut c, mut a, s, 12)
-        return c.put4(E_BIN | op << 8, t, r, off.to_u32())
     }
     t
 }

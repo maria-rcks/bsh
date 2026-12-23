@@ -95,6 +95,7 @@ pub struct Parse {
     last: bool = false // nothing follows this text
     assign: bool = false
     in_list: bool = false // name=( )
+    printed: bool = false // inside $( ), whose text bash writes out again before it runs it
     soft: bool = false // the mistake was in such a list: only its line is lost
     wf: u32 = 0
     rop: u32 = 0
@@ -508,8 +509,10 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let assign = p.assign
     let in_list = p.in_list
     let whole = p.whole
+    let printed = p.printed
     p.in_list = false
     p.whole = false
+    p.printed = true
     let line = p.line
     let docs = std.mem.replace(mut p.docs, [])
     let extra = std.mem.replace(mut p.extra, [])
@@ -533,6 +536,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.assign = assign
     p.in_list = in_list
     p.whole = whole
+    p.printed = printed
     p.docs = move docs
     p.extra = move extra
     body
@@ -1662,6 +1666,8 @@ priv fn with_stderr(mut c: Code, cmd: u32, line: u32) -> u32 {
 priv fn redirection(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let op = p.rop
     let fd = p.rfd
+    // bash forgets the 1 of `1<>file` when it writes the commands of $( ) out, so there it opens standard input.
+    if op == R_RW && fd == 1 && p.printed { fd = 0 }
     let strip = p.strip
     let assign = p.assign
     p.have = false

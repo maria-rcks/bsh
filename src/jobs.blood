@@ -101,6 +101,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.err_trap = !reset && text.len() > 0
             sh.err_at = sh.depth
         }
+        if n == TR_RETURN { sh.return_at = sh.virt }
         if n == TR_DEBUG {
             sh.debug = !reset && text.len() > 0
             sh.debug_at = sh.depth

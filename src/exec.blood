@@ -918,7 +918,16 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
         p.ops.push(1)
     }
     sh.started_pid = 0
-    if !plan_redirects(mut sh, mut p, first, n) {
+    let ready = false
+    if !ahead && n > 0 && changes(sh, first, n) {
+        // bash works these words out in the program's process: what they change is lost, and so is a mistake in them.
+        let v = enter(mut sh)
+        ready = plan_redirects(mut sh, mut p, first, n)
+        let lost = sh.jump != 0
+        leave(mut sh, v)
+        if lost { ready = false }
+    } else { ready = plan_redirects(mut sh, mut p, first, n) }
+    if !ready {
         for f in p.opened { close_fd(f) }
         if sh.jump == 0 { sh.status = 1 }
         return
@@ -994,6 +1003,19 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
     }
     sh.status = wait_for(mut sh, pid)
     if sh.jobs.len() > 0 { notify(mut sh) }
+}
+
+/// Whether the words of redirections could change something, or fail, when they are worked out.
+priv fn changes(sh: Sh, first: u32, n: u32) -> bool {
+    for i in 0..n {
+        let w = sh.c.at(sh.c.at(first + i) + 2)
+        if w == NONE || (sh.c.at(w) & 0xff) != W_PARTS { continue }
+        for k in 0..sh.c.at(w + 1) {
+            let kind = sh.c.at(sh.c.at(w + 2 + k)) & 0xff
+            if kind == P_PARAM || kind == P_ARITH { return true }
+        }
+    }
+    false
 }
 
 /// A file the kernel can't start is a script for this shell.
@@ -1098,12 +1120,14 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             }
             if has_jobs(sh) {
                 subshell_job(mut sh, n)
+                one_status(mut sh)
                 check(mut sh)
                 return
             }
             let v = enter(mut sh)
             run(mut sh, sh.c.at(n + 1), true)
             leave(mut sh, v)
+            one_status(mut sh)
             if sh.err_trap && sh.status != 0 { sh.line = line_near(sh, n, sh.line) }
             check(mut sh)
         }
@@ -1190,7 +1214,7 @@ priv fn run_turned(mut sh: Sh, n: u32) needs { Sys } {
     sh.spare = false
 }
 
-priv fn one_status(mut sh: Sh) {
+pub fn one_status(mut sh: Sh) {
     if sh.pipestatus.len() == 1 { sh.pipestatus[0] = sh.status } else {
         sh.pipestatus.clear()
         sh.pipestatus.push(sh.status)
@@ -1308,6 +1332,7 @@ priv fn for_loop(mut sh: Sh, n: u32) needs { Sys } {
             sh.heap.drop(was)
         } else if !set_text(mut sh, id, s.at, s.len) {
             sh.status = 1
+            sh.strict = true
             if sh.jump == 0 && !sh.interactive { sh.jump = J_LINE }
             break
         }
@@ -1494,7 +1519,7 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
     let ret = if sh.traps.len() > 66 { sh.traps[66] } else { NONE }
     if ret != NONE && !sh.o.functrace { sh.traps[66] = NONE }
     run(mut sh, f.node, false)
-    if sh.traps.len() > 66 && sh.traps[66] != NONE && sh.jump != J_EXIT && sh.jump != J_AWAY && sh.jump != J_LINE {
+    if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && sh.jump != J_EXIT && sh.jump != J_AWAY && sh.jump != J_LINE {
         let jump = sh.jump
         sh.jump = 0
         special_trap(mut sh, 66)
@@ -1713,7 +1738,12 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
     for i in 0..n {
         let k = sh.c.at(list + 2 + 2 * i)
         let w = sh.c.at(list + 3 + 2 * i)
-        if k == NONE { fields(mut sh, w) } else {
+        if k == NONE {
+            let was = sh.o.noglob
+            if assoc { sh.o.noglob = true }
+            fields(mut sh, w)
+            sh.o.noglob = was
+        } else {
             if !assoc && k < SUB_JOIN && (sh.c.at(k) & 0x2ff) == (S_SUB | 0x200) {
                 sh.args.truncate(am)
                 sh.tmp.truncate(tm)
@@ -1803,6 +1833,14 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
             sh.vars[id.to_u64()].arr = old
         } else {
             let at = next
+            if sub != NONE && sub < SUB_JOIN && is_empty(mut sh, sh.c.at(sub + 1)) {
+                let m = bytes_of(b"[]=")
+                m.push_bytes(sh.tmp.view_of()[s.at..s.at + s.len])
+                m.push_str(": bad array subscript")
+                complain(mut sh, m)
+                i += 1
+                continue
+            }
             if sub != NONE {
                 at = arith(mut sh, sh.c.at(sub + 2))
                 if sh.aerr {
@@ -1845,6 +1883,20 @@ priv fn not_a_name(mut sh: Sh, id: u32) needs { Sys } {
     push_val(mut m, sh.heap, sh.vars[id.to_u64()].val)
     m.push_str("': not a valid identifier")
     complain(mut sh, m)
+}
+
+/// Whether a subscript made of variables alone comes to nothing.
+priv fn is_empty(mut sh: Sh, w: u32) -> bool needs { Sys } {
+    if (sh.c.at(w) & 0xff) != W_PARTS { return false }
+    for k in 0..sh.c.at(w + 1) {
+        let kind = sh.c.at(sh.c.at(w + 2 + k)) & 0xff
+        if kind != P_VAR && kind != P_POS { return false }
+    }
+    let at = sh.tmp.len()
+    expand_text(mut sh, w)
+    let r = sh.tmp.len() == at
+    sh.tmp.truncate(at)
+    r
 }
 
 pub fn empty_subscript(mut sh: Sh, id: u32) needs { Sys } {
@@ -1930,6 +1982,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         if !ok {
             if sh.jump == 0 {
                 sh.status = 1
+                sh.strict = true
                 sh.jump = if sh.interactive { J_LINE } else if sh.o.posix { J_EXIT } else { J_LINE }
             }
             return
@@ -1963,6 +2016,22 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     if id == NONE {
         let s = sh.args[am]
         id = name_in_tmp(mut sh, s.at, s.len)
+    }
+    if sh.args[am].len > 1 && sh.args[am].len != ASSIGN_LEN && arg(sh, am)[0] == '%' && sh.c.names[id.to_u64()].func == NONE {
+        // `%1` is `fg %1`.
+        for w in [bytes_of(b"fg"), bytes_of(arg(sh, am))] {
+            let at = sh.tmp.len()
+            sh.tmp.push_bytes(w)
+            sh.args.push(Span { at, len: w.len() })
+        }
+        sh.status = fg(mut sh, sh.args.len() - 2)
+        sh.args.truncate(am)
+        sh.tmp.truncate(tm)
+        if sh.jump == 0 {
+            one_status(mut sh)
+            check(mut sh)
+        }
+        return
     }
     if sh.o.xtrace { trace_words(mut sh, am) }
     if sh.jc && !sh.hold {
@@ -2021,6 +2090,7 @@ priv fn nothing_left(mut sh: Sh, n: u32, ns: u32, redirs: u32, nr: u32) needs { 
         if !assign(mut sh, sh.c.at(n + 8 + i)) {
             if sh.jump == 0 {
                 sh.status = 1
+                sh.strict = true
                 sh.jump = J_LINE
             }
             return
@@ -2207,6 +2277,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
     let front = job && !bg
     let group: i64 = if job { 0 } else { -1 }
     let above = (sh.grp, sh.front, sh.background)
+    let before = sh.status
     settle(mut sh)
     sync_in(mut sh)
     let from: i64 = -1
@@ -2215,6 +2286,8 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
     for i in 0..k {
         let cmd = sh.c.at(n + 2 + i)
         let last = i + 1 == k
+        // Every stage starts with the status from before the pipeline.
+        sh.status = before
         let p: [i32; 2] = [-1, -1]
         if !last {
             let r = Sys.sc_ints(SYS_PIPE2, mut p, O_CLOEXEC)
@@ -2370,6 +2443,8 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
 priv fn background(mut sh: Sh, n: u32) needs { Sys } {
     if sh.virt != 0 && !go_real(mut sh) { return }
     let cmd = sh.c.at(n + 1)
+    // bash drops a `!` in front of what runs in the background.
+    while (sh.c.at(cmd) & 0xff) == C_NOT { cmd = sh.c.at(cmd + 1) }
     settle(mut sh)
     sync_in(mut sh)
     let pid: i64 = 0

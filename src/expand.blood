@@ -465,6 +465,7 @@ priv fn bad_substitution(mut sh: Sh, n: u32) needs { Sys } {
     let m = bytes_of(sh.c.lit(sh.c.at(n + 7), sh.c.at(n + 8)))
     m.push_str(": bad substitution")
     complain(mut sh, m)
+    sh.strict = true
     fail_line(mut sh)
 }
 
@@ -540,6 +541,7 @@ priv fn indirect(mut sh: Sh, n: u32) -> u32 needs { Sys } {
         let m = if have { std.bytes.Bytes.new() } else { param_name(sh, n) }
         m.push_str(if have { ": invalid variable name" } else { ": invalid indirect expansion" })
         complain(mut sh, m)
+        sh.strict = true
         fail_line(mut sh)
         return NONE
     }
@@ -678,7 +680,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             }
             if op == O_AT && k == K_VAR && (sh.c.at(n + 5) == 'A' || sh.c.at(n + 5) == 'K') {
                 let id = target(mut sh, which)
-                if id != NONE && l.n > 0 { if sh.c.at(n + 5) == 'A' { declare_text(mut sh, id) } else { pairs_text(mut sh, id) } }
+                if id != NONE && (l.n > 0 || (sh.vars[id.to_u64()].arr != NONE && sh.c.at(n + 5) == 'A')) { if sh.c.at(n + 5) == 'A' { declare_text(mut sh, id) } else { pairs_text(mut sh, id) } }
                 marks(mut sh, f, kind)
                 return
             }
@@ -1208,6 +1210,7 @@ priv fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys }
             m.push_str("no match: ")
             m.push_bytes(sh.tmp.view_of()[at..at + len])
             complain(mut sh, m)
+            sh.strict = true
             fail_line(mut sh)
             return true
         }

@@ -257,3 +257,53 @@ k() { while [ $# -gt 0 ]; do unset -v "$1"; eval $1=up; shift; done; }; f8() { l
 up() { unset -v "$1"; eval $1=\"\$2\"; }
 f() { local a=l; g; echo "f [$a]"; }; g() { local a=i; (up a sub; echo "sub [$a]"); echo "g [$a]"; x=$(up a in; echo "$a"); echo "$x [$a]"; up a new; echo "g2 [$a]"; (up a deep; echo "[$a]"); echo "[$a]"; }; a=top; f; echo "[$a]"
 h() { unset a; a=5; echo "h $a"; }; a=1 h; echo "[$a]"; (a=2 h; echo "[$a]"); echo "[$a]"; k() { local a=3; h; echo "k $a"; }; k; echo "[$a]"; (k; echo "[$a]"); echo "[$a]"
+
+### set -e and errors that only end the line
+set -e
+echo $((1/0))
+echo a $?; x=abc; echo ${x:0:-9}
+echo b $?; a[1/0]=3
+echo c $?; shift 1 2
+echo d $?; f() { echo $((1/0)); echo in; }; f
+echo e $?; declare -i q="a b"
+echo f $?; printf -v 'a[1/0]' x
+echo g $?; readonly r=1; r=2
+echo h
+
+### a bad substitution with set -e
+set -e
+echo ${a b}
+echo no
+
+### words of redirections belong to the program
+n=1; cat <<< $((n+=1)); echo $n; read x <<< $((n+=1)); echo $n; /bin/echo ${u:=5} >/dev/null; echo $u; /bin/true >${w:=out}; echo "[$w]"; : >${w:=out}; echo "[$w]"; f() { cat; }; f <<< $((n+=1)); echo $n; { cat; } <<< $((n+=1)); echo $n
+cat <<< ${nope?bad}; echo "rc $?"; /bin/true > $((1/0)); echo "rc $?"
+echo "rc $?"
+
+### the status that stages and subshells see and leave
+(exit 4); echo "${PIPESTATUS[@]}"; echo $((1/0))
+echo "${PIPESTATUS[@]} $?"; (exit 3); echo $? | echo $?; (exit 3); : | : | echo $?; (exit 5); cat <(echo $?); (exit 6); { echo $?; } | cat; ! false & wait $!; echo $?
+
+### 1<> inside $( )
+printf 'abcdef\n' > f; x=$(echo c 1<>f); echo "[$x]"; cat f; (echo c 1<>f); cat f; x=$(cat <(echo d 1<>f)); echo "$x"; cat f; x=`echo e 1<>f`; echo "[$x]"; cat f
+
+### two signs in a row
+n=9 c=3; echo $((7---c)) $c; echo $((n-----c)) $n $c; echo $((7- -5)) $((7--5)) $((7++5)) $((n+ ++c)) $(((1)---c)) $((31 - 7---c|10))
+echo $((7--c)); echo $c
+
+### the RETURN trap
+. ./nofile; f() { trap 'echo ret' RETURN; x=$(echo ':' >s; source ./s; echo $?); echo "$x"; . ./nofile; }; f; echo ':' >s; . ./s; echo $?
+
+### lists for associative arrays
+touch x1 x2; declare -A m; m=(x* v); declare -p m; e=; a=(["$e"]=1 [z]=2); declare -p a; typeset -a -A both; echo $?
+
+### read stops at a name it can't set
+readonly y=1; read x y z <<< "a b c"; echo "$? $x $y [$z]"; read -t 1 x <<< 'a\'; echo "$? $x"; read -t 1 x <<< 'a\ b c'; echo "$? $x"
+
+### %1 as a command, cd to nothing, @A of an empty array
+%1; echo $?; eval '%x y'; echo $?; cd /; cd ""; echo $OLDPWD; mapfile -t a </dev/null; echo "${a[@]@A}"; BASH_ARGV0=zz; echo "${BASH_SOURCE[0]##*/}"
+
+### failglob with set -e
+set -e; shopt -s failglob
+for i in a b; do echo nope*; done
+echo no

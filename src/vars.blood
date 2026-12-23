@@ -314,7 +314,6 @@ pub fn hook(mut sh: Sh, id: u32) needs { Sys } {
         let v = sh.vars[id.to_u64()].val
         sh.zero.clear()
         push_val(mut sh.zero, sh.heap, v)
-        sh.sources[0] = sh.zero.clone()
     } else if id == V_POSIXLY { sh.o.posix = sh.vars[id.to_u64()].val.tag != TAG_UNSET }
 }
 pub const NOW_NEEDED: i64 = -1
