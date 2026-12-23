@@ -22,6 +22,10 @@ bash 5.2.21, with the same script as a file, with `-c`, from standard input, sou
 
 **Signals and the way out.** The handling is new. A trap that sets a trap, `exit` in a trap in a subshell in a function, a signal while a `$( )` is read, two signals at once, `wait` and a signal, `kill` of a whole group, Ctrl+C with programs that handle it. bash has the EXIT trap run where the shell is, and which redirections still count there follows no pattern that I could see.
 
+**Functions that are written out and read back.** Agents store the functions of a shell with `declare -f` and load them into the next one, so text that comes out wrong is a function that does something else. Here-documents, `[[ =~ ]]`, `case` in `$( )`, extended patterns, comments, functions in functions and `export -f` are the places. The test is simple: `eval "$(declare -f f)"`, and the function still has to do the same.
+
+**A DEBUG trap as a guard.** With `shopt -s extdebug` it can forbid commands. Every way to start one has to show it to the trap first, with the right `$BASH_COMMAND`: pipelines, `&`, `$( )`, `eval`, `coproc`, `time`, `command`, `exec`.
+
 **The allocator, `src/alloc.c`.** Written by hand, one free list for each size. Very long lines, arrays with a million elements, variables of many megabytes that grow and shrink, `ulimit -v`. Memory that has run out ends the shell with a trace, not with bash's words.
 
 **The parser at the end of a text.** Without a newline, in the middle of a here-document, inside of `$( )`, in a backquote inside of quotes inside of `${ }`. Carriage returns, zero bytes, bytes that aren't UTF-8, a file that grows while bash reads it: bsh reads a script as a whole at the start, bash bit by bit.
