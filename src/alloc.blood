@@ -1,0 +1,266 @@
+/// malloc for a shell: one thread, a short life, and most of it small. It begins in memory that the program already has,
+/// so that a shell that only starts a program asks the kernel for none. Every pointer is on a multiple of 64, which is
+/// what Blood asks for; the 16 bytes in front of it say how large the block is. A freed block waits for the next of its
+/// size. Blocks from 128 KB on come from the kernel and go back to it.
+///
+/// Blood's runtime and the C library call these by their C names (`prim.ll`), so nothing in here may need Blood's heap.
+namespace bsh
+
+/// `CHECK=1 ./build.sh` turns this on: guards behind every block, a pattern in fresh and in freed memory, and freed blocks
+/// that wait for a while and are looked at again before somebody gets them. Any damage ends the program.
+const CHECKED: bool = false
+
+const FIRST: u64 = 65536
+const LARGE: u64 = 131072 // from here on a block has a mapping of its own
+const MOST: u64 = 0x7fff_ffff_ffff_0000
+const CLASSES: u32 = 48
+const MAPPED: u32 = 100
+const MOVED: u32 = 101 // a block that begins inside of another one, for a larger alignment
+// The heap's own words: where the next block goes, where the chunk ends, how large the next chunk will be, and for each
+// class the freed blocks.
+const H_AT: u64 = 0
+const H_END: u64 = 8
+const H_CHUNK: u64 = 16
+const H_WAITING: u64 = 64
+
+/// The class for `n` pieces of 64 bytes, and how many pieces its blocks have: each number up to 16, then four steps for
+/// every doubling.
+@inline(always) @overflow(wrap)
+priv fn piece_class(n: u64) -> (u64, u64) {
+    if n <= 16 { return (n - 1, n) }
+    let up = 63 - std.u64.leading_zeros(n - 1)
+    let step = (n - 1) >> (up - 2)
+    (16 + (up - 4) * 4 + (step - 4), (step + 1) << (up - 2))
+}
+
+/// What stands in front of a block: its class, how far in front of it the memory begins, and its size.
+@inline(always) @overflow(wrap)
+priv fn set_head(p: u64, kind: u32, back: u32, size: u64) needs { Mem } {
+    Mem.st64(p - 16, kind.to_u64() | back.to_u64() << 32)
+    Mem.st64(p - 8, size)
+}
+
+@inline(never) @overflow(wrap)
+priv fn map_block(n: u64) -> u64 needs { Mem } {
+    if n > MOST { return no_memory() }
+    let len = (n + 64 + 4095) & ~4095u64
+    let m = Mem.map(len)
+    if m == 0 { return no_memory() }
+    set_head(m + 64, MAPPED, 64, len)
+    m + 64
+}
+
+priv fn no_memory() -> u64 needs { Mem } {
+    Mem.set_errno(12)
+    0
+}
+
+/// A new chunk. It always holds the largest block that isn't mapped.
+@inline(never) @overflow(wrap)
+priv fn more_memory(h: u64) -> bool needs { Mem } {
+    if Mem.ld64(h + H_END) == 0 {
+        let first = Mem.first()
+        Mem.st64(h + H_AT, first)
+        Mem.st64(h + H_END, first + FIRST)
+        Mem.st64(h + H_CHUNK, 262144)
+        return true
+    }
+    let len = Mem.ld64(h + H_CHUNK)
+    if len < 4194304 { Mem.st64(h + H_CHUNK, len * 2) }
+    let m = Mem.map(len)
+    if m == 0 { return false }
+    Mem.st64(h + H_AT, m)
+    Mem.st64(h + H_END, m + len)
+    true
+}
+
+@export("bsh_malloc") @overflow(wrap)
+pub fn heap_take(n: u64) -> u64 needs { Mem } { if CHECKED { guarded_take(n) } else { raw_take(n) } }
+
+@inline(always) @overflow(wrap)
+priv fn raw_take(n: u64) -> u64 needs { Mem } {
+    if n >= LARGE { return map_block(n) }
+    let (class, pieces) = piece_class((n + 79) >> 6)
+    let h = Mem.heap()
+    let list = h + H_WAITING + class * 8
+    let p = Mem.ld64(list)
+    if p != 0 {
+        Mem.st64(list, Mem.ld64(p))
+        return p
+    }
+    let bytes = pieces << 6
+    // The first chunk can be too small for a large block, and then the next one is needed at once.
+    while Mem.ld64(h + H_END) - Mem.ld64(h + H_AT) < bytes + 64 { if !more_memory(h) { return no_memory() } }
+    let at = Mem.ld64(h + H_AT)
+    Mem.st64(h + H_AT, at + bytes)
+    set_head(at + 64, class.to_u32(), 0, bytes - 16)
+    at + 64
+}
+
+@export("bsh_free") @overflow(wrap)
+pub fn heap_give(p: u64) needs { Mem } { if CHECKED { guarded_give(p) } else { raw_give(p) } }
+
+@inline(always) @overflow(wrap)
+priv fn raw_give(p: u64) needs { Mem } {
+    if p == 0 { return }
+    let head = Mem.ld64(p - 16)
+    let kind = head & 0xffff_ffff
+    if kind < CLASSES.to_u64() {
+        let list = Mem.heap() + H_WAITING + kind * 8
+        Mem.st64(p, Mem.ld64(list))
+        Mem.st64(list, p)
+        return
+    }
+    if kind == MOVED.to_u64() { small_give(p - (head >> 32)) } else { Mem.unmap(p - (head >> 32), Mem.ld64(p - 8)) }
+}
+
+@export("bsh_usable") @overflow(wrap)
+pub fn heap_room(p: u64) -> u64 needs { Mem } {
+    if p == 0 { return 0 }
+    if CHECKED { return guarded_room(p) }
+    let head = Mem.ld64(p - 16)
+    let back = head >> 32
+    let kind = head & 0xffff_ffff
+    if kind == MOVED.to_u64() { heap_room(p - back) - back } else if kind == MAPPED.to_u64() { Mem.ld64(p - 8) - back } else { Mem.ld64(p - 8) }
+}
+
+@export("bsh_calloc") @overflow(wrap)
+pub fn heap_zeroed(a: u64, b: u64) -> u64 needs { Mem } {
+    if b != 0 && a > std.u64.MAX / b { return no_memory() }
+    let p = heap_take(a * b)
+    // What comes straight from the kernel is zero already.
+    if p != 0 && (CHECKED || a * b < LARGE) { Mem.fill(p, 0, a * b) }
+    p
+}
+
+@export("bsh_realloc") @overflow(wrap)
+pub fn heap_resize(p: u64, n: u64) -> u64 needs { Mem } {
+    if p == 0 { return heap_take(n) }
+    let had = heap_room(p)
+    if !CHECKED && Mem.ld64(p - 16) == (MAPPED.to_u64() | 64u64 << 32) && n >= LARGE {
+        if n > MOST { return no_memory() }
+        let len = (n + 64 + 4095) & ~4095u64
+        let m = Mem.remap(p - 64, Mem.ld64(p - 8), len)
+        if m == 0 { return no_memory() }
+        Mem.st64(m + 56, len)
+        return m + 64
+    }
+    if !CHECKED && n <= had && (n >= had / 2 || had <= 1024) { return p }
+    let q = heap_take(n)
+    if q == 0 { return 0 }
+    Mem.copy(q, p, if n < had { n } else { had })
+    heap_give(p)
+    q
+}
+
+@export("bsh_memalign") @overflow(wrap)
+pub fn heap_aligned(out: u64, align: u64, n: u64) -> i32 needs { Mem } {
+    if align < 8 || (align & (align - 1)) != 0 { return 22 }
+    if n > MOST - align { return 12 }
+    if CHECKED && align > 64 { return guarded_aligned(out, align, n) }
+    let p = heap_take(if align <= 64 { n } else { n + align })
+    if p == 0 { return 12 }
+    let off = (0 - p) & (align - 1)
+    if off != 0 { set_head(p + off, MOVED, off.to_u32(), 0) }
+    Mem.st64(out, p + off)
+    0
+}
+
+/// The memory of an aligned block, which is an ordinary one.
+priv fn small_give(p: u64) needs { Mem } { raw_give(p) }
+
+// The checked heap. A block is 64 bytes longer than asked for: in front of what the program sees stand its size, twice in
+// different forms, and behind it at least 32 guard bytes.
+
+const LIVE: u64 = 0x4c49_5645_b10c_a11e
+const DEAD: u64 = 0xdead_b10c_dead_b10c
+const G_BASE: u64 = 64  // from the block's own words to what the program sees
+const WAITS: u64 = 1024 // so many freed blocks wait before the first of them is used again
+
+priv fn guarded_take(n: u64) -> u64 needs { Mem } {
+    if n > MOST { return no_memory() }
+    let b = raw_take(n + 128)
+    if b == 0 { return 0 }
+    // A small block that was used before still has to hold the pattern that it got when it was freed.
+    if Mem.ld64(b + 24) == DEAD { still_dead(b) }
+    guard(b, b + G_BASE, n)
+}
+
+/// Writes the words of the block at `b`, whose user sees `n` bytes at `p`.
+@overflow(wrap)
+priv fn guard(b: u64, p: u64, n: u64) -> u64 needs { Mem } {
+    Mem.st64(b + 24, 0)
+    Mem.st64(p - 32, b)
+    Mem.st64(p - 24, n)
+    Mem.st64(p - 16, n ^ LIVE)
+    Mem.st64(p - 8, p ^ LIVE)
+    Mem.fill(p, 0xcb, n)
+    Mem.fill(p + n, 0xa5, 32)
+    p
+}
+
+/// The size of the block at `p`. Ends the program if `p` isn't one, or if somebody wrote beyond its end.
+@overflow(wrap)
+priv fn guarded_room(p: u64) -> u64 needs { Mem } {
+    if (p & 63) != 0 { Mem.broken(1) }
+    if Mem.ld64(p - 8) == DEAD { Mem.broken(2) }
+    let n = Mem.ld64(p - 24)
+    if Mem.ld64(p - 8) != (p ^ LIVE) || Mem.ld64(p - 16) != (n ^ LIVE) { Mem.broken(3) }
+    for i in 0..32 { if Mem.ld8(p + n + i) != 0xa5 { Mem.broken(4) } }
+    n
+}
+
+@overflow(wrap)
+priv fn guarded_give(p: u64) needs { Mem } {
+    if p == 0 { return }
+    let n = guarded_room(p)
+    let b = Mem.ld64(p - 32)
+    Mem.fill(p, 0xdd, n + 32)
+    Mem.st64(p - 8, DEAD)
+    // The size and the place stay where `still_dead` finds them, whatever the alignment was.
+    Mem.st64(b, DEAD)
+    Mem.st64(b + 8, p)
+    Mem.st64(b + 16, n)
+    if n >= 65536 {
+        // The kernel takes it back, and whoever still uses it stops there.
+        raw_give(b)
+        return
+    }
+    let ring = Mem.ring()
+    let k = Mem.ld64(ring) & (WAITS - 1)
+    Mem.st64(ring, k + 1)
+    let old = Mem.ld64(ring + 8 + k * 8)
+    Mem.st64(ring + 8 + k * 8, b)
+    if old == 0 { return }
+    still_dead(old)
+    // The link of the free list takes the first word.
+    Mem.st64(old + 24, DEAD)
+    raw_give(old)
+}
+
+/// Ends the program if somebody wrote into the freed block at `b`.
+@overflow(wrap)
+priv fn still_dead(b: u64) needs { Mem } {
+    let p = Mem.ld64(b + 8)
+    let n = Mem.ld64(b + 16)
+    if n >= 65536 || p < b || p - b > 1048576 { Mem.broken(5) }
+    if Mem.ld64(p - 8) != DEAD { Mem.broken(6) }
+    for i in 0..n + 32 { if Mem.ld8(p + i) != 0xdd { Mem.broken(7) } }
+}
+
+@overflow(wrap)
+priv fn guarded_aligned(out: u64, align: u64, n: u64) -> i32 needs { Mem } {
+    let b = raw_take(n + 128 + align)
+    if b == 0 { return 12 }
+    if Mem.ld64(b + 24) == DEAD { still_dead(b) }
+    let p = (b + G_BASE + align - 1) & ~(align - 1)
+    Mem.st64(out, guard(b, p, n))
+    0
+}
+
+/// Blood compiles only what is called from somewhere. This is never true, and the optimizer knows.
+pub fn keep_heap() needs { Mem } {
+    if Mem.heap() != 0 { return }
+    heap_give(heap_zeroed(heap_take(1), 1))
+    let _ = heap_aligned(heap_resize(0, 1), 8, heap_room(8))
+}

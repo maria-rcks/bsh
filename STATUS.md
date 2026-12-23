@@ -10,7 +10,7 @@ bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at 
 
 Needs [Blood](https://blood-lang.org), last built with 0.0.20, and on Ubuntu 24.04 `apt-get install clang lld musl-tools`. The result is one static file for x86-64-v3.
 
-With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 370 lines of `src/glue.c` and the 130 of `src/alloc.c`. Build blibc first, then, with glibc's headers installed:
+With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 370 lines of `src/glue.c` and the few operations of LLVM IR in `src/prim.ll` that the allocator needs. Build blibc first, then, with glibc's headers installed:
 
 ```sh
 BLIBC=path/to/blibc/out/lib ./build.sh bsh
@@ -122,7 +122,8 @@ python3 test/fail.py ./bsh 1/6
 python3 test/broken.py ./bsh
 python3 test/leaving.py ./bsh
 python3 test/danger.py ./bsh 1/12
-cc -O2 -fno-builtin -o alloc test/alloc.c src/alloc.c && ./alloc
+MAIN=test/alloc.c ./build.sh alloc && ./alloc   # and once more with CHECK=1
+CHECK=1 ./build.sh bsh.check   # a shell that ends when its heap is damaged: any of these tests with it
 python3 test/prompt.py ./bsh
 python3 bench/setup.py DIR && python3 bench/run.py DIR --bsh ./bsh --shells dash --rounds 1 --rows 'real scripts'   # configure, git's tests, testssl.sh: bsh gets no time where it doesn't answer like bash
 python3 test/jobs.py ./bsh

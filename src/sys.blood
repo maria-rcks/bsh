@@ -52,6 +52,23 @@ pub shareable extern service Sys {
     fn g_addr(@ptr mut dst: [u8], @ptr src: [u8], n: u64) -> u64 = "memmove";
 }
 
+/// Memory by its address, for the allocator. `prim.ll` has them.
+pub shareable extern service Mem {
+    fn heap() -> u64 = "bsh_heap";
+    fn first() -> u64 = "bsh_first";
+    fn ld64(p: u64) -> u64 = "bsh_ld64";
+    fn st64(p: u64, v: u64) = "bsh_st64";
+    fn copy(d: u64, s: u64, n: u64) = "bsh_copy";
+    fn fill(d: u64, c: u8, n: u64) = "bsh_fill";
+    fn set_errno(e: i32) = "bsh_set_errno";
+    fn ld8(p: u64) -> u8 = "bsh_ld8";
+    fn ring() -> u64 = "bsh_ring";
+    fn broken(what: i32) = "bsh_broken";
+    fn map(n: u64) -> u64 = "bsh_map";
+    fn unmap(p: u64, n: u64) = "bsh_unmap";
+    fn remap(p: u64, old: u64, n: u64) -> u64 = "bsh_remap";
+}
+
 pub const SYS_READ: i64 = 0
 pub const SYS_WRITE: i64 = 1
 pub const SYS_CLOSE: i64 = 3

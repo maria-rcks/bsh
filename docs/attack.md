@@ -26,7 +26,7 @@ bash 5.2.21, with the same script as a file, with `-c`, from standard input, sou
 
 **A DEBUG trap as a guard.** With `shopt -s extdebug` it can forbid commands. Every way to start one has to show it to the trap first, with the right `$BASH_COMMAND`: pipelines, `&`, `$( )`, `eval`, `coproc`, `time`, `command`, `exec`.
 
-**The allocator, `src/alloc.c`.** Written by hand, one free list for each size. Very long lines, arrays with a million elements, variables of many megabytes that grow and shrink, `ulimit -v`. Memory that has run out ends the shell with a trace, not with bash's words.
+**The allocator, `src/alloc.blood`.** Written by hand, one free list for each size. `CHECK=1 ./build.sh` makes a build that ends when a block is damaged; the tests are clean on it. Very long lines, arrays with a million elements, variables of many megabytes that grow and shrink, `ulimit -v`. Memory that has run out ends the shell with a trace, not with bash's words.
 
 **The parser at the end of a text.** Without a newline, in the middle of a here-document, inside of `$( )`, in a backquote inside of quotes inside of `${ }`. Carriage returns, zero bytes, bytes that aren't UTF-8, a file that grows while bash reads it: bsh reads a script as a whole at the start, bash bit by bit.
 

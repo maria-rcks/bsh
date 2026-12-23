@@ -517,6 +517,7 @@ priv fn prepare(mut sh: Sh) needs { Sys } {
 }
 
 pub fn main() -> u8 needs { std.os.Libc } {
+    provide { Mem } { keep_heap() }
     provide { Sys } {
         let sh = new_shell()
         reserve_names(mut sh.c)

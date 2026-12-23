@@ -1,5 +1,5 @@
-/* Random calls to src/alloc.c against a model: contents, alignment, zeros.
-   cc -O2 -fno-builtin -o alloc test/alloc.c src/alloc.c && ./alloc */
+/* Random calls to src/alloc.blood against a model: contents, alignment, zeros.
+   MAIN=test/alloc.c ./build.sh alloc && ./alloc, and the same with CHECK=1 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
