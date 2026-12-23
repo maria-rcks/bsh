@@ -7,25 +7,14 @@ A shell that runs bash scripts, written in [Blood](https://blood-lang.org). The 
 
 ## How much faster
 
-<!-- numbers -->
-Best of all twelve shells in 47 of 69 rows, level in 9, behind in 13.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
+  <img src="docs/numbers-light.svg" alt="Start and print a word: bsh 0.4 ms, BusyBox 0.5 ms, dash 0.5 ms, mksh 0.7 ms, yash 0.9 ms, ksh93 1.0 ms, fish 1.1 ms, bash 1.2 ms. Count to 30,000: bsh 6.8 ms, dash 32 ms, ksh93 33 ms, BusyBox 36 ms, Oils 57 ms, mksh 60 ms, zsh 65 ms, bash 78 ms. Call a function 20,000 times: bsh 6.0 ms, dash 15.8 ms, BusyBox 24 ms, ksh93 30 ms, mksh 41 ms, Oils 45 ms, bash 64 ms, yash 67 ms. Read 20,000 lines: bsh 9.3 ms, ksh93 30 ms, bash 76 ms, yash 91 ms, dash 159 ms, mksh 193 ms, zsh 215 ms, BusyBox 274 ms. Run ffmpeg’s configure: bsh 47 ms, BusyBox 56 ms, dash 64 ms, ksh93 65 ms, yash 78 ms, bash 98 ms, zsh 102 ms, mksh 125 ms. Run 500 programs: ksh93 473 ms, dash 509 ms, bsh 547 ms, BusyBox 598 ms, mksh 619 ms, yash 748 ms, bash 852 ms, Oils 877 ms." width="760">
+</picture>
 
-| | bsh | bash | dash | BusyBox ash | mksh | ksh93 | zsh | yash | Oils | brush | fish | nushell | against the best other |
-|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|
-| Start and print one word, ms | **0.39** | 1.22 | 0.50 | 0.48 | 0.70 | 1.01 | 1.16 | 0.94 | 2.40 | 1.37 | 1.14 | 8.55 | 1.22x faster than BusyBox ash |
-| Start and run one program, ms | **0.86** | 1.42 | 1.28 | 1.04 | 1.24 | 1.33 | 1.72 | 1.28 | 2.75 | 4.06 | 2.57 | 10.4 | 1.21x faster than BusyBox ash |
-| Count to 30,000, ms | **6.81** | 78.5 | 31.8 | 36.1 | 59.7 | 33.0 | 65.2 | 92.2 | 56.8 | 587 | – | – | 4.7x faster than dash |
-| Call a function 20,000 times, ms | **6.02** | 63.9 | 15.8 | 23.8 | 40.9 | 30.3 | 114 | 67.4 | 45.4 | 531 | – | – | 2.6x faster than dash |
-| 1,000 times `$(echo)`, ms | **0.68** | 241 | 124 | 126 | 170 | 3.78 | 227 | 199 | 442 | 93.6 | – | – | 5.6x faster than ksh93 |
-| Read 20,000 lines, ms | **9.27** | 75.6 | 159 | 274 | 193 | 30.1 | 215 | 91.5 | 331 | 515 | – | – | 3.2x faster than ksh93 |
-| Run 500 programs, ms | 547 | 852 | 509 | 598 | 619 | **473** | 1,116 | 748 | 877 | 1,633 | – | – | level with ksh93 |
-| ffmpeg's `configure --list-decoders`, ms | **46.9** | 98.0 | 63.6 | 56.3 | 125 | 64.7 | 102 | 78.2 | 158 | 342 | – | – | 1.20x faster than BusyBox ash |
-| Memory at start, KB | **1,184** | 3,660 | 1,852 | 1,672 | 2,228 | 3,388 | 3,780 | 2,888 | 6,936 | 5,076 | – | – | 1.41x smaller than BusyBox ash |
-| Memory with 20,000 lines of functions, KB | 6,416 | 15,444 | **4,520** | 4,524 | 8,488 | 8,632 | 4,816 | 13,448 | 29,072 | 50,212 | – | – | 1.42x larger than dash |
-| Size of the program, KB | 1,098 | 1,412 | **127** | 2,075 | 303 | 1,399 | 953 | 435 | 2,035 | 7,872 | 14,674 | 81,546 | 8.7x larger than dash |
-<!-- /numbers -->
+Fastest of twelve shells in 47 of 69 tests, tied in 9, behind in 13. Behind is mostly where scripts start many small programs, and its size: dash is a ninth of it.
 
-The best value is bold. A dash means that the shell can't run the row, or prints something else than bash. bsh is behind where scripts call small tools such as `basename` or `grep`, which BusyBox and ksh93 have built in, in parsing and holding large files of functions, in patterns for file names, in starting many programs at once, and in size: dash is a ninth of it. Built-in tools come next, then the files of functions; [the climb log](docs/climb.md) says what has been tried. [Every row, the machine, the versions, and how to repeat it](docs/numbers.md).
+[All tests](docs/numbers.md)
 
 ## How close to bash
 
