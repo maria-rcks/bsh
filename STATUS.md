@@ -24,7 +24,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 248 of 248 |
+| Our own, `test/*.sh` | 257 of 257 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
@@ -52,20 +52,25 @@ Counted in an earlier run, with 91 differences in 2,609 cases:
 | 2 | `trap .. ERR`: one run more, or another line number |
 | 5 | one of a kind |
 
-What still gives another **result** without saying so, as far as we know. `test/fuzz.py --wide` looks for more; most of what it finds is one of these.
+What still gives another **result** without saying so, as far as we know. `test/fuzz.py --wide` looks for more; it finds something in one of about 600 of its odd scripts, and most of that is one of these.
 
 Where bash itself seems to be wrong, and bsh does what the script says:
 
 - Inside `$( )` bash writes the commands out again before it runs them. With a here-document inside a second `$( )`, or a `coproc`, that text is no longer the same, and bash runs something else. (`1<>file` in `$( )` opens standard input in bash; bsh copies that one.)
 - `${a[*]#x}` and `${a[*]%x}` with an empty `IFS` hold bytes in bash that nobody put there.
+- `$(( case x in a) .. ;; esac ))` is a syntax error in bash, which takes the first `)` for the end. A quote inside `$(( ))` that never closes, such as `$'it\'s'`, is one in bsh, and only a wrong formula in bash.
 - An unquoted `$*` with an empty `IFS`, in a `$( )` that is assigned to a variable, is one word in bash and several everywhere else.
 - After `v=1 f`, where `f` says `local -r v`, `v` stays read-only for good.
+- `declare -g m+=([k]=v)` in a function, with a global table `m`: bash takes `m` for an ordinary array and gives up.
+- `readonly -a m=..` with a table `m` fails, and bash makes `m` read-only all the same. A `local -n x` with a wrong name leaves no local `x` in bash.
 - `readonly` with a wrong name as the last command of a pipeline, `$_` after `unset "a[1]"`, the ERR trap once more after `&` with `set -E`.
 
 Where bsh is different:
 
 - A formula that is wrong. bash counts while it reads, so `n++ + )` has already changed `n`, and with `set -u` an unset name in front of the mistake ends the script. bsh reads all of it first and changes nothing.
 - `unset "a[${@?x}]"` and `read "a[${*?x}]"`: another exit code.
+- `set -x` shows a list without its subscripts.
+- The ERR trap inside `! eval ..`, which bash runs, and `$?` in the DEBUG trap inside `eval` and sourced files.
 - `readonly -p name` and `local -p name`, the texts of `wait -n` with something that isn't a job.
 - The message about a killed program in a function, a loop or `( )`: bash names other lines, and shows the whole `( )`. bsh names the line of the command.
 - `x=${a[*]:-y}` when `IFS` is empty and all elements are.
@@ -79,7 +84,6 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 
 - `fc`, `bind`, `history` with options other than `-c`, `-a`, `-w` and `-r`, `^old^new`, and `!` with `:` and anything but `$`, `^` or `*`
 - `help` and `enable`
-- `declare`, `readonly` and `export` where bash itself gets confused: `name=( )` behind an option the command doesn't have, for a reference, or for a read-only name that is given twice
 - `set -k`, `shopt -s extdebug` and the options for old versions of bash
 - `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `hash -p`, `-d` and `-l`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript

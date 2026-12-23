@@ -630,7 +630,6 @@ pub fn process_file(mut sh: Sh, body: u32, into: bool) needs { Sys } {
         if into { let _ = Sys.sc2(SYS_DUP2, p[0].to_i64(), 0) } else { let _ = Sys.sc2(SYS_DUP2, p[1].to_i64(), 1) }
         close_fd(p[0].to_i64())
         close_fd(p[1].to_i64())
-        sh.o.errexit = false
         if simple_read(sh, body) {
             let f = open_target(mut sh, sh.c.at(body + 8))
             let b = std.bytes.Bytes.new()
@@ -1789,31 +1788,36 @@ priv fn added(mut sh: Sh, flags: u32, old: Val, v: Val) -> Val needs { Sys } {
     sh.heap.make(a)
 }
 
-/// name=( .. )
-pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { Sys } {
-    let id = target(mut sh, name)
-    if id == NONE {
-        not_a_name(mut sh, name)
-        return false
+/// The place that [sub]= in a list of an indexed array names.
+priv fn index_key(mut sh: Sh, sub: u32) -> Key needs { Sys } {
+    let key = Key { kind: KEY_NUMBER, at: 0, len: 0, x: 0 }
+    if sub == NONE { return key }
+    if sub >= SUB_JOIN {
+        key.kind = KEY_EMPTY
+        return key
     }
-    if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
-        deny(mut sh, id)
-        return false
+    let w = sh.c.at(sub + 1)
+    if runs_things(sh, w) {
+        // Worked out once only, it may have effects.
+        let mark = sh.tmp.len()
+        expand_text(mut sh, w)
+        let t = bytes_of(sh.tmp.view_of()[mark..])
+        sh.tmp.truncate(mark)
+        if sh.jump != 0 { return key }
+        if t.len() == 0 { key.kind = KEY_EMPTY } else { key.x = arith_text(mut sh, t) }
+    } else if is_empty(mut sh, w) { key.kind = KEY_EMPTY } else { key.x = arith(mut sh, sh.c.at(sub + 2)) }
+    if sh.aerr && sh.jump == 0 {
+        sh.aerr = false
+        key.kind = KEY_BAD
     }
-    if (sh.vars[id.to_u64()].flags & F_REF) != 0 {
-        let m = bytes_of(b"warning: ")
-        m.push_bytes(sh.c.name(id))
-        m.push_str(": removing nameref attribute")
-        complain(mut sh, m)
-        touch(mut sh, id, true)
-        sh.vars[id.to_u64()].flags &= ~F_REF
-    }
+    key
+}
+
+/// Works out the words of a list, which end up as arguments. `keyed` gets the subscript of each, or NONE.
+priv fn list_words(mut sh: Sh, list: u32, assoc: bool, mut keyed: Vec<u32>) -> bool needs { Sys } {
     let n = sh.c.at(list + 1)
-    let assoc = (sh.vars[id.to_u64()].flags & F_ASSOC) != 0
     let tm = sh.tmp.len()
     let am = sh.args.len()
-    // All words are expanded before the old elements go. Every element is a key (or nothing) and a value.
-    let keyed: Vec<u32> = []
     for i in 0..n {
         let k = sh.c.at(list + 2 + 2 * i)
         let w = sh.c.at(list + 3 + 2 * i)
@@ -1842,7 +1846,85 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         }
         while keyed.len() < sh.args.len() - am { keyed.push(k) }
     }
-    if sh.o.xtrace { trace_list(mut sh, id, am, add) }
+    true
+}
+
+/// `local x=("${x[@]}")`: the words of a list are worked out before its name is declared. `assoc` says whether it is for
+/// an associative array.
+pub fn lists_ahead(mut sh: Sh, from: u64, assoc: bool, local: bool) -> bool needs { Sys } {
+    let end = sh.args.len()
+    for i in from..end {
+        if sh.args[i].len != ASSIGN_LEN { continue }
+        let node = sh.args[i].at.to_u32()
+        let id = target(mut sh, sh.c.at(node + 1))
+        let keyed: Vec<u32> = []
+        // A new local variable isn't a table because the one it hides is.
+        let v = if id == NONE { NO_VAR } else { sh.vars[id.to_u64()] }
+        let table = assoc || ((v.flags & F_ASSOC) != 0 && (!local || ((v.flags & F_LOCAL) != 0 && v.depth == sh.depth)))
+        if !list_words(mut sh, sh.c.at(node + 3), table, mut keyed) { return false }
+        let words: Vec<Span> = []
+        for k in end..sh.args.len() { words.push(sh.args[k]) }
+        sh.args.truncate(end)
+        // The subscripts too: in `local i=0 a=([i]=x)` i is still the old one.
+        let keys: Vec<Key> = []
+        for k in keyed {
+            let sub = if k != NONE && k < SUB_JOIN && (sh.c.at(k) & 0x300) != 0 { sh.c.at(k + 1) } else { k }
+            if table {
+                let at = sh.tmp.len()
+                if sub < SUB_JOIN { expand_text(mut sh, sh.c.at(sub + 1)) }
+                keys.push(Key { kind: KEY_TEXT, at, len: sh.tmp.len() - at, x: 0 })
+            } else {
+                let where = sh.where
+                sh.where = NONE
+                let key = index_key(mut sh, sub)
+                sh.where = where
+                if key.kind == KEY_BAD { fail_line(mut sh) }
+                keys.push(key)
+            }
+            if sh.jump != 0 { return false }
+        }
+        sh.ready.push(Ready { list: sh.c.at(node + 3), words: move words, keyed: move keyed, keys: move keys })
+    }
+    true
+}
+
+/// name=( .. )
+pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { Sys } {
+    let id = target(mut sh, name)
+    if id == NONE {
+        not_a_name(mut sh, name)
+        return false
+    }
+    if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
+        deny(mut sh, id)
+        return false
+    }
+    if (sh.vars[id.to_u64()].flags & F_REF) != 0 {
+        let m = bytes_of(b"warning: ")
+        m.push_bytes(sh.c.name(id))
+        m.push_str(": removing nameref attribute")
+        complain(mut sh, m)
+        touch(mut sh, id, true)
+        sh.vars[id.to_u64()].flags &= ~F_REF
+    }
+    let assoc = (sh.vars[id.to_u64()].flags & F_ASSOC) != 0
+    let tm = sh.tmp.len()
+    let am = sh.args.len()
+    // All words are expanded before the old elements go. Every element is a key (or nothing) and a value.
+    let keyed: Vec<u32> = []
+    let keys: Vec<Key> = []
+    let ahead = false
+    for r in sh.ready { if r.list == list { ahead = true } }
+    if ahead {
+        for k in 0..sh.ready.len() {
+            if sh.ready[k].list != list { continue }
+            keyed = sh.ready[k].keyed.clone()
+            keys = sh.ready[k].keys.clone()
+            for w in sh.ready[k].words { sh.args.push(w) }
+            break
+        }
+    } else if !list_words(mut sh, list, assoc, mut keyed) { return false }
+    if sh.o.xtrace { trace_list(mut sh, id, am, add, ahead) }
     touch(mut sh, id, true)
     if sh.vars[id.to_u64()].arr == NONE { to_array(mut sh, id, assoc) }
     let fresh = NONE
@@ -1890,7 +1972,11 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         let sub = if k != NONE && k < SUB_JOIN && (sh.c.at(k) & 0x300) != 0 { sh.c.at(k + 1) } else { k }
         if assoc {
             let mark = sh.tmp.len()
-            if sub < SUB_JOIN { expand_text(mut sh, sh.c.at(sub + 1)) }
+            if ahead {
+                let k = keys[i - am]
+                let t = bytes_of(sh.tmp.view_of()[k.at..k.at + k.len])
+                sh.tmp.push_bytes(t)
+            } else if sub < SUB_JOIN { expand_text(mut sh, sh.c.at(sub + 1)) }
             if sh.jump != 0 { break }
             if sh.tmp.len() == mark {
                 let m = bytes_of(b"['']=")
@@ -1913,20 +1999,9 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
             sh.vars[id.to_u64()].arr = old
         } else {
             let at = next
-            let none = false
-            let text: Option<std.bytes.Bytes> = .None
-            if sub < SUB_JOIN {
-                if runs_things(sh, sh.c.at(sub + 1)) {
-                    // Worked out once only, it may have effects.
-                    let mark = sh.tmp.len()
-                    expand_text(mut sh, sh.c.at(sub + 1))
-                    let t = bytes_of(sh.tmp.view_of()[mark..])
-                    sh.tmp.truncate(mark)
-                    none = t.len() == 0
-                    text = .Some(move t)
-                } else { none = is_empty(mut sh, sh.c.at(sub + 1)) }
-            } else if sub != NONE { none = true }
+            let key = if ahead { keys[i - am] } else { index_key(mut sh, sub) }
             if sh.jump != 0 { break }
+            let none = key.kind == KEY_EMPTY
             if none {
                 let m = bytes_of(b"[]=")
                 m.push_bytes(sh.tmp.view_of()[s.at..s.at + s.len])
@@ -1936,12 +2011,8 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
                 continue
             }
             if sub != NONE {
-                at = if text is .Some(t) { arith_text(mut sh, t) } else { arith(mut sh, sh.c.at(sub + 2)) }
-                if sh.jump != 0 { break }
-                if sh.aerr {
-                    sh.aerr = false
-                    ok = false
-                }
+                at = key.x
+                if key.kind == KEY_BAD { ok = false }
                 if at < 0 { at += arr_top(sh, if fresh != NONE { fresh } else { old }) }
                 if at < 0 { ok = false }
             }
@@ -2111,6 +2182,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     sh.subst_status = false
     let words = n + 8 + ns
     for i in 0..nw {
+        sh.words_at = am
         fields(mut sh, sh.c.at(words + i))
         if sh.jump != 0 {
             sh.args.truncate(am)

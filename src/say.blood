@@ -387,11 +387,6 @@ pub fn trace_words(mut sh: Sh, am: u64) needs { Sys } {
     let o = trace_start(mut sh)
     for i in am..sh.args.len() {
         if i > am { o.push_byte(' ') }
-        if sh.args[i].len == ASSIGN_LEN {
-            let node = sh.args[i].at.to_u32()
-            o.push_bytes(sh.c.name(sh.c.at(node + 1)))
-            continue
-        }
         quote_trace(mut o, arg(sh, i))
     }
     o.push_byte('\n')
@@ -415,14 +410,15 @@ pub fn trace_assign(mut sh: Sh, a: u32, at: u64) needs { Sys } {
     err_text(mut sh, o)
 }
 
-pub fn trace_list(mut sh: Sh, id: u32, am: u64, add: bool) needs { Sys } {
+pub fn trace_list(mut sh: Sh, id: u32, am: u64, add: bool, behind: bool) needs { Sys } {
     let o = trace_start(mut sh)
     o.push_bytes(sh.c.name(id))
     if add { o.push_byte('+') }
     o.push_str("=(")
     for i in am..sh.args.len() {
         if i > am { o.push_byte(' ') }
-        quote_trace(mut o, arg(sh, i))
+        // Behind a command such as `local` every word has quotes.
+        if behind { quote_single(mut o, arg(sh, i)) } else { quote_trace(mut o, arg(sh, i)) }
     }
     o.push_str(")\n")
     err_text(mut sh, o)

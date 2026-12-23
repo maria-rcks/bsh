@@ -760,11 +760,46 @@ priv fn drop_function(mut sh: Sh, id: u32) {
     if sh.virt == 0 { sh.funcs[old.to_u64()].flags = 0 }
 }
 
-/// An assignment as an argument: `export x=$y`. Lists stay as they are until the command runs.
+/// `local a=(1 2) n=${#a[@]}`: a list is assigned as soon as it is reached, with the options in front of it, and the
+/// command only sees the name.
+priv fn declare_list(mut sh: Sh, node: u32) needs { Sys } {
+    let am = sh.words_at
+    let on: u32 = 0
+    let off: u32 = 0
+    let global = false
+    let cmd = "declare"
+    if am < sh.args.len() { for c in ["local", "typeset", "readonly", "export"] { if std.bytes.eq(arg(sh, am), c) { cmd = c.clone() } } }
+    let i = am + 1
+    while i < sh.args.len() && arg(sh, i).len() > 1 && (arg(sh, i)[0] == '-' || arg(sh, i)[0] == '+') && !std.bytes.eq(arg(sh, i), b"--") {
+        let a = arg(sh, i)
+        for k in 1..a.len() {
+            let bit: u32 = match a[k] { 'a' => F_ARR, 'A' => F_ASSOC, 'i' => F_INT, 'l' => F_LOWER, 'u' => F_UPPER, _ => 0 }
+            if a[k] == 'g' { global = true }
+            if a[0] == '-' { on |= bit } else { off |= bit }
+        }
+        i += 1
+    }
+    let own = std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly")
+    if own { on &= F_ARR | F_ASSOC }
+    if (on & F_ARR) != 0 && (on & F_ASSOC) != 0 { on &= ~F_ARR }
+    let before = std.mem.replace(mut sh.ready, [])
+    let at = sh.args.len()
+    sh.args.push(Span { at: node.to_u64(), len: ASSIGN_LEN })
+    let local = sh.depth > 0 && !global && !own
+    if lists_ahead(mut sh, at, (on & F_ASSOC) != 0, local) { let _ = declare_one(mut sh, at, cmd, on, off, false, local, global) }
+    sh.ready = move before
+    if sh.jump != 0 { return }
+    sh.args.truncate(at)
+    let t = sh.tmp.len()
+    sh.tmp.push_bytes(sh.c.name(sh.c.at(node + 1)))
+    sh.args.push(Span { at: t, len: sh.tmp.len() - t })
+}
+
+/// An assignment as an argument: `export x=$y`.
 pub fn assign_word(mut sh: Sh, w: u32) needs { Sys } {
     let a = sh.c.at(w + 1)
     if (sh.c.at(a) & AF_LIST) != 0 {
-        sh.args.push(Span { at: a.to_u64(), len: ASSIGN_LEN })
+        declare_list(mut sh, a)
         return
     }
     let at = sh.tmp.len()
@@ -800,9 +835,6 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
     let global = false
     let trace = false
     let i = am + 1
-    // bash assigns name=( ) before it looks at the options, and keeps the values when those are wrong.
-    let list = false
-    for k in am + 1..sh.args.len() { if sh.args[k].len == ASSIGN_LEN { list = true } }
     let local = std.bytes.eq(cmd, "local")
     let export_ = std.bytes.eq(cmd, "export")
     let readonly_ = std.bytes.eq(cmd, "readonly")
@@ -834,7 +866,6 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
             let only = export_ || readonly_
             if only && (a[k] == 't' || a[k] == 'g' || a[k] == 'I' || a[k] == 'F') {
                 let ch = a[k]
-                if list { return refuse(mut sh, "name=( ) behind an option that this command doesn't have") }
                 return usage(mut sh, cmd, ch, if export_ { "export [-fn] [name[=value] ...] or export -p" } else { "readonly [-aAf] [name[=value] ...] or readonly -p" })
             }
             match a[k] {
@@ -849,8 +880,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
                 'I' => {}
                 _ => {
                     let ch = a[k]
-                    if list { return refuse(mut sh, "name=( ) behind an option that this command doesn't have") }
-                    return usage(mut sh, cmd, ch, if export_ { "export [-fn] [name[=value] ...] or export -p" } else if readonly_ { "readonly [-aAf] [name[=value] ...] or readonly -p" } else if local { "local [option] name[=value] ..." } else if std.bytes.eq(cmd, "typeset") { "typeset [-aAfFgiIlnrtux] name[=value] ... or typeset -p [-aAfFilnrtux] [name ...]" } else { "declare [-aAfFgiIlnrtux] [name[=value] ...] or declare -p [-aAfFilnrtux] [name ...]" })
+                        return usage(mut sh, cmd, ch, if export_ { "export [-fn] [name[=value] ...] or export -p" } else if readonly_ { "readonly [-aAf] [name[=value] ...] or readonly -p" } else if local { "local [option] name[=value] ..." } else if std.bytes.eq(cmd, "typeset") { "typeset [-aAfFgiIlnrtux] name[=value] ... or typeset -p [-aAfFilnrtux] [name ...]" } else { "declare [-aAfFgiIlnrtux] [name[=value] ...] or declare -p [-aAfFilnrtux] [name ...]" })
                 }
             }
         }
@@ -866,13 +896,6 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
         }
         return 1
     }
-    if list && (on & F_REF) != 0 { return refuse(mut sh, "name=( ) for a reference") }
-    if list && (on & F_RO) != 0 {
-        // The same name twice: bash does all the lists first.
-        for a in i..sh.args.len() {
-            for b in i..a { if std.bytes.eq(named(sh, a), named(sh, b)) { return refuse(mut sh, "a read-only name=( ) that is named twice") } }
-        }
-    }
     if funcs { return declare_functions(mut sh, i, on, unexport, names_only, print || (!export_ && !readonly_ && on & (F_RO | F_EXPORT) == 0)) }
     if i >= sh.args.len() {
         if local { return list_locals(mut sh) }
@@ -882,12 +905,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
         let st: i32 = 0
         while i < sh.args.len() {
             let t = std.bytes.Bytes.new()
-            if sh.args[i].len == ASSIGN_LEN {
-                // A list is assigned all the same.
-                t.push_bytes(sh.c.name(sh.c.at(sh.args[i].at.to_u32() + 1)))
-                let _ = declare_one(mut sh, i, cmd, on & ~(F_RO | F_EXPORT), off, false, local || (sh.depth > 0 && !global), global)
-                if sh.jump != 0 { return 1 }
-            } else { t.push_bytes(arg(sh, i)) }
+            t.push_bytes(arg(sh, i))
             i += 1
             let id = sh.c.find(t)
             grow_vars(mut sh)
@@ -984,10 +1002,19 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
     ok
 }
 
+priv fn list_error(mut sh: Sh, cmd: str, id: u32, what: str, list: bool) needs { Sys } {
+    if !list {
+        flush_err_name(mut sh, join_str(cmd, ": "), id, what)
+        return
+    }
+    complain_name(mut sh, id, what)
+    fail_line(mut sh)
+}
+
 priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, unexport: bool, node: u32, t: std.bytes.Bytes, name_end: u64, eq: u64, add: bool) -> bool needs { Sys } {
     let has_value = node != NONE || eq < t.len()
     // `readonly -a x` without a value makes no array.
-    let on = if !has_value && std.bytes.eq(cmd, "readonly") { asked & ~(F_ARR | F_ASSOC) } else { asked }
+    let on = (if !has_value && std.bytes.eq(cmd, "readonly") { asked & ~(F_ARR | F_ASSOC) } else { asked }) | (if sh.o.allexport && !unexport { F_EXPORT } else { 0 })
     let from = eq + (if add { 2 } else { 1 })
     if (on & F_REF) != 0 {
         let was = sh.vars[name.to_u64()]
@@ -1015,13 +1042,13 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
                 return false
             }
             touch(mut sh, name, false)
-            sh.vars[name.to_u64()].flags |= F_REF | F_DECL
+            sh.vars[name.to_u64()].flags |= F_REF | F_DECL | (on & F_EXPORT)
             let old = sh.vars[name.to_u64()].val
             sh.heap.drop(old)
             sh.vars[name.to_u64()].val = sh.heap.make(v)
         } else {
             touch(mut sh, name, true)
-            sh.vars[name.to_u64()].flags |= F_REF | F_DECL
+            sh.vars[name.to_u64()].flags |= F_REF | F_DECL | (on & F_EXPORT)
         }
         return true
     }
@@ -1033,19 +1060,26 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
     let id = target(mut sh, name)
     if id == NONE { return false }
     let f = sh.vars[id.to_u64()].flags
+    if unexport && !has_value && f == 0 && sh.vars[id.to_u64()].val.tag == TAG_UNSET && sh.vars[id.to_u64()].arr == NONE { return true }
     if (f & F_RO) != 0 && (has_value || (off & F_RO) != 0) {
         let m = join_text(cmd, ": ")
         m.push_bytes(sh.c.name(id))
         m.push_str(": readonly variable")
+        if node != NONE {
+            // A list ends the line, as it does without the command.
+            deny(mut sh, id)
+            fail_line(mut sh)
+            return false
+        }
         if std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly") { complain_name(mut sh, id, ": readonly variable") } else { complain(mut sh, m) }
         return false
     }
     if (on & F_ASSOC) != 0 && (f & F_ARR) != 0 {
-        flush_err_name(mut sh, join_str(cmd, ": "), id, ": cannot convert indexed to associative array")
+        list_error(mut sh, cmd, id, ": cannot convert indexed to associative array", node != NONE)
         return false
     }
     if (on & F_ARR) != 0 && (f & F_ASSOC) != 0 {
-        flush_err_name(mut sh, join_str(cmd, ": "), id, ": cannot convert associative to indexed array")
+        list_error(mut sh, cmd, id, ": cannot convert associative to indexed array", node != NONE)
         return false
     }
     touch(mut sh, id, true)
@@ -1368,7 +1402,6 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             complain_at(mut sh, cmd, name, ": is a directory")
         } else { complain(mut sh, join_bytes(name, join_text(": ", error_text(-fd)))) }
         if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && !sh.o.posix {
-            sh.status = 1
             special_trap(mut sh, 66)
         }
         if sh.o.posix { sh.jump = J_EXIT }
@@ -2023,7 +2056,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             return 1
         }
         if (sh.vars[id.to_u64()].flags & F_ASSOC) != 0 {
-            flush_err_name(mut sh, "read: ", id, ": cannot convert associative to indexed array")
+            flush_err_name(mut sh, "read: ", id, ": not an indexed array")
             return 1
         }
         touch(mut sh, id, true)
@@ -2182,6 +2215,10 @@ priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if id == NONE { return 1 }
     if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
         deny(mut sh, id)
+        return 1
+    }
+    if (sh.vars[id.to_u64()].flags & F_ASSOC) != 0 {
+        flush_err_name(mut sh, "mapfile: ", id, ": not an indexed array")
         return 1
     }
     touch(mut sh, id, true)

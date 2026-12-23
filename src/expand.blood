@@ -186,6 +186,7 @@ priv fn push_list(mut sh: Sh, l: List, all: bool, quoted: bool, f: Fx, n: u32) n
             let r = replace_parts(mut sh, n)
             sh.once_len = if r.0 > e { r.0 - e } else { 0 }
             sh.once_amp = r.1
+            sh.once_op = r.2
         } else { expand_pattern(mut sh, sh.c.at(n + 5)) }
         if sh.jump != 0 { return }
         sh.once.clear()
@@ -267,7 +268,7 @@ pub fn element(mut sh: Sh, name: u32, sub: u32) -> Val needs { Sys } {
         sh.last_dyn = r
         return r
     }
-    if v.arr == NONE && (i >= 0 || v.val.tag != TAG_UNSET) { return if i == 0 || i == -1 { v.val } else { UNSET } }
+    if v.arr == NONE && i >= 0 { return if i == 0 { v.val } else { UNSET } }
     if i < 0 {
         i = if v.arr == NONE { -1 } else { i + arr_top(sh, v.arr) }
         if i < 0 {
@@ -471,6 +472,7 @@ pub fn expand_text(mut sh: Sh, w: u32) needs { Sys } {
 /// A word as a pattern: quoted characters that a pattern would take specially get a backslash.
 pub fn expand_pattern(mut sh: Sh, w: u32) needs { Sys } {
     let head = sh.c.at(w)
+    sh.anchor = false
     if (head & 0xff) == W_LIT && (head >> 8 & WF_SPECIAL) == 0 {
         sh.tmp.push_bytes(sh.c.lit(sh.c.at(w + 1), sh.c.at(w + 2)))
         return
@@ -490,6 +492,7 @@ pub fn expand_pattern(mut sh: Sh, w: u32) needs { Sys } {
         let m = sh.mk.byte(mb + i - raw)
         let ch = sh.tmp.byte(i)
         if m == MK_NULL { continue }
+        if o.len() == 0 && m == MK_EXP && (ch == '#' || ch == '%') { sh.anchor = true }
         if m == MK_QUOTED && is_glob_byte(ch) { o.push_byte('\\') }
         o.push_byte(ch)
     }
@@ -593,7 +596,8 @@ priv fn indirect(mut sh: Sh, n: u32) -> u32 needs { Sys } {
     let t = bytes_of(sh.tmp.view_of()[mark..])
     sh.tmp.truncate(mark)
     // Of an argument that isn't there, ${!1} is as unset as $1.
-    if !have && sh.c.at(n + 1) != K_VAR { return NONE - 2 }
+    // The same goes for an array without a first element.
+    if !have && (sh.c.at(n + 1) != K_VAR || sh.vars[id.to_u64()].arr != NONE) { return NONE - 2 }
     if !have || t.len() == 0 {
         let m = if have { std.bytes.Bytes.new() } else { param_name(sh, n) }
         m.push_str(if have { ": invalid variable name" } else { ": invalid indirect expansion" })
@@ -1058,9 +1062,18 @@ priv fn owner_flags(sh: Sh, arr: u32) -> u32 {
 
 /// Puts the pattern of ${x/a/b} and what replaces it at the end of `sh.tmp`. Where the second begins, and whether it
 /// holds an & that stands for what matched.
-priv fn replace_parts(mut sh: Sh, n: u32) -> (u64, bool) needs { Sys } {
+priv fn replace_parts(mut sh: Sh, n: u32) -> (u64, bool, u32) needs { Sys } {
+    let e = sh.tmp.len()
     expand_pattern(mut sh, sh.c.at(n + 5))
-    if sh.jump != 0 { return (0, false) }
+    if sh.jump != 0 { return (0, false, O_REP) }
+    // In ${x/$p/b} a # or % that comes out of $p counts like one that is written there.
+    let op = sh.c.at(n + 4)
+    if sh.anchor && op == O_REP {
+        op = if sh.tmp.byte(e) == '#' { O_REPS } else { O_REPE }
+        let rest = bytes_of(sh.tmp.view_of()[e + 1..])
+        sh.tmp.truncate(e)
+        sh.tmp.push_bytes(rest)
+    }
     let pe = sh.tmp.len()
     let r = sh.c.at(n + 6)
     let amp = false
@@ -1068,7 +1081,7 @@ priv fn replace_parts(mut sh: Sh, n: u32) -> (u64, bool) needs { Sys } {
         let raw = pe
         let mb = sh.mk.len()
         pieces(mut sh, r, Fx { on: true, raw, mb, lit: MK_LIT })
-        if sh.jump != 0 { return (0, false) }
+        if sh.jump != 0 { return (0, false, O_REP) }
         // An unquoted & stands for what matched. Quoted ones are told apart by a byte that text can't hold.
         let o = std.bytes.Bytes.new()
         let i = raw
@@ -1088,7 +1101,7 @@ priv fn replace_parts(mut sh: Sh, n: u32) -> (u64, bool) needs { Sys } {
         sh.tmp.truncate(raw)
         sh.tmp.push_bytes(o)
     }
-    (pe, amp)
+    (pe, amp, op)
 }
 
 /// ${x/p/r} and its like.
@@ -1097,11 +1110,15 @@ priv fn replace(mut sh: Sh, n: u32, s: u64) needs { Sys } {
     let e = sh.tmp.len()
     let pe = e + sh.once_len
     let amp = sh.once_amp
-    if sh.once_n == n { sh.tmp.push_bytes(sh.once) } else {
+    if sh.once_n == n {
+        sh.tmp.push_bytes(sh.once)
+        op = sh.once_op
+    } else {
         let r = replace_parts(mut sh, n)
         if sh.jump != 0 { return }
         pe = r.0
         amp = r.1
+        op = r.2
     }
     let m = how_to_match(sh, sh.o.nocasematch)
     let o = std.bytes.Bytes.with_capacity(e - s + 32)

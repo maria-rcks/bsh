@@ -178,6 +178,15 @@ pub const SV_BACK: u32 = 6 // a subshell did that to the entry `at`, which comes
 pub struct Span { at: u64, len: u64 }
 pub const ASSIGN_LEN: u64 = 0xffff_ffff_ffff_ffff // the argument is the assignment node `at`
 
+/// The words of a list, in `sh.tmp`.
+pub struct Ready { list: u32, words: Vec<Span>, keyed: Vec<u32>, keys: Vec<Key> }
+@derive(Copy)
+pub struct Key { kind: u32, at: u64, len: u64, x: i64 }
+pub const KEY_NUMBER: u32 = 0
+pub const KEY_TEXT: u32 = 1
+pub const KEY_EMPTY: u32 = 2
+pub const KEY_BAD: u32 = 3 // its formula was wrong
+
 /// One function call, sourced file or script.
 @derive(Copy)
 pub struct Frame { func: u32, line: u32, source: u32 }
@@ -399,12 +408,16 @@ pub struct Sh {
     raw: i32 // how the process ended that was last waited for, as the kernel says it
     words_of: u32 // a stage's own words are worked out before its subshell counts for BASH_SUBSHELL
     stage: bool // the next simple command is such a stage
+    words_at: u64 // where the words of the command begin that is being worked out
+    ready: Vec<Ready> // lists that were worked out before their command
     globs: Glob // its buffers, for the next pattern
     unbound: i32 // the exit code of an unset variable under `set -u` or of ${x?}, whatever the command makes of it
     once_n: u32 // the ${a[@]/..} at work, whose pattern and replacement are in `once`
     once: std.bytes.Bytes
     once_len: u64
     once_amp: bool
+    once_op: u32
+    anchor: bool // the pattern that was worked out last begins with a # or % from an expansion
     virt_at: u64 // where the changes of the subshell at work begin in `saves`
     strict: bool // the error that ends this line also ends the shell under `set -e`; arithmetic errors don't
     return_at: u32 // the subshell that the RETURN trap was set in

@@ -524,3 +524,38 @@ r 1; declare -F f20; f21 1 2; set -x; f22 1; set +x; ${x+f23} a b; f24 $(f25 1 2
 trap 'echo bye; f26 1 2' EXIT; set -e; f27; echo no
 END
 } >big; /proc/$$/exe ./big; echo $?
+
+### lists behind local are worked out first
+x="a b"; f() { local x=($x); declare -p x; }; f; x=(a "b c"); f() { local x=("${x[@]}" d); declare -p x; }; f; f() { local -a x=("${x[@]}"); declare -p x; }; f; f() { local y=1 x=("${x[@]}" $y); declare -p x; }; y=2; f; f() { local x+=("${x[1]}"); declare -p x; }; f
+f() { declare x=("${x[@]}"); declare -p x; }; f; f() { declare -g x=("${x[@]}" c); }; f; declare -p x; f() { local -A x=([k]="${x[1]}" ["${x[0]}"]=1); echo "${!x[@]}" "${x[@]}"; }; f; f() { local x=([1]="${x[0]}" [0]="${x[1]}"); declare -p x; }; f; f() { local -r x=("${x[@]}"); declare -p x; }; f; f() { typeset x=("${x[@]}") z=("${x[1]}"); declare -p x z; }; f
+x=(1 2); f() { local -i x=("${x[@]}" 3+4); declare -p x; }; f; f() { local x=("$(g)" "${x[@]}"); declare -p x; }; g() { local x=("${x[@]}" i); echo "${x[*]}"; }; f; f() { local IFS=, x=($s); declare -p x; }; s=a,b; f; x=(*); f() { local x=(* "${x[@]}"); echo "${#x[@]}"; }; touch p; f; f() { local a=("$@") b=("${@:2}"); shift; echo "${#a[@]} ${#b[@]} ${b[0]}"; }; f 1 "2 3" 4
+
+### a list that can't be declared ends the line
+declare -A m; declare -a a=(1); readonly r=(1); (readonly -a m=(1) n || echo or; echo z); echo $?; (declare -a m=(1) n=5 || echo or; echo z); echo $?; (declare -a m n=5 || echo or; echo z $n); (readonly r=(2) || echo or; echo z); echo $?; (declare r=(2); echo z); echo $?; (export r=(2); echo z); echo $?; (declare -A a=([k]=1); echo z); echo $?; f() { readonly new=(1); echo in; }; f
+f; echo no
+for i in 1 2; do readonly q=(1); echo $i; done; echo no
+echo $?; readonly s=1; readonly s=2 || echo or
+
+### a negative subscript of a text, and set -a with declare
+x=abc; echo ${x[-1]}. ${x[0]} ${x[1]}.; f() { local x=q; echo ${x[-1]}. $((x[-1])); }; f; set -a; declare -n r=arr; declare -p r; arr=(1); declare -p arr; declare q; declare -p q; declare -i w; declare -p w; local_=1; declare -p local_; readonly k; declare -p k
+
+### subscripts of lists behind local
+i=1; f() { local i=0 x=([$i]=a); declare -p x; }; f; f() { local i=0 x=([i+1]=a [$((i+2))]=b); declare -p x; }; f; f() { local -A i=0 x=([$i]=a [i]=b); echo "${x[1]}" "${x[i]}"; }; f; j=0; f() { local x=([$((j++))]=a [$((j++))]=b c); declare -p x; echo $j; }; f; j=0; x=([j++]=a [j++]=b c); declare -p x; echo $j; j=0; f() { local x=([j++]=a [j++]=b c); declare -p x; echo $j; }; f; j=0; f() { local -A x+=([$((j++))]+=a); declare -p x; echo $j; }; f; f() { local x=([0]=a [-1]=b [5]=c d); declare -p x; }; f; x=(p q); f() { local x=([${#x[@]}]=n ["${x[1]}"0]=z); declare -p x; }; q0=7; f; f() { local -A x=(["$e"]=c [k]=1); declare -p x; }; f; f() { local x=([2]=b [$e]=c); declare -p x; }; f; f() { local x=([1/0]=a [2]=b); declare -p x; }; f; echo no
+
+### a list is assigned as soon as it is reached
+f() { local arr=(a b) n=${#arr[@]}; echo $n ${#arr[@]}; }; f; echo ${#arr[@]}; arr=(1 2 3); f; f() { local n=${#arr[@]} arr=(a b); echo $n; }; f; declare arr=(a b) n=${#arr[@]} m="${arr[*]}"; echo $n $m; f() { local -r a=(1 2) b=${a[1]}; declare -p a b; }; f; f() { declare a=(1) b=$(declare -p a); echo "$b"; }; f
+f() { local a=(1) $x b=(2); declare -p a b c; }; x='c=3'; f; declare a=(1 2) b=("${a[@]}" 3) c=("${b[@]}" 4); declare -p c; f() { local a=($(g "$1")) c=${#a[@]}; echo $c; }; g() { local a=(x $1 y); echo "${a[@]}"; }; f q; declare -A m=([a]=1) k=${m[a]}; echo $k; f() { declare -g a=(5) n=${a[0]}; declare a=(7) n=${a[0]}; echo $n; }; f; echo ${a[0]}; f() { local a=($1); [ $1 -gt 0 ] && f $(($1-1)); echo ${a[0]}; }; f 2
+declare -u u=(ab) v=${u[0]}x; echo $v ${u[0]}; readonly z=(1) z=(2); declare -p z; declare -z y=(1); echo $?; declare -p y; export -z e=(1) h=2; echo $?; declare -p e h; declare -n r=(1); echo $?; declare -p r; declare -f s=(1); echo $?; declare -p s; local t=(1); echo $?; declare -p t; export w=(1 2); typeset -x o=(3); declare -p w o
+
+### the trace of lists
+set -x; f() { local a=(1 "2 3") b=${#a[@]}; }; f; declare -a a=(1 "2 3"); a=(4); a+=(5); readonly b=(6)
+
+### an anchor out of a variable
+v=a#b%a; p='#'; echo "${v/$p/_}" "${v/"$p"/_}" "${v//$p/_}" "${v/\#/_}" "${v/'#'/_}"; p='%'; echo "${v/$p/_}" "${v/"$p"/_}" "${v//$p/_}" "${v/\%/_}"; v=foo#foo; p='#foo'; echo "${v/$p/_}" "${v/"$p"/_}" "${v//$p/_}" "${v/$p}"; v=foo%foo; p='%foo'; echo "${v/$p/_}" "${v//$p/_}"; a=(x#y '#z'); p='#'; echo "${a[@]/$p/_}" "${a[@]/$p}"; v=ab; p='#a'; q=; echo "${v/$q$p/_}" "${v/#$p/_}" "${v/$(echo '#a')/_}" "${v/${p}/<&>}"
+
+### set -e in <( ), and lists into tables
+(set -e; cat <(false; echo x); cat <(shift a; echo y); echo z); declare -A m=([k]=v); mapfile -t m <<< x; echo $?; read -a m <<< y; echo $?; declare -p m; trap 'echo R $?' RETURN; . ./nofile; echo $?
+
+### a local list over a global table, and the other way round
+declare -A m=([k]=v); a=(1 2); f() { local m=([2]=x [0]=b); declare -p m; local -A a=([k]=1 ["p q"]=2); echo "${a[k]}${a["p q"]}"; }; f; f() { local -A m=([a]=1); local m=([b]=2); declare -p m; m=([c]=3); declare -p m; }; f; f() { local m; m=([1]=q); declare -p m; }; f; f() { declare m+=([1]=q); declare -p m; }; f; v=1 f
+r=([1]=q); echo "[${!r}]" ${!r:-w}; declare -a s; echo "[${!s}]"; export -n nosuch; declare -p nosuch
