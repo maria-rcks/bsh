@@ -21,6 +21,7 @@ if ar t "$m/libc.a" | grep -qx backtrace.o; then headers=()
 else headers=(-nostdinc -isystem "${MUSLINC:-/usr/include/x86_64-linux-musl}" -isystem "$(clang -print-resource-dir)/include")
 fi
 clang -c -O2 -march=x86-64-v2 -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE "${headers[@]}" "$here/src/glue.c" -o "$w/o/glue.o"
+clang -c -O2 -march=x86-64-v2 -fno-pic -fno-stack-protector -fno-builtin-malloc -fno-builtin-calloc -U_FORTIFY_SOURCE "${headers[@]}" "$here/src/alloc.c" -o "$w/o/alloc.o"
 strip=(-Wl,-s); [ -z "${KEEP-}" ] || strip=()
 clang -O2 -march=x86-64-v3 -flto=full -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 "${strip[@]}" -Wl,--build-id=none \
   -Wl,-z,norelro -Wl,-z,noseparate-code "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"

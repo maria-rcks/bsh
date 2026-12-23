@@ -18,8 +18,13 @@ Start: commit 3d154dc on December 23, 2026, best of all twelve shells in 45 of 6
 | in a large script or sourced file a function is read, but built only when it is called first | 18,760 lines of functions, time | 12.9 ms | 9.7 ms |
 | | the same, memory | 6.4 MB | 2.2 MB |
 | | loaded with `.`, memory | 6.7 MB | 2.6 MB |
+| an allocator for one thread, which starts in memory that the program already has, `src/alloc.c` | `-c 'echo hi'` | 0.39 ms, 37 system calls | 0.34 ms, 19 |
+| | `*/[a-c]*.txt` over 50 folders | 4.06 ms | 3.47 ms |
+| | 20,000 lines of functions, never called | 7.06 ms | 6.35 ms |
+| | 20,000 lines read with `while read` | 6.98 ms | 6.12 ms |
+| | memory with 20,000 lines of functions | 2.7 MB | 2.8 MB |
 
-All but the first change are from a machine with 8 processors, old and new in turn, medians. dash took 25.5, 111, 26.1, 13.0, 70 and 9.3 ms there, and 4.4 MB.
+All but the first change are from a machine with 8 processors, old and new in turn, medians. dash took 25.5, 111, 26.1, 13.0, 70 and 9.3 ms there, and 4.4 MB; for the four times of the allocator, measured on two machines, 0.48, 3.60, 6.02 and 326 ms.
 
 ## Tried and dropped
 
