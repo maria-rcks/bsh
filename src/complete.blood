@@ -1,0 +1,665 @@
+/// Programmable completion: `compgen`, `complete` and `compopt`, and what they generate. The Tab key is in `tab.blood`.
+namespace bsh
+
+const COMPGEN_USE: str = "[-abcdefgjksuv] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix]"
+
+// What can be generated, by the letter or the name behind -A. The first twelve have a letter.
+const ACTS: [str; 24] = ["alias", "builtin", "command", "directory", "export", "file", "group", "job", "keyword", "service", "user", "variable", "arrayvar", "binding", "disabled", "enabled", "function", "helptopic", "hostname", "running", "setopt", "shopt", "signal", "stopped"]
+const LETTERS: [u8; 12] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'j', 'k', 's', 'u', 'v']
+pub const A_ALIAS: u64 = 0
+pub const A_BUILTIN: u64 = 1
+pub const A_COMMAND: u64 = 2
+pub const A_DIR: u64 = 3
+pub const A_EXPORT: u64 = 4
+pub const A_FILE: u64 = 5
+pub const A_JOB: u64 = 7
+pub const A_KEYWORD: u64 = 8
+pub const A_USER: u64 = 10
+pub const A_VAR: u64 = 11
+pub const A_ARRAY: u64 = 12
+pub const A_DISABLED: u64 = 14
+pub const A_ENABLED: u64 = 15
+pub const A_FUNCTION: u64 = 16
+pub const A_RUNNING: u64 = 19
+pub const A_SETOPT: u64 = 20
+pub const A_SHOPT: u64 = 21
+pub const A_SIGNAL: u64 = 22
+pub const A_STOPPED: u64 = 23
+
+const OPTS: [str; 8] = ["bashdefault", "default", "dirnames", "filenames", "noquote", "nosort", "nospace", "plusdirs"]
+pub const CO_BASHDEFAULT: u32 = 1
+pub const CO_DEFAULT: u32 = 2
+pub const CO_DIRNAMES: u32 = 4
+pub const CO_FILENAMES: u32 = 8
+pub const CO_NOQUOTE: u32 = 16
+pub const CO_NOSORT: u32 = 32
+pub const CO_NOSPACE: u32 = 64
+pub const CO_PLUSDIRS: u32 = 128
+
+const KEYWORDS: [str; 22] = ["if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "in", "function", "time", "{", "}", "!", "[[", "]]", "coproc"]
+
+/// One completion specification. `kind` 0 is for the command `name`; 1 is -D, 2 is -E, 3 is -I.
+pub struct Spec2 {
+    name: std.bytes.Bytes
+    kind: u32
+    acts: u32
+    opts: u32
+    glob: Option<std.bytes.Bytes>
+    words: Option<std.bytes.Bytes>
+    prefix: Option<std.bytes.Bytes>
+    suffix: Option<std.bytes.Bytes>
+    filter: Option<std.bytes.Bytes>
+    func: Option<std.bytes.Bytes>
+    cmd: Option<std.bytes.Bytes>
+}
+
+pub fn no_spec() -> Spec2 { Spec2 { name: std.bytes.Bytes.new(), kind: 0, acts: 0, opts: 0, glob: .None, words: .None, prefix: .None, suffix: .None, filter: .None, func: .None, cmd: .None } }
+
+/// What stands behind an option: the rest of its word, or the next one.
+priv fn value_of(mut sh: Sh, cmd: str, ch: u8, k: u64, mut i: u64) -> Option<std.bytes.Bytes> needs { Sys } {
+    if k + 1 < arg(sh, i).len() { return .Some(bytes_of(arg(sh, i)[k + 1..])) }
+    i += 1
+    if i < sh.args.len() { return .Some(bytes_of(arg(sh, i))) }
+    let m = join_bytes(b"-", [ch])
+    complain_at(mut sh, cmd, bytes_of(m), ": option requires an argument")
+    usage_line(mut sh, cmd)
+    .None
+}
+
+priv fn usage_line(mut sh: Sh, cmd: str) needs { Sys } {
+    let b = bytes_of(cmd)
+    b.push_str(": usage: ")
+    b.push_str(cmd)
+    b.push_byte(' ')
+    if std.bytes.eq(cmd, "complete") {
+        b.push_str("[-abcdefgjksuv] [-pr] [-DEI]")
+        b.push_str(COMPGEN_USE[15..])
+        b.push_str(" [name ...]\n")
+    } else {
+        b.push_str(COMPGEN_USE)
+        b.push_str(" [word]\n")
+    }
+    err_text(mut sh, b)
+}
+
+/// Reads options into `t`, and those of `complete` alone into `more`. The place of the first other word, or None after
+/// a mistake.
+priv fn read_spec(mut sh: Sh, am: u64, cmd: str, mut t: Spec2, mut more: std.bytes.Bytes) -> Option<u64> needs { Sys } {
+    let own = std.bytes.eq(cmd, "complete")
+    let i = am + 1
+    while i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
+        if std.bytes.eq(arg(sh, i), b"--") { return .Some(i + 1) }
+        let k: u64 = 1
+        let word = bytes_of(arg(sh, i))
+        while k < word.len() {
+            let ch = word.byte(k)
+            let at = LETTERS.len()
+            for x in 0..LETTERS.len() { if LETTERS[x] == ch { at = x } }
+            if at < LETTERS.len() {
+                t.acts |= 1u32 << at.to_u32()
+                k += 1
+                continue
+            }
+            if own && (ch == 'p' || ch == 'r' || ch == 'D' || ch == 'E' || ch == 'I') {
+                more.push_byte(ch)
+                k += 1
+                continue
+            }
+            if !(ch == 'o' || ch == 'A' || ch == 'G' || ch == 'W' || ch == 'F' || ch == 'C' || ch == 'X' || ch == 'P' || ch == 'S') {
+                let m = join_bytes(b"-", [ch])
+                complain_at(mut sh, cmd, bytes_of(m), ": invalid option")
+                usage_line(mut sh, cmd)
+                return .None
+            }
+            let .Some(v) = value_of(mut sh, cmd, ch, k, mut i) else { return .None }
+            match ch {
+                'o' => {
+                    let bit = opt_bit(v)
+                    if bit == 0 {
+                        complain_at(mut sh, cmd, v, ": invalid option name")
+                        return .None
+                    }
+                    t.opts |= bit
+                }
+                'A' => {
+                    let bit: u32 = 0
+                    for x in 0..ACTS.len() { if std.bytes.eq(v, ACTS[x]) { bit = 1u32 << x.to_u32() } }
+                    if bit == 0 {
+                        complain_at(mut sh, cmd, v, ": invalid action name")
+                        return .None
+                    }
+                    t.acts |= bit
+                }
+                'G' => t.glob = .Some(move v), 'W' => t.words = .Some(move v), 'C' => t.cmd = .Some(move v), 'X' => t.filter = .Some(move v), 'P' => t.prefix = .Some(move v), 'S' => t.suffix = .Some(move v)
+                _ => {
+                    let bad = v.len() == 0
+                    for c in v.view_of() { if is_blank(c) || c == '\n' || c == '$' || c == '`' || c == ';' || c == '&' || c == '|' || c == '<' || c == '>' || c == '(' || c == ')' || c == '\'' || c == '"' || c == '\\' { bad = true } }
+                    if bad {
+                        complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", v)), "': not a valid identifier")
+                        return .None
+                    }
+                    t.func = .Some(move v)
+                }
+            }
+            break
+        }
+        i += 1
+    }
+    .Some(i)
+}
+
+priv fn opt_bit(v: [u8]) -> u32 {
+    for x in 0..OPTS.len() { if std.bytes.eq(v, OPTS[x]) { return 1u32 << x.to_u32() } }
+    0
+}
+
+pub fn compgen(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let t = no_spec()
+    let more = std.bytes.Bytes.new()
+    let .Some(i) = read_spec(mut sh, am, "compgen", mut t, mut more) else { return 2 }
+    if sh.args.len() == am + 1 { return 0 }
+    let word = if i < sh.args.len() { bytes_of(arg(sh, i)) } else { std.bytes.Bytes.new() }
+    if t.acts == 0 && t.glob is .None && t.words is .None && t.func is .None && t.cmd is .None && (t.opts & (CO_DIRNAMES | CO_PLUSDIRS | CO_DEFAULT | CO_BASHDEFAULT)) == 0 { return if i < sh.args.len() { 0 } else { 1 } }
+    if t.func is .Some(_) { complain(mut sh, b"compgen: warning: -F option may not work as you expect") }
+    if t.cmd is .Some(_) { complain(mut sh, b"compgen: warning: -C option may not work as you expect") }
+    settle(mut sh)
+    let list = generate(mut sh, t, b"compgen", word, b"")
+    if list.len() == 0 && (t.opts & (CO_DEFAULT | CO_BASHDEFAULT)) != 0 { files(mut sh, word, false, mut list) }
+    for w in list {
+        sh.out.push_bytes(w)
+        sh.out.push_byte('\n')
+    }
+    if sh.jump != 0 { return sh.status }
+    if list.len() > 0 { 0 } else { 1 }
+}
+
+pub fn complete(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let t = no_spec()
+    let more = std.bytes.Bytes.new()
+    let .Some(i) = read_spec(mut sh, am, "complete", mut t, mut more) else { return 2 }
+    let kinds: Vec<u32> = []
+    let print = false
+    let drop = false
+    for ch in more.view_of() {
+        match ch { 'p' => print = true, 'r' => drop = true, 'D' => kinds.push(1), 'E' => kinds.push(2), _ => kinds.push(3) }
+    }
+    // Only the first of -D, -E and -I counts, and names behind them don't.
+    if kinds.len() > 1 { kinds.truncate(1) }
+    let st: i32 = 0
+    if drop || print || (sh.args.len() == am + 1) {
+        if kinds.len() == 0 && i >= sh.args.len() {
+            if drop { sh.comps.clear() } else { for k in 0..sh.comps.len() { print_spec(mut sh, k, 0) } }
+            return 0
+        }
+        let names: Vec<std.bytes.Bytes> = []
+        if kinds.len() == 0 { for k in i..sh.args.len() { names.push(bytes_of(arg(sh, k))) } } else { names.push(std.bytes.Bytes.new()) }
+        for n in names {
+            let k = spec_at(sh, n, if kinds.len() > 0 { kinds[0] } else { 0 })
+            if k is .Some(x) {
+                if drop {
+                    let left: Vec<Spec2> = []
+                    let all = std.mem.replace(mut sh.comps, [])
+                    let at: u64 = 0
+                    for s in all {
+                        if at != x { left.push(copy_spec(s)) }
+                        at += 1
+                    }
+                    sh.comps = move left
+                } else { print_spec(mut sh, x, 0) }
+            } else {
+                let shown = if kinds.len() == 0 { n.clone() } else if kinds[0] == 1 { bytes_of(b"_DefaultCmD_") } else if kinds[0] == 2 { bytes_of(b"_EmptycmD_") } else { bytes_of(b"_InitialWorD_") }
+                complain_at(mut sh, "complete", shown, ": no completion specification")
+                st = 1
+            }
+        }
+        return st
+    }
+    if kinds.len() == 0 && i >= sh.args.len() {
+        usage_line(mut sh, "complete")
+        return 2
+    }
+    if kinds.len() > 0 {
+        t.kind = kinds[0]
+        put_spec(mut sh, t)
+        return 0
+    }
+    for k in i..sh.args.len() {
+        let s = copy_spec(t)
+        s.name = bytes_of(arg(sh, k))
+        put_spec(mut sh, s)
+    }
+    0
+}
+
+pub fn copy_spec(t: Spec2) -> Spec2 { Spec2 { name: t.name.clone(), kind: t.kind, acts: t.acts, opts: t.opts, glob: t.glob.clone(), words: t.words.clone(), prefix: t.prefix.clone(), suffix: t.suffix.clone(), filter: t.filter.clone(), func: t.func.clone(), cmd: t.cmd.clone() } }
+
+pub fn spec_at(sh: Sh, name: [u8], kind: u32) -> Option<u64> {
+    for k in 0..sh.comps.len() { if sh.comps[k].kind == kind && std.bytes.eq(sh.comps[k].name, name) { return .Some(k) } }
+    .None
+}
+
+priv fn put_spec(mut sh: Sh, t: Spec2) {
+    if spec_at(sh, t.name, t.kind) is .Some(k) { sh.comps[k] = copy_spec(t) } else { sh.comps.push(copy_spec(t)) }
+}
+
+priv fn quoted_part(mut o: std.bytes.Bytes, letter: str, v: Option<std.bytes.Bytes>) {
+    if v is .Some(t) {
+        o.push_str(letter)
+        quote_single(mut o, t)
+        o.push_byte(' ')
+    }
+}
+
+/// `complete -o nospace -F f name`, or with `how` 1 the options as `compopt` shows them.
+priv fn print_spec(mut sh: Sh, k: u64, how: u32) {
+    let o = std.bytes.Bytes.new()
+    let t = copy_spec(sh.comps[k])
+    o.push_str(if how == 0 { "complete " } else { "compopt " })
+    for x in 0..OPTS.len() {
+        let on = (t.opts & (1u32 << x.to_u32())) != 0
+        if on { o.push_str("-o ") } else if how == 1 { o.push_str("+o ") } else { continue }
+        o.push_str(OPTS[x].clone())
+        o.push_byte(' ')
+    }
+    if how == 0 {
+        for x in 0..ACTS.len() {
+            if (t.acts & (1u32 << x.to_u32())) == 0 { continue }
+            if x < LETTERS.len() {
+                o.push_byte('-')
+                o.push_byte(LETTERS[x])
+            } else {
+                o.push_str("-A ")
+                o.push_str(ACTS[x].clone())
+            }
+            o.push_byte(' ')
+        }
+        quoted_part(mut o, "-G ", t.glob)
+        quoted_part(mut o, "-W ", t.words)
+        quoted_part(mut o, "-P ", t.prefix)
+        quoted_part(mut o, "-S ", t.suffix)
+        quoted_part(mut o, "-X ", t.filter)
+        if t.func is .Some(f) {
+            o.push_str("-F ")
+            o.push_bytes(f)
+            o.push_byte(' ')
+        }
+        quoted_part(mut o, "-C ", t.cmd)
+    }
+    match t.kind {
+        0 => if t.name.len() == 0 { o.push_str("''") } else { quote_if(mut o, t.name) }
+        1 => o.push_str("-D"), 2 => o.push_str("-E"), _ => o.push_str("-I")
+    }
+    sh.out.push_bytes(o)
+    sh.out.push_byte('\n')
+}
+
+/// Changes options: of the completion at work when no command is named.
+pub fn compopt(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let on: u32 = 0
+    let off: u32 = 0
+    let kind: u32 = 0
+    let i = am + 1
+    while i < sh.args.len() && arg(sh, i).len() > 1 && (arg(sh, i)[0] == '-' || arg(sh, i)[0] == '+') {
+        let a = bytes_of(arg(sh, i))
+        i += 1
+        if std.bytes.eq(a, b"--") { break }
+        if a.byte(1) == 'D' { kind = 1 } else if a.byte(1) == 'E' { kind = 2 } else if a.byte(1) == 'I' { kind = 3 } else if a.byte(1) == 'o' {
+            let v = bytes_of(a.view_of()[2..])
+            if v.len() == 0 && i < sh.args.len() {
+                v = bytes_of(arg(sh, i))
+                i += 1
+            }
+            let bit = opt_bit(v)
+            if bit == 0 {
+                complain_at(mut sh, "compopt", v, ": invalid option name")
+                return 2
+            }
+            if a.byte(0) == '-' { on |= bit } else { off |= bit }
+        } else {
+            complain_at(mut sh, "compopt", a, ": invalid option")
+            err_text(mut sh, b"compopt: usage: compopt [-o|+o option] [-DEI] [name ...]\n")
+            return 2
+        }
+    }
+    if i >= sh.args.len() && kind == 0 {
+        if !sh.completing {
+            complain(mut sh, b"compopt: not currently executing completion function")
+            return 1
+        }
+        sh.comp_opts = (sh.comp_opts | on) & ~off
+        return 0
+    }
+    let st: i32 = 0
+    let names: Vec<std.bytes.Bytes> = []
+    if kind > 0 { names.push(std.bytes.Bytes.new()) } else { for k in i..sh.args.len() { names.push(bytes_of(arg(sh, k))) } }
+    for n in names {
+        let .Some(k) = spec_at(sh, n, kind) else {
+            complain_at(mut sh, "compopt", n, ": no completion specification")
+            st = 1
+            continue
+        }
+        if on == 0 && off == 0 { print_spec(mut sh, k, 1) } else { sh.comps[k].opts = (sh.comps[k].opts | on) & ~off }
+    }
+    st
+}
+
+// Generating
+
+priv fn add_names(mut sh: Sh, mut ids: Vec<u32>, mut out: Vec<std.bytes.Bytes>) {
+    sort_names(sh, mut ids)
+    for id in ids { out.push(bytes_of(sh.c.name(id))) }
+}
+
+priv fn add_known(list: [str], word: [u8], mut out: Vec<std.bytes.Bytes>) { for w in list { add_if(bytes_of(w), word, mut out) } }
+
+priv fn add_if(w: [u8], word: [u8], mut out: Vec<std.bytes.Bytes>) { if w.starts_with(word) { out.push(bytes_of(w)) } }
+
+/// The names in a folder that begin like `word`, with the folder as it was typed in front.
+pub fn files(mut sh: Sh, word: [u8], dirs: bool, mut out: Vec<std.bytes.Bytes>) needs { Sys } {
+    let cut = if std.bytes.rfind_byte(word, '/') is .Some(x) { x + 1 } else { 0 }
+    let at = home_of(mut sh, word[0..cut])
+    list_dir(at, word[0..cut], word[cut..], if dirs { 1 } else { 0 }, mut out)
+}
+
+/// `~/x` and `~name/x` with the home folder in place.
+pub fn home_of(mut sh: Sh, dir: [u8]) -> std.bytes.Bytes needs { Sys } {
+    if dir.len() == 0 || dir[0] != '~' { return bytes_of(dir) }
+    let end = std.bytes.find_byte(dir, 0, dir.len(), '/')
+    let mark = sh.tmp.len()
+    let at = sh.c.keep(dir[1..end])
+    tilde(mut sh, at, (end - 1).to_u32())
+    let r = bytes_of(sh.tmp.view_of()[mark..])
+    sh.tmp.truncate(mark)
+    r.push_bytes(dir[end..])
+    r
+}
+
+/// `only`: 1 folders, 2 programs.
+priv fn list_dir(at: [u8], shown: [u8], start: [u8], only: u32, mut out: Vec<std.bytes.Bytes>) needs { Sys } {
+    let f = open_at(if at.len() == 0 { b"."[..] } else { at }, O_DIRECTORY)
+    if f < 0 { return }
+    let b = std.bytes.Bytes.zeroed(32768)
+    while true {
+        let n = Sys.sc_read(SYS_GETDENTS, f, mut b.slice_mut(0, 32768))
+        if n <= 0 { break }
+        let i: u64 = 0
+        while i < n.to_u64() {
+            let len = std.bytes.load_u16_le(b, i + 16).to_u64()
+            let e = std.bytes.find_byte(b, i + 19, i + len, 0)
+            let name = b.view_of()[i + 19..e]
+            i += len
+            if std.bytes.eq(name, b".") || std.bytes.eq(name, b"..") || !name.starts_with(start) { continue }
+            if only > 0 {
+                let p = join_bytes(at, name)
+                let st = stat_path(p, true)
+                if only == 1 && st.kind() != 0x4000 { continue }
+                if only == 2 && (st.kind() != 0x8000 || !may_run(p)) { continue }
+            }
+            out.push(bytes_of(join_bytes(shown, name)))
+        }
+    }
+    close_fd(f)
+}
+
+/// Commands of every kind that begin like `word`.
+pub fn commands(mut sh: Sh, word: [u8], mut out: Vec<std.bytes.Bytes>) needs { Sys } {
+    if std.bytes.find_byte(word, 0, word.len(), '/') < word.len() {
+        let cut = if std.bytes.rfind_byte(word, '/') is .Some(x) { x + 1 } else { 0 }
+        let at = home_of(mut sh, word[0..cut])
+        list_dir(at, word[0..cut], word[cut..], 2, mut out)
+        list_dir(at, word[0..cut], word[cut..], 1, mut out)
+        return
+    }
+    by_action(mut sh, A_ALIAS, word, mut out)
+    add_known(KEYWORDS, word, mut out)
+    by_action(mut sh, A_FUNCTION, word, mut out)
+    by_action(mut sh, A_BUILTIN, word, mut out)
+    let list = std.bytes.Bytes.new()
+    push_val(mut list, sh.heap, sh.vars[V_PATH.to_u64()].val)
+    let i: u64 = 0
+    while i <= list.len() {
+        let e = std.bytes.find_byte(list, i, list.len(), ':')
+        let d = bytes_of(list.view_of()[i..e])
+        if d.len() == 0 { d.push_byte('.') }
+        d.push_byte('/')
+        list_dir(d, b"", word, 2, mut out)
+        i = e + 1
+    }
+}
+
+priv fn by_action(mut sh: Sh, act: u64, word: [u8], mut out: Vec<std.bytes.Bytes>) needs { Sys } {
+    match act {
+        A_FILE => {
+            files(mut sh, word, false, mut out)
+            return
+        }
+        A_DIR => {
+            files(mut sh, word, true, mut out)
+            return
+        }
+        A_COMMAND => {
+            commands(mut sh, word, mut out)
+            return
+        }
+        A_KEYWORD => {
+            add_known(KEYWORDS, word, mut out)
+            return
+        }
+        A_SETOPT => {
+            for i in 0..27 { add_if(bytes_of(set_name(i)), word, mut out) }
+            return
+        }
+        A_SHOPT => {
+            for i in 0..57 { add_if(bytes_of(shopt_name(i)), word, mut out) }
+            return
+        }
+        A_SIGNAL => {
+            for i in 0..68 {
+                let n = bytes_of(signal_shown(i))
+                if n.len() > 0 { add_if(n, word, mut out) }
+            }
+            return
+        }
+        A_JOB | A_RUNNING | A_STOPPED => {
+            for k in 0..sh.jobs.len() {
+                let j = sh.jobs[k]
+                if j.told || j.done || (act == A_RUNNING && j.stopped) || (act == A_STOPPED && !j.stopped) { continue }
+                let t = job_shown(mut sh, j)
+                let first = bytes_of(t.view_of()[0..std.bytes.find_byte(t, 0, t.len(), ' ')])
+                if first.view_of().starts_with(word) { out.push(move first) }
+            }
+            return
+        }
+        A_USER => {
+            user_names(word, mut out)
+            return
+        }
+        _ => {}
+    }
+    let ids: Vec<u32> = []
+    for k in 0..sh.c.names.len() {
+        if !sh.c.name(k.to_u32()).starts_with(word) { continue }
+        let v = if k < sh.vars.len() { sh.vars[k] } else { NO_VAR }
+        let set = v.val.tag != TAG_UNSET || v.arr != NONE || (v.flags & F_DYN) != 0
+        let ok = match act {
+            A_ALIAS => sh.c.names[k].alias != NONE, A_BUILTIN | A_ENABLED => sh.c.names[k].builtin != 0, A_FUNCTION => sh.c.names[k].func != NONE
+            A_EXPORT => (v.flags & F_EXPORT) != 0 && set, A_VAR => set, A_ARRAY => v.arr != NONE, _ => false
+        }
+        if ok { ids.push(k.to_u32()) }
+    }
+    add_names(mut sh, mut ids, mut out)
+}
+
+priv fn user_names(word: [u8], mut out: Vec<std.bytes.Bytes>) needs { Sys } {
+    let f = open_at(b"/etc/passwd", 0)
+    if f < 0 { return }
+    let t = whole_file(f)
+    close_fd(f)
+    let i: u64 = 0
+    while i < t.len() {
+        let e = std.bytes.find_byte(t, i, t.len(), '\n')
+        let n = t.view_of()[i..std.bytes.find_byte(t, i, e, ':')]
+        if n.len() > 0 && n[0] != '#' && n.starts_with(word) { out.push(bytes_of(n)) }
+        i = e + 1
+    }
+}
+
+/// The words of -W: cut at $IFS outside quotes, then expanded, but not matched with file names.
+priv fn word_list(mut sh: Sh, list: [u8], word: [u8], mut out: Vec<std.bytes.Bytes>) needs { Sys } {
+    let am = sh.args.len()
+    let tm = sh.tmp.len()
+    let noglob = sh.o.noglob
+    sh.o.noglob = true
+    let i: u64 = 0
+    while i < list.len() && sh.jump == 0 {
+        while i < list.len() && (sh.ifs[list[i].to_u64()] & 3) != 0 { i += 1 }
+        let from = i
+        while i < list.len() && (sh.ifs[list[i].to_u64()] & 3) == 0 {
+            let ch = list[i]
+            if ch == '\\' { i += 1 } else if ch == '\'' || ch == '"' || ch == '`' {
+                i += 1
+                while i < list.len() && list[i] != ch {
+                    if list[i] == '\\' && ch != '\'' { i += 1 }
+                    i += 1
+                }
+            } else if ch == '$' && i + 1 < list.len() && (list[i + 1] == '(' || list[i + 1] == '{') {
+                let e = skip_nested(list, i + 1, list.len())
+                if e > 0 { i = e }
+            }
+            i += 1
+        }
+        if i > list.len() { i = list.len() }
+        if i == from { break }
+        let p = Parse.new(from, i, sh.line)
+        p.last = true
+        let kept = sh.keep_code
+        sh.keep_code = true
+        let node = text_word(mut sh.c, mut p, list, M_ALL)
+        grow_vars(mut sh)
+        if node != NONE { fields(mut sh, node) }
+        sh.keep_code = kept
+    }
+    sh.o.noglob = noglob
+    for k in am..sh.args.len() { if arg(sh, k).starts_with(word) { out.push(bytes_of(arg(sh, k))) } }
+    sh.args.truncate(am)
+    sh.tmp.truncate(tm)
+}
+
+/// Runs a completion function. Its status is in `sh.status`, what it leaves in COMPREPLY goes into `out`.
+priv fn from_function(mut sh: Sh, name: [u8], cmd: [u8], word: [u8], before: [u8], mut out: Vec<std.bytes.Bytes>) needs { Sys } {
+    let id = sh.c.find(name)
+    if id == NONE || sh.c.names[id.to_u64()].func == NONE {
+        let m = bytes_of(b"completion: function `")
+        m.push_bytes(name)
+        m.push_str("' not found")
+        complain(mut sh, m)
+        sh.status = 1
+        return
+    }
+    let reply = sh.c.intern(b"COMPREPLY")
+    grow_vars(mut sh)
+    let _ = unset_var(mut sh, reply)
+    let am = sh.args.len()
+    for w in [name, cmd, word, before] {
+        let at = sh.tmp.len()
+        sh.tmp.push_bytes(w)
+        sh.args.push(Span { at, len: w.len() })
+    }
+    let was = sh.completing
+    sh.completing = true
+    call(mut sh, id, am)
+    settle(mut sh)
+    sh.completing = was
+    sh.args.truncate(am)
+    if sh.jump == J_LINE { sh.jump = 0 }
+    if sh.jump != 0 { return }
+    grow_vars(mut sh)
+    let st = sh.status
+    let v = sh.vars[reply.to_u64()]
+    if v.arr != NONE {
+        let l = list_of(mut sh, reply, false)
+        for i in 0..l.n {
+            let at = sh.tmp.len()
+            push_item(mut sh, l, i)
+            out.push(bytes_of(sh.tmp.view_of()[at..]))
+            sh.tmp.truncate(at)
+        }
+    } else if v.val.tag != TAG_UNSET {
+        let t = std.bytes.Bytes.new()
+        push_val(mut t, sh.heap, v.val)
+        out.push(move t)
+    }
+    let _ = unset_var(mut sh, reply)
+    sh.status = st
+}
+
+/// All that a specification makes of a word, in bash's order.
+pub fn generate(mut sh: Sh, t: Spec2, cmd: [u8], word: [u8], before: [u8]) -> Vec<std.bytes.Bytes> needs { Sys } {
+    let out: Vec<std.bytes.Bytes> = []
+    for x in 0..ACTS.len() { if (t.acts & (1u32 << x.to_u32())) != 0 { by_action(mut sh, x, word, mut out) } }
+    if t.glob is .Some(g) {
+        let made = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, all: false, star: sh.o.globstar, buf: std.bytes.Bytes.new() }
+        glob(mut made, g)
+        glob_sort(mut made, false)
+        for s in made.at { out.push(bytes_of(made.out.view_of()[s.at..s.at + s.len])) }
+    }
+    if t.words is .Some(w) { word_list(mut sh, w, word, mut out) }
+    if t.func is .Some(f) { from_function(mut sh, f, cmd, word, before, mut out) }
+    if t.cmd is .Some(c) {
+        // The command gets the same three words as a function.
+        let line = c.clone()
+        for w in [cmd, word, before] {
+            line.push_byte(' ')
+            quote_single(mut line, w)
+        }
+        let body = bytes_of(b"$(")
+        body.push_bytes(line)
+        body.push_str("\n)")
+        let p = Parse.new(0, body.len(), 1)
+        let node = text_word(mut sh.c, mut p, body, M_DOC)
+        grow_vars(mut sh)
+        let at = sh.tmp.len()
+        if node != NONE { expand_text(mut sh, node) }
+        let r = bytes_of(sh.tmp.view_of()[at..])
+        sh.tmp.truncate(at)
+        let i: u64 = 0
+        while i < r.len() {
+            let e = std.bytes.find_byte(r, i, r.len(), '\n')
+            out.push(bytes_of(r.view_of()[i..e]))
+            i = e + 1
+        }
+    }
+    if t.filter is .Some(f) {
+        if f.len() > 0 {
+            let not = f.byte(0) == '!'
+            let p = std.bytes.Bytes.new()
+            let i: u64 = if not { 1 } else { 0 }
+            while i < f.len() {
+                // & stands for the word.
+                if f.byte(i) == '\\' && i + 1 < f.len() {
+                    if f.byte(i + 1) != '&' { p.push_byte('\\') }
+                    p.push_byte(f.byte(i + 1))
+                    i += 2
+                    continue
+                }
+                if f.byte(i) == '&' { p.push_bytes(word) } else { p.push_byte(f.byte(i)) }
+                i += 1
+            }
+            let m = Match { utf8: sh.utf8, nocase: sh.o.nocasematch, ext: true, path: false }
+            let left: Vec<std.bytes.Bytes> = []
+            for w in out { if matches(p, w, m) == not { left.push(w.clone()) } }
+            out = move left
+        }
+    }
+    if t.prefix is .Some(_) || t.suffix is .Some(_) {
+        for k in 0..out.len() {
+            let w = std.bytes.Bytes.new()
+            if t.prefix is .Some(p) { w.push_bytes(p) }
+            w.push_bytes(out[k])
+            if t.suffix is .Some(s) { w.push_bytes(s) }
+            out[k] = move w
+        }
+    }
+    if (out.len() == 0 && (t.opts & CO_DIRNAMES) != 0) || (t.opts & CO_PLUSDIRS) != 0 { files(mut sh, word, true, mut out) }
+    out
+}

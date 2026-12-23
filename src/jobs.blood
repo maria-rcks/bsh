@@ -25,6 +25,9 @@ priv fn signal_number(t: [u8]) -> Option<u64> {
 
 pub fn has_traps(sh: Sh) -> bool { sh.traps.len() > 0 }
 
+/// SIGHUP and its like for completion; nothing for a number without a signal.
+pub fn signal_shown(i: u64) -> str { if i < 32 || i > 64 { trap_name(i) } else { "" } }
+
 priv fn trap_name(i: u64) -> str {
     if i < 32 { return if i == 0 { "EXIT" } else { join_str("SIG", SIGNALS[i].clone()) } }
     if i == TR_ERR { "ERR" } else if i == TR_RETURN { "RETURN" } else if i == TR_DEBUG { "DEBUG" } else { "SIGRT" }

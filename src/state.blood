@@ -164,11 +164,13 @@ pub const NO_VAR: Var = Var { flags: 0, arr: NONE, mark: 0, depth: 0, val: UNSET
 
 /// A variable or function as it was before a function's local or a subshell changed it.
 @derive(Copy)
-pub struct Save { kind: u32, id: u32, var: Var }
+pub struct Save { kind: u32, id: u32, var: Var, at: u32 }
 pub const SV_LOCAL: u32 = 1
 pub const SV_VIRT: u32 = 2
 pub const SV_FUNC: u32 = 3
 pub const SV_TEMP: u32 = 4 // a variable before a command
+pub const SV_DEAD: u32 = 5 // nothing to put back: `unset` has uncovered the variable for good
+pub const SV_BACK: u32 = 6 // a subshell did that to the entry `at`, which comes back with it; its kind is above bit 8
 
 /// A piece of `Sh.tmp`, one argument of a command.
 @derive(Copy)
@@ -387,8 +389,12 @@ pub struct Sh {
     plain: bool // no line editor
     past: Vec<std.bytes.Bytes> // the history
     killring: std.bytes.Bytes
+    comps: Vec<Spec2> // what `complete` was told
+    completing: bool // a completion function runs, with these options
+    comp_opts: u32
     hung: bool // SIGHUP came: the prompt is over
     saved: u64 // how many lines of `past` are in the file
+    virt_at: u64 // where the changes of the subshell at work begin in `saves`
     err_at: u32 // the function depth at which the ERR and DEBUG traps were set: functions called from there don't have them
     debug_at: u32
     rmw: bool // the next element that is read is also written: remember which one it was

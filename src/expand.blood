@@ -103,7 +103,7 @@ pub const L_ONE: u32 = 3 // a plain variable as a list of one
 pub const L_NAMES: u32 = 4
 pub const L_DYN: u32 = 5 // FUNCNAME and its like
 
-priv fn push_item(mut sh: Sh, l: List, i: u64) needs { Sys } {
+pub fn push_item(mut sh: Sh, l: List, i: u64) needs { Sys } {
     match l.kind {
         L_POS => { let _ = push_pos(mut sh, l.from + i) }
         L_VALS => {
@@ -377,7 +377,7 @@ pub fn fail_line(mut sh: Sh) {
     }
 }
 
-priv fn tilde(mut sh: Sh, at: u32, len: u32) needs { Sys } {
+pub fn tilde(mut sh: Sh, at: u32, len: u32) needs { Sys } {
     let who = bytes_of(sh.c.lit(at, len))
     if len == 0 {
         if sh.vars[V_HOME.to_u64()].val.tag != TAG_UNSET {

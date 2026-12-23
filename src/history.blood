@@ -17,7 +17,7 @@ pub fn history_defaults(mut sh: Sh) needs { Sys } {
     let file = std.bytes.Bytes.new()
     push_val(mut file, sh.heap, sh.vars[V_HOME.to_u64()].val)
     file.push_str(if sh.o.posix { "/.sh_history" } else { "/.bash_history" })
-    for (name, value) in [("HISTFILE", file), ("HISTSIZE", bytes_of(b"500"))] {
+    for (name, value) in [("HISTFILE", file), ("HISTSIZE", bytes_of(b"500")), ("COMP_WORDBREAKS", bytes_of(WORD_BREAKS))] {
         let id = sh.c.intern(name)
         grow_vars(mut sh)
         if sh.vars[id.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, id, value) }

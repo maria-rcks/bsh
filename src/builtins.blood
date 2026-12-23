@@ -8,11 +8,11 @@ pub const B_FORK: u32 = 50 // from here on, a subshell may need a process of its
 pub const B_EXEC: u32 = 50
 
 pub fn name_builtins(mut c: Code) {
-    let soft = ["echo", "printf", "test", "[", ":", "true", "false", "pwd", "read", "cd", "export", "declare", "local", "readonly", "typeset", "unset", "shift", "shopt", "let", "getopts", "type", "hash", "times", "mapfile", "return", "break", "continue", "exit", "caller", "compgen", "kill", "dirs", "readarray", "help", "complete", "compopt", "bind", "logout"]
+    let soft = ["echo", "printf", "test", "[", ":", "true", "false", "pwd", "read", "cd", "export", "declare", "local", "readonly", "typeset", "unset", "shift", "shopt", "let", "getopts", "type", "hash", "times", "mapfile", "return", "break", "continue", "exit", "caller", "compgen", "kill", "dirs", "readarray", "help", "bind", "logout"]
     for i in 0..soft.len() { set_builtin(mut c, soft[i], (i + 1).to_u32()) }
     let real = ["eval", "source", ".", "command", "builtin"]
     for i in 0..real.len() { set_builtin(mut c, real[i], 40 + i.to_u32()) }
-    let fork_ = ["exec", "trap", "wait", "set", "umask", "ulimit", "alias", "unalias", "jobs", "pushd", "popd", "disown", "enable", "fg", "bg", "suspend", "history", "fc"]
+    let fork_ = ["exec", "trap", "wait", "set", "umask", "ulimit", "alias", "unalias", "jobs", "pushd", "popd", "disown", "enable", "fg", "bg", "suspend", "history", "fc", "complete", "compopt"]
     for i in 0..fork_.len() { set_builtin(mut c, fork_[i], 50 + i.to_u32()) }
 }
 priv fn set_builtin(mut c: Code, name: str, n: u32) {
@@ -34,7 +34,7 @@ pub fn needs_process(sh: Sh, b: u32, am: u64) -> bool {
             }
             false
         }
-        54 => n > 1, 56 => n > 1, 58 => false, 63 | 64 | 66 => false, 52 => true, _ => true
+        54 => n > 1, 56 => n > 1, 58 => false, 63 | 64 | 66 => false, 68 => n > 1, 69 => n > 1, 52 => true, _ => true
     }
 }
 
@@ -44,21 +44,14 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         5 | 6 => 0, 7 => 1, 8 => pwd(mut sh, am), 9 => read(mut sh, am), 10 => cd(mut sh, am)
         11 => declare(mut sh, am, "export"), 12 => declare(mut sh, am, "declare"), 13 => declare(mut sh, am, "local"), 14 => declare(mut sh, am, "readonly"), 15 => declare(mut sh, am, "typeset")
         16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), 19 => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => times_(mut sh)
-        24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 => exit(mut sh, am), 38 => logout(mut sh, am), 29 => caller(mut sh, am)
+        24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 => exit(mut sh, am), 36 => logout(mut sh, am), 29 => caller(mut sh, am)
         30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am)
-        35 => complete(mut sh, am), 36 => refuse(mut sh, "compopt"), 37 => refuse(mut sh, "bind")
+        35 => refuse(mut sh, "bind")
         40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
-        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am), 66 => history(mut sh, am)
+        59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am), 66 => history(mut sh, am), 68 => complete(mut sh, am), 69 => compopt(mut sh, am)
         _ => refuse(mut sh, "this builtin")
     }
-}
-
-/// How a command's words are completed only matters at a prompt, so in a script defining it has nothing to do.
-priv fn complete(mut sh: Sh, am: u64) -> i32 needs { Sys } {
-    let defines = sh.args.len() > am + 1
-    for i in am + 1..sh.args.len() { if std.bytes.eq(arg(sh, i), b"-p") || std.bytes.eq(arg(sh, i), b"-r") { defines = false } }
-    if defines { 0 } else { refuse(mut sh, "listing and removing completions") }
 }
 
 /// Options that would change how commands run, and don't yet.
@@ -756,7 +749,7 @@ priv fn drop_function(mut sh: Sh, id: u32) {
     if sh.virt != 0 {
         let v = NO_VAR
         v.flags = old
-        sh.saves.push(Save { kind: SV_FUNC, id, var: v })
+        sh.saves.push(Save { kind: SV_FUNC, id, var: v, at: 0 })
     }
     if (sh.funcs[old.to_u64()].flags & 1) != 0 { sh.env_old = true }
     sh.c.names[id.to_u64()].func = NONE
@@ -785,6 +778,15 @@ pub fn assign_word(mut sh: Sh, w: u32) needs { Sys } {
     sh.args.push(Span { at, len: sh.tmp.len() - at })
 }
 
+/// The name in an argument of declare.
+priv fn named(sh: Sh, i: u64) -> std.bytes.Bytes {
+    if sh.args[i].len == ASSIGN_LEN { return bytes_of(sh.c.name(sh.c.at(sh.args[i].at.to_u32() + 1))) }
+    let a = arg(sh, i)
+    let n: u64 = 0
+    while n < a.len() && is_name_char(a[n]) { n += 1 }
+    bytes_of(a[0..n])
+}
+
 priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
     let on: u32 = 0
     let off: u32 = 0
@@ -794,6 +796,9 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
     let global = false
     let trace = false
     let i = am + 1
+    // bash assigns name=( ) before it looks at the options, and keeps the values when those are wrong.
+    let list = false
+    for k in am + 1..sh.args.len() { if sh.args[k].len == ASSIGN_LEN { list = true } }
     let local = std.bytes.eq(cmd, "local")
     let export_ = std.bytes.eq(cmd, "export")
     let readonly_ = std.bytes.eq(cmd, "readonly")
@@ -825,6 +830,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
             let only = export_ || readonly_
             if only && (a[k] == 't' || a[k] == 'g' || a[k] == 'I' || a[k] == 'F') {
                 let ch = a[k]
+                if list { return refuse(mut sh, "name=( ) behind an option that this command doesn't have") }
                 return usage(mut sh, cmd, ch, if export_ { "export [-fn] [name[=value] ...] or export -p" } else { "readonly [-aAf] [name[=value] ...] or readonly -p" })
             }
             match a[k] {
@@ -839,6 +845,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
                 'I' => {}
                 _ => {
                     let ch = a[k]
+                    if list { return refuse(mut sh, "name=( ) behind an option that this command doesn't have") }
                     return usage(mut sh, cmd, ch, if export_ { "export [-fn] [name[=value] ...] or export -p" } else if readonly_ { "readonly [-aAf] [name[=value] ...] or readonly -p" } else if local { "local [option] name[=value] ..." } else if std.bytes.eq(cmd, "typeset") { "typeset [-aAfFgiIlnrtux] name[=value] ... or typeset -p [-aAfFilnrtux] [name ...]" } else { "declare [-aAfFgiIlnrtux] [name[=value] ...] or declare -p [-aAfFilnrtux] [name ...]" })
                 }
             }
@@ -848,6 +855,13 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
     let _ = trace
     if export_ { on |= F_EXPORT }
     if readonly_ { on |= F_RO }
+    if list && (on & F_REF) != 0 { return refuse(mut sh, "name=( ) for a reference") }
+    if list && (on & F_RO) != 0 {
+        // The same name twice: bash does all the lists first.
+        for a in i..sh.args.len() {
+            for b in i..a { if std.bytes.eq(named(sh, a), named(sh, b)) { return refuse(mut sh, "a read-only name=( ) that is named twice") } }
+        }
+    }
     if funcs { return declare_functions(mut sh, i, on, unexport, names_only, print || (!export_ && !readonly_ && on & (F_RO | F_EXPORT) == 0)) }
     if i >= sh.args.len() {
         if local { return list_locals(mut sh) }
@@ -1658,39 +1672,6 @@ priv fn caller(mut sh: Sh, am: u64) -> i32 {
     sh.tmp.truncate(at)
     sh.out.push_byte('\n')
     0
-}
-
-priv fn compgen(mut sh: Sh, am: u64) -> i32 needs { Sys } {
-    let i = am + 1
-    let kind: u8 = 0
-    let asked = false
-    while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
-        if kind != 0 || arg(sh, i)[1] == 'F' { asked = true }
-        kind = arg(sh, i)[1]
-        i += 1
-        if kind == 'A' && i < sh.args.len() {
-            let w = arg(sh, i)
-            kind = if std.bytes.eq(w, b"function") { 'F' } else if std.bytes.eq(w, b"variable") { 'v' } else if std.bytes.eq(w, b"builtin") { 'b' } else { 0 }
-            i += 1
-        }
-    }
-    if kind != 'v' && kind != 'F' && kind != 'b' && kind != 'e' && kind != 'c' { return refuse(mut sh, "this kind of compgen") }
-    if kind == 'c' || asked { return refuse(mut sh, "compgen -c, -F and options together") }
-    if i + 1 < sh.args.len() { return refuse(mut sh, "compgen with more words") }
-    let start = if i < sh.args.len() { bytes_of(arg(sh, i)) } else { std.bytes.Bytes.new() }
-    let ids: Vec<u32> = []
-    for k in 0..sh.c.names.len() {
-        if !sh.c.name(k.to_u32()).starts_with(start) { continue }
-        let v = sh.vars[k]
-        let ok = if kind == 'F' { sh.c.names[k].func != NONE } else if kind == 'b' { sh.c.names[k].builtin != 0 } else if kind == 'e' { (v.flags & F_EXPORT) != 0 && v.val.tag != TAG_UNSET } else { v.val.tag != TAG_UNSET || v.arr != NONE || (v.flags & F_DYN) != 0 }
-        if ok { ids.push(k.to_u32()) }
-    }
-    sort_names(sh, mut ids)
-    for id in ids {
-        sh.out.push_bytes(sh.c.name(id))
-        sh.out.push_byte('\n')
-    }
-    if ids.len() > 0 { 0 } else { 1 }
 }
 
 // Reading

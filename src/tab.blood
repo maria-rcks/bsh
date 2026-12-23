@@ -1,0 +1,557 @@
+/// The Tab key: finds the word at the cursor, asks `complete.blood` or the file system what it could become, and puts the
+/// longest sure part in. A second Tab that has nothing to add shows the choices.
+namespace bsh
+
+pub const WORD_BREAKS: [u8; 13] = [' ', '\t', '\n', '"', '\'', '>', '<', '=', ';', '|', '&', '(', ':']
+
+/// The word at the cursor. `start` is where it begins, behind an open quote; `raw` what is typed of it.
+struct Here {
+    start: u64
+    quote: u8 // the quote that is open there, or 0
+    from: u64 // where its command begins
+    first: bool // it is the command's name
+}
+
+/// What a word could become.
+struct Found {
+    list: Vec<std.bytes.Bytes>
+    names: bool // of files: shown without their folder, quoted when put in
+    dir: u64 // how much of the typed text is a folder and stays as it is
+    at: std.bytes.Bytes // that folder, as the system knows it
+    space: bool // a blank goes behind the only choice
+    end: std.bytes.Bytes // what else goes there, such as } of ${name}
+    sort: bool
+    head: u64 // so many bytes in front of each choice, such as `$`, aren't to be quoted
+}
+
+priv fn nothing() -> Found { Found { list: [], names: false, dir: 0, at: std.bytes.Bytes.new(), space: true, end: std.bytes.Bytes.new(), sort: true, head: 0 } }
+
+priv fn breaks(ch: u8) -> bool {
+    for b in WORD_BREAKS { if b == ch { return true } }
+    false
+}
+
+/// Reads the line up to the cursor the way the shell would.
+priv fn look(b: [u8], to: u64) -> Here {
+    let h = Here { start: 0, quote: 0, from: 0, first: true }
+    let i: u64 = 0
+    let q: u8 = 0
+    let begun = false // a word of the command is under way
+    let sets = false // it can still be an assignment
+    let assigned = false // and is one
+    let outer: Vec<(u8, u64, bool)> = [] // around $( )
+    while i < to {
+        let ch = b[i]
+        if ch == '\\' && q != '\'' {
+            if !begun {
+                h.start = i
+                begun = true
+            }
+            sets = false
+            i += 2
+            continue
+        }
+        if ch == '$' && q != '\'' && i + 1 < to && b[i + 1] == '(' {
+            outer.push((q, h.from, h.first))
+            q = 0
+            i += 2
+            h.from = i
+            h.start = i
+            h.first = true
+            begun = false
+            assigned = false
+            continue
+        }
+        if q != 0 {
+            if ch == q {
+                q = 0
+                h.quote = 0
+            }
+            i += 1
+            continue
+        }
+        if ch == '"' || ch == '\'' {
+            q = ch
+            h.quote = ch
+            h.start = i + 1
+            begun = true
+            i += 1
+            continue
+        }
+        if ch == ')' && outer.len() > 0 {
+            let o = outer[outer.len() - 1]
+            outer.truncate(outer.len() - 1)
+            q = o.0
+            h.from = o.1
+            h.first = o.2
+            h.start = i + 1
+            begun = true
+            i += 1
+            continue
+        }
+        if ch == ';' || ch == '|' || ch == '&' || ch == '(' || ch == '\n' || ch == '`' {
+            i += 1
+            h.from = i
+            h.start = i
+            h.first = true
+            begun = false
+            assigned = false
+            continue
+        }
+        if is_blank(ch) {
+            // An assignment in front leaves the next word the command.
+            if begun && !assigned { h.first = false }
+            begun = false
+            assigned = false
+            i += 1
+            h.start = i
+            continue
+        }
+        if !begun {
+            begun = true
+            sets = is_name_start(ch)
+            h.start = i
+        }
+        if breaks(ch) {
+            if ch == '=' && h.first && sets && is_name(b[last_blank(b, i)..i]) { assigned = true }
+            sets = false
+            h.start = i + 1
+        }
+        i += 1
+    }
+    if h.start > to { h.start = to }
+    if assigned { h.first = false }
+    h
+}
+
+priv fn last_blank(b: [u8], to: u64) -> u64 {
+    let i = to
+    while i > 0 && !is_blank(b[i - 1]) && b[i - 1] != ';' && b[i - 1] != '&' && b[i - 1] != '|' && b[i - 1] != '(' && b[i - 1] != '\n' { i -= 1 }
+    i
+}
+
+/// A word as the shell would understand it, without looking anything up.
+priv fn plain(t: [u8], quote: u8) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    let q = quote
+    let i: u64 = 0
+    while i < t.len() {
+        let ch = t[i]
+        if q == '\'' && ch != '\'' { o.push_byte(ch) } else if ch == '\\' && i + 1 < t.len() {
+            i += 1
+            if q == '"' && t[i] != '"' && t[i] != '\\' && t[i] != '$' && t[i] != '`' { o.push_byte('\\') }
+            o.push_byte(t[i])
+        } else if ch == '"' || ch == '\'' { if q == 0 { q = ch } else if q == ch { q = 0 } else { o.push_byte(ch) } } else { o.push_byte(ch) }
+        i += 1
+    }
+    o
+}
+
+/// Text for the line in place of a choice.
+priv fn in_line(t: [u8], quote: u8, names: bool) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    if !names { return bytes_of(t) }
+    if quote == 0 {
+        if t.len() > 0 { quote_back(mut o, t) }
+        return o
+    }
+    for ch in t {
+        if quote == '"' && (ch == '"' || ch == '\\' || ch == '$' || ch == '`') { o.push_byte('\\') }
+        if quote == '\'' && ch == '\'' { o.push_str("'\\''") } else { o.push_byte(ch) }
+    }
+    o
+}
+
+/// Files for a word: its folder is looked up with `~` and `$name` in place, but stays as it was typed.
+priv fn by_file(mut sh: Sh, raw: [u8], quote: u8, only: bool, mut f: Found) needs { Sys } {
+    let cut = if std.bytes.rfind_byte(raw, '/') is .Some(x) { x + 1 } else { 0 }
+    f.dir = cut
+    f.names = true
+    let leaf = plain(raw[cut..], quote)
+    let at = std.bytes.Bytes.new()
+    if cut > 0 {
+        let typed = bytes_of(raw[0..cut])
+        let dynamic = quote != '\'' && std.bytes.find_byte(typed, 0, cut, '$') < cut && std.bytes.find_byte(typed, 0, cut, '(') == cut && std.bytes.find_byte(typed, 0, cut, '`') == cut
+        if dynamic {
+            let p = Parse.new(0, cut, 1)
+            p.last = true
+            let kept = sh.keep_code
+            sh.keep_code = true
+            let node = text_word(mut sh.c, mut p, typed, if quote == '"' { M_DOC } else { M_ALL })
+            grow_vars(mut sh)
+            let mark = sh.tmp.len()
+            if node != NONE { expand_text(mut sh, node) }
+            at.push_bytes(sh.tmp.view_of()[mark..])
+            sh.tmp.truncate(mark)
+            sh.keep_code = kept
+        } else { at = if quote == 0 { home_of(mut sh, plain(typed, 0)) } else { plain(typed, quote) } }
+    }
+    f.at = at.clone()
+    let look_in = join_bytes(at, leaf)
+    // The names come back with the folder in front, which isn't wanted here.
+    let all: Vec<std.bytes.Bytes> = []
+    files(mut sh, look_in, only, mut all)
+    for w in all { f.list.push(bytes_of(w.view_of()[at.len()..])) }
+}
+
+/// The words of a command for COMP_WORDS, and which of them the cursor is in.
+priv fn split_line(b: [u8], from: u64, to: u64, start: u64) -> (Vec<std.bytes.Bytes>, u64) {
+    let out: Vec<std.bytes.Bytes> = []
+    let i = from
+    let here: u64 = 0
+    let found = false
+    while i < b.len() && b[i] != ';' && b[i] != '\n' && b[i] != '|' && b[i] != '&' {
+        if is_blank(b[i]) {
+            if i >= to && !found {
+                here = out.len()
+                out.push(std.bytes.Bytes.new())
+                found = true
+            }
+            i += 1
+            continue
+        }
+        let a = i
+        if breaks(b[i]) && b[i] != '"' && b[i] != '\'' {
+            while i < b.len() && breaks(b[i]) && !is_blank(b[i]) && b[i] != '"' && b[i] != '\'' && b[i] != ';' && b[i] != '|' && b[i] != '&' && b[i] != '\n' { i += 1 }
+            if i == a { break }
+            out.push(bytes_of(b[a..i]))
+            if i == to && !found && start == to && (i >= b.len() || is_blank(b[i])) {
+                here = out.len()
+                out.push(std.bytes.Bytes.new())
+                found = true
+            }
+            continue
+        }
+        let q: u8 = 0
+        while i < b.len() {
+            let ch = b[i]
+            if ch == '\\' && q != '\'' {
+                i += 2
+                continue
+            }
+            if q != 0 { if ch == q { q = 0 } } else if ch == '"' || ch == '\'' { q = ch } else if breaks(ch) { break }
+            i += 1
+        }
+        if i > b.len() { i = b.len() }
+        if !found && a <= to && to <= i {
+            here = out.len()
+            found = true
+        }
+        out.push(bytes_of(b[a..i]))
+    }
+    if !found {
+        here = out.len()
+        out.push(std.bytes.Bytes.new())
+    }
+    (move out, here)
+}
+
+priv fn set_named(mut sh: Sh, name: [u8], v: [u8]) needs { Sys } {
+    let id = sh.c.intern(name)
+    grow_vars(mut sh)
+    let _ = set_bytes(mut sh, id, v)
+}
+
+/// Asks the specification of the command, if it has one. False when there is none.
+priv fn by_spec(mut sh: Sh, b: [u8], to: u64, h: Here, listing: bool, mut f: Found) -> bool needs { Sys } {
+    if h.quote == 0 && h.start > to { return false }
+    let from = h.from
+    while from < to && is_blank(b[from]) { from += 1 }
+    // Assignments in front don't belong to the command.
+    while true {
+        let e = from
+        while e < to && !is_blank(b[e]) { e += 1 }
+        let eq = std.bytes.find_byte(b, from, e, '=')
+        if eq == e || !is_name(b[from..eq]) || e >= to { break }
+        from = e
+        while from < to && is_blank(b[from]) { from += 1 }
+    }
+    let (words, here) = split_line(b, from, to, h.start)
+    let kind: u32 = if words.len() == 0 || (words.len() == 1 && words[0].len() == 0) { 2 } else if h.first { 3 } else { 0 }
+    let name = if words.len() > 0 { plain(words[0], 0) } else { std.bytes.Bytes.new() }
+    for _ in 0..8 {
+        let k: Option<u64> = .None
+        if kind != 0 { k = spec_at(sh, b"", kind) } else {
+            k = spec_at(sh, name, 0)
+            if k is .None { if std.bytes.rfind_byte(name, '/') is .Some(x) { k = spec_at(sh, name.view_of()[x + 1..], 0) } }
+            if k is .None { k = spec_at(sh, b"", 1) }
+        }
+        let .Some(at) = k else { return false }
+        let t = copy_spec(sh.comps[at])
+        let word = bytes_of(b[h.start..to])
+        let before = if here > 0 { words[here - 1].clone() } else { std.bytes.Bytes.new() }
+        if t.func is .Some(_) || t.cmd is .Some(_) {
+            set_named(mut sh, b"COMP_LINE", b[from..])
+            for (n, v) in [("COMP_POINT", to - from), ("COMP_TYPE", if listing { 63u64 } else { 9u64 }), ("COMP_KEY", 9u64), ("COMP_CWORD", here)] {
+                let id = sh.c.intern(n)
+                grow_vars(mut sh)
+                let _ = set_int(mut sh, id, v.to_i64())
+            }
+            let id = sh.c.intern(b"COMP_WORDS")
+            grow_vars(mut sh)
+            let _ = unset_var(mut sh, id)
+            to_array(mut sh, id, false)
+            for i in 0..words.len() {
+                let v = sh.heap.make(words[i])
+                arr_set(mut sh, id, i.to_i64(), v)
+            }
+            sh.vars[id.to_u64()].flags |= F_DECL | F_FILLED
+        }
+        sh.comp_opts = t.opts
+        sh.status = 0
+        f.list = generate(mut sh, t, name, word, before)
+        for n in ["COMP_LINE", "COMP_POINT", "COMP_TYPE", "COMP_KEY", "COMP_WORDS", "COMP_CWORD"] {
+            let id = sh.c.find(n)
+            if id != NONE { let _ = unset_var(mut sh, id) }
+        }
+        // 124 means: a better one has been put in place, ask again.
+        if t.func is .Some(_) && sh.status == 124 { continue }
+        let o = sh.comp_opts
+        f.space = (o & CO_NOSPACE) == 0
+        f.sort = (o & CO_NOSORT) == 0
+        if f.list.len() > 0 {
+            f.names = (o & CO_FILENAMES) != 0 || (t.acts & ((1u32 << A_FILE.to_u32()) | (1u32 << A_DIR.to_u32()))) != 0 || t.glob is .Some(_)
+            if f.names {
+                // Only what is behind the folder is new.
+                let raw = b[h.start..to]
+                let cut = if std.bytes.rfind_byte(raw, '/') is .Some(x) { x + 1 } else { 0 }
+                let dir = plain(raw[0..cut], h.quote)
+                let same = true
+                for w in f.list { if !w.view_of().starts_with(dir) { same = false } }
+                if same && cut > 0 {
+                    f.dir = cut
+                    f.at = home_of(mut sh, dir)
+                    for i in 0..f.list.len() { f.list[i] = bytes_of(f.list[i].view_of()[dir.len()..]) }
+                }
+            }
+            return true
+        }
+        return (o & (CO_DEFAULT | CO_BASHDEFAULT)) == 0
+    }
+    false
+}
+
+/// What a word can become without a specification.
+priv fn by_shell(mut sh: Sh, b: [u8], to: u64, h: Here, mut f: Found) needs { Sys } {
+    let raw = b[h.start..to]
+    if raw.len() > 0 && raw[0] == '$' && h.quote != '\'' && std.bytes.find_byte(raw, 0, raw.len(), '/') == raw.len() {
+        let brace = raw.len() > 1 && raw[1] == '{'
+        let head = raw[0..if brace { 2 } else { 1 }]
+        let t = no_spec()
+        t.acts = 1u32 << A_VAR.to_u32()
+        let made = generate(mut sh, t, b"", raw[head.len()..], b"")
+        for w in made { f.list.push(bytes_of(join_bytes(head, w))) }
+        if brace { f.end.push_byte('}') }
+        if f.list.len() > 0 { return }
+        f.end.clear()
+    }
+    if raw.len() > 0 && raw[0] == '~' && h.quote == 0 && std.bytes.find_byte(raw, 0, raw.len(), '/') == raw.len() {
+        let t = no_spec()
+        t.acts = 1u32 << A_USER.to_u32()
+        let made = generate(mut sh, t, b"", raw[1..], b"")
+        for w in made { f.list.push(bytes_of(join_bytes(b"~", w))) }
+        if f.list.len() > 0 {
+            f.names = true
+            f.head = 1
+            return
+        }
+    }
+    if h.first && !(raw.len() > 0 && raw[0] == '~') {
+        let word = plain(raw, h.quote)
+        if std.bytes.find_byte(word, 0, word.len(), '/') == word.len() {
+            commands(mut sh, word, mut f.list)
+            // Folders can start a command too.
+            if f.list.len() == 0 { by_file(mut sh, raw, h.quote, true, mut f) }
+            return
+        }
+        by_file(mut sh, raw, h.quote, false, mut f)
+        let left: Vec<std.bytes.Bytes> = []
+        for w in f.list {
+            let p = join_bytes(f.at, w)
+            if stat_path(p, true).kind() == 0x4000 || may_run(p) { left.push(w.clone()) }
+        }
+        f.list = move left
+        return
+    }
+    by_file(mut sh, raw, h.quote, false, mut f)
+    if f.list.len() > 0 { return }
+    // A pattern becomes the one file it matches.
+    let word = plain(raw, h.quote)
+    if h.quote == 0 && has_glob(word, sh.o.extglob) {
+        let made = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, all: false, star: sh.o.globstar, buf: std.bytes.Bytes.new() }
+        glob(mut made, word)
+        if made.at.len() == 1 {
+            f.dir = 0
+            f.at.clear()
+            f.list.push(bytes_of(made.out.view_of()[made.at[0].at..made.at[0].at + made.at[0].len]))
+        }
+    }
+}
+
+priv fn find_all(mut sh: Sh, b: [u8], to: u64, h: Here, listing: bool) -> Found needs { Sys } {
+    // Whatever runs for this leaves no traces in the shell.
+    let was = (sh.status, sh.line, sh.jc, sh.under.clone(), sh.pipestatus.clone(), sh.o.xtrace)
+    sh.jc = false
+    sh.o.xtrace = false
+    let f = nothing()
+    if !by_spec(mut sh, b, to, h, listing, mut f) {
+        f = nothing()
+        by_shell(mut sh, b, to, h, mut f)
+    }
+    settle(mut sh)
+    if sh.jump != J_EXIT { sh.jump = 0 }
+    sh.aerr = false
+    sh.status = was.0
+    sh.line = was.1
+    sh.jc = was.2
+    sh.under = was.3.clone()
+    sh.pipestatus = was.4.clone()
+    sh.o.xtrace = was.5
+    if f.sort {
+        f.list.sort_by { a, b => std.bytes.cmp(a, b) }
+        let one: Vec<std.bytes.Bytes> = []
+        for w in f.list { if one.len() == 0 || !std.bytes.eq(one[one.len() - 1], w) { one.push(w.clone()) } }
+        f.list = move one
+    }
+    f
+}
+
+/// The kind of a choice that is a file: 1 a folder, 2 a link to one, 0 anything else.
+priv fn folder(f: Found, w: [u8]) -> u32 needs { Sys } {
+    if !f.names { return 0 }
+    if f.head > 0 { return 1 }
+    let p = join_bytes(f.at, w)
+    if stat_path(p, true).kind() != 0x4000 { return 0 }
+    if stat_path(p, false).kind() == 0xa000 { 2 } else { 1 }
+}
+
+/// How much all choices have in common, in whole characters.
+priv fn common(l: Vec<std.bytes.Bytes>, utf8: bool) -> u64 {
+    let n = l[0].len()
+    for w in l {
+        let k: u64 = 0
+        while k < n && k < w.len() && w.byte(k) == l[0].byte(k) { k += 1 }
+        n = k
+    }
+    while utf8 && n > 0 && n < l[0].len() && (l[0].byte(n) & 0xc0) == 0x80 { n -= 1 }
+    n
+}
+
+/// `how`: 0 Tab, 1 a second Tab that may show the choices, 2 show them now, 3 put all of them in.
+/// Answers whether there was nothing to add, so that the next Tab shows the choices.
+pub fn tab(mut sh: Sh, mut e: Edit, how: u32) -> bool needs { Sys } {
+    let b = e.b.clone()
+    let to = e.at
+    let h = look(b, to)
+    let f = find_all(mut sh, b, to, h, how == 1 || how == 2)
+    let n = f.list.len()
+    if n == 0 {
+        let _ = write_all(2, b"\x07")
+        return true
+    }
+    let raw = b.view_of()[h.start..to]
+    if how == 3 {
+        let o = std.bytes.Bytes.new()
+        for w in f.list {
+            o.push_bytes(raw[0..f.dir])
+            o.push_bytes(in_line(w, h.quote, f.names))
+            o.push_byte(' ')
+        }
+        change(mut e, h.start, to, o)
+        return false
+    }
+    if how == 2 {
+        show(mut sh, mut e, f)
+        return false
+    }
+    if n == 1 {
+        let o = bytes_of(raw[0..f.dir])
+        let w = f.list[0].clone()
+        o.push_bytes(w.view_of()[0..f.head])
+        o.push_bytes(in_line(w.view_of()[f.head..], h.quote, f.names))
+        o.push_bytes(f.end)
+        let kind = folder(f, w)
+        if h.quote != 0 && !(to < b.len() && b.byte(to) == h.quote && kind != 1) { o.push_byte(h.quote) }
+        let next: u8 = if to < b.len() { b.byte(to) } else { 0 }
+        if kind == 1 { if next != '/' { o.push_byte('/') } } else if kind == 0 && f.space && next != ' ' { o.push_byte(' ') }
+        if std.bytes.eq(o, raw) { return true }
+        change(mut e, h.start, to, o)
+        return false
+    }
+    let part = common(f.list, e.utf8)
+    let typed = plain(raw[f.dir..], h.quote)
+    if part > typed.len() || (part == typed.len() && !std.bytes.eq(f.list[0].view_of()[0..part], typed)) {
+        let o = bytes_of(raw[0..f.dir])
+        let head = if f.head < part { f.head } else { part }
+        o.push_bytes(f.list[0].view_of()[0..head])
+        o.push_bytes(in_line(f.list[0].view_of()[head..part], h.quote, f.names))
+        change(mut e, h.start, to, o)
+        return false
+    }
+    if how == 0 {
+        let _ = write_all(2, b"\x07")
+        return true
+    }
+    show(mut sh, mut e, f)
+    true
+}
+
+/// The choices in columns below the line. The line is drawn again after them.
+priv fn show(mut sh: Sh, mut e: Edit, f: Found) needs { Sys } {
+    let at = e.at
+    e.at = e.b.len()
+    draw(mut e)
+    e.at = at
+    let o = bytes_of(b"\r\n")
+    let n = f.list.len()
+    if n > 100 {
+        o.push_str("Display all ")
+        o.push_u64(n)
+        o.push_str(" possibilities? (y or n)")
+        let _ = write_all(2, o)
+        while true {
+            let k = key(mut sh)
+            if k == 110 || k == 78 || k == 7 || k == 3 || k == 127 || k < 0 {
+                let _ = write_all(2, b"\r\n")
+                e.row = 0
+                return
+            }
+            if k == 121 || k == 89 || k == 32 || k == 9 || k == 13 { break }
+            let _ = write_all(2, b"\x07")
+        }
+        o = bytes_of(b"\r\n")
+    }
+    let shown: Vec<std.bytes.Bytes> = []
+    let widths: Vec<u64> = []
+    let most: u64 = 0
+    for w in f.list {
+        // A folder in front of a name is the same for all.
+        let t = bytes_of(w.view_of()[if f.names { if std.bytes.rfind_byte(w, '/') is .Some(x) { x + 1 } else { 0 } } else { 0 }..])
+        let line = std.bytes.Bytes.new()
+        let width = shown_width(t, e.utf8, mut line)
+        // The mark of a folder doesn't count for the width of the columns.
+        if width > most { most = width }
+        if folder(f, w) == 1 {
+            line.push_byte('/')
+            width += 1
+        }
+        shown.push(move line)
+        widths.push(width)
+    }
+    most += 2
+    let across = e.cols / most
+    if across > 1 && across * most == e.cols { across -= 1 }
+    if across == 0 { across = 1 }
+    let rows = (n + across - 1) / across
+    for r in 0..rows {
+        let k = r
+        while k < n {
+            o.push_bytes(shown[k])
+            if k + rows < n { for _ in widths[k]..most { o.push_byte(' ') } }
+            k += rows
+        }
+        o.push_str("\r\n")
+    }
+    let _ = write_all(2, o)
+    e.row = 0
+}

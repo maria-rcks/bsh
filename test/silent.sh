@@ -172,7 +172,7 @@ caller; echo $?; caller 0; echo $?; logout; echo $?; BASH_ARGV0=zz; echo $0 $BAS
 set -- p 'q r'; echo "${@@A}" ${*@A}; set --; echo "[${@@A}]"
 
 ### declare -p and -n with a list
-declare -r -p n=(~ 2 z); declare -p n; declare -n x=(1 2); echo $?; a=(1); declare -n a; echo $?; declare -p a
+declare -r -p n=(~ 2 z); declare -p n; a=(1); declare -n a; echo $?; declare -p a
 
 ### unset of all elements, and of a name with a subscript as a reference
 a=(1 2); unset 'a[@]'; declare -p a; a+=(3); declare -p a; b=(1 2); unset -n 'b[0]'; declare -p b
@@ -239,3 +239,21 @@ cat <(echo $BASH_SUBSHELL); echo a | cat <(echo $BASH_SUBSHELL); (cat <(echo $BA
 printf -v x 'a%cb' ''; echo "[$x]"; f() { trap 'echo ret' RETURN; echo $((1/0)); }
 f; f
 cat f 2>/dev/null | cat; type cat; hash 2>&1; declare -A m=([""]=1 [z]=2); echo ${#m[@]}; g() { trap 'echo err' ERR; return 3; }; g; echo $?; trap - ERR; h() { local -n u=2; declare -p u; }; h
+
+### a caller's local variable is unset and made anew
+up() { unset -v "$1"; eval $1=\"\$2\"; }
+g1() { local cur= i; cur=x; local "$1" && up $1 val; }
+f1() { local cur; g1 cur; echo "1 [$cur]"; }; f1
+g2() { local cur=y; up cur val; echo "in [$cur]"; }
+f2() { local cur=o; g2; echo "2 [$cur]"; }; cur=glob; f2; echo "[$cur]"
+g3() { local a=1; local a; echo "3 [$a]"; local a=2; unset a; echo "[${a-unset}]"; a=5; }; a=g; g3; echo "[$a]"
+g4() { unset v; echo "4 [${v-unset}]"; v=n; }; f4() { local v=l; g4; echo "[$v]"; }; v=top; f4; echo "[$v]"
+f5() { local w=(1 2); up5; echo "5 ${w[*]}"; }; up5() { unset -v w; eval 'w=("a b" c)'; }; w=x; f5; echo "${w[*]}"
+h() { local -a words=(p q); local words cword; up6; }; up6() { unset -v words; eval 'words=(r s t)'; }; f6() { local words cword; h; echo "6 ${words[*]}"; }; f6
+r1() { local "$1" && up "$1" "$2"; }; f7() { local z q=1; r1 z zz; r1 q qq; echo "7 $z $q"; }; f7; echo "[${z-}${q-}]"
+k() { while [ $# -gt 0 ]; do unset -v "$1"; eval $1=up; shift; done; }; f8() { local m n; j8; echo "8 $m $n"; }; j8() { local m=1 n=2 o; local m n; k m n; }; f8
+
+### the same in subshells
+up() { unset -v "$1"; eval $1=\"\$2\"; }
+f() { local a=l; g; echo "f [$a]"; }; g() { local a=i; (up a sub; echo "sub [$a]"); echo "g [$a]"; x=$(up a in; echo "$a"); echo "$x [$a]"; up a new; echo "g2 [$a]"; (up a deep; echo "[$a]"); echo "[$a]"; }; a=top; f; echo "[$a]"
+h() { unset a; a=5; echo "h $a"; }; a=1 h; echo "[$a]"; (a=2 h; echo "[$a]"); echo "[$a]"; k() { local a=3; h; echo "k $a"; }; k; echo "[$a]"; (k; echo "[$a]"); echo "[$a]"

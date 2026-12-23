@@ -13,6 +13,7 @@ pub struct Edit {
     killed: std.bytes.Bytes
     chain: bool // the last key killed text too, so the next one adds to it
     undo: Vec<(std.bytes.Bytes, u64)>
+    tabbed: bool // the last key was a Tab with nothing to add
     typing: bool // the last key typed a letter: letters in a row are undone together
     head: std.bytes.Bytes // the last line of the prompt
     row: u64 // where the cursor stands, counted from the prompt's row
@@ -86,6 +87,25 @@ priv fn lay(e: Edit, t: [u8], from: Spot, prompt: bool, mut o: std.bytes.Bytes) 
     p
 }
 
+/// How wide text is, with control characters as ^X. What shows it is added to `o`.
+pub fn shown_width(t: [u8], utf8: bool, mut o: std.bytes.Bytes) -> u64 {
+    let w: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let n = char_len(t, i, utf8)
+        if t[i] < 32 || t[i] == 127 {
+            o.push_byte('^')
+            o.push_byte(t[i] ^ 64)
+            w += 2
+        } else {
+            o.push_bytes(t[i..i + n])
+            w += wide(code_at(t, i, n))
+        }
+        i += n
+    }
+    w
+}
+
 priv fn move_by(mut o: std.bytes.Bytes, n: u64, how: u8) {
     if n == 0 { return }
     o.push_str("\x1b[")
@@ -94,7 +114,7 @@ priv fn move_by(mut o: std.bytes.Bytes, n: u64, how: u8) {
 }
 
 /// Draws the prompt's last line and the text, and puts the cursor in its place.
-priv fn draw(mut e: Edit) needs { Sys } {
+pub fn draw(mut e: Edit) needs { Sys } {
     let o = std.bytes.Bytes.new()
     move_by(mut o, e.row, 'A')
     o.push_byte('\r')
@@ -144,7 +164,7 @@ priv fn blank_left(e: Edit) -> u64 {
 }
 
 /// Puts `t` in place of the text between two places. The cursor stands behind it.
-priv fn change(mut e: Edit, from: u64, to: u64, t: [u8]) {
+pub fn change(mut e: Edit, from: u64, to: u64, t: [u8]) {
     if e.undo.len() > 500 { e.undo.clear() }
     e.undo.push((e.b.clone(), e.at))
     let n = bytes_of(e.b.view_of()[0..from])
@@ -177,7 +197,7 @@ priv fn to_line(mut e: Edit, past: Vec<std.bytes.Bytes>, to: u64) {
     e.undo.clear()
 }
 
-priv fn key(mut sh: Sh) -> i64 needs { Sys } {
+pub fn key(mut sh: Sh) -> i64 needs { Sys } {
     let one: [u8; 1] = [0]
     while true {
         let n = Sys.sc_read(SYS_READ, 0, mut one)
@@ -329,7 +349,7 @@ pub fn edit_line(mut sh: Sh, prompt: [u8], mut line: std.bytes.Bytes) -> Typed n
     let cols: u64 = 80
     if Sys.sc_ioctl(SYS_IOCTL, sh.tty, 0x5413, mut size) == 0 && ((size[0] >> 16) & 0xffff) > 0 { cols = ((size[0] >> 16) & 0xffff).to_u64() }
     let nl = if std.bytes.rfind_byte(prompt, '\n') is .Some(x) { x + 1 } else { 0 }
-    let e = Edit { b: std.bytes.Bytes.new(), at: 0, killed: sh.killring.clone(), chain: false, undo: [], typing: false, head: bytes_of(prompt[nl..]), row: 0, cols, utf8: sh.utf8, place: sh.past.len(), drafts: [] }
+    let e = Edit { b: std.bytes.Bytes.new(), at: 0, killed: sh.killring.clone(), chain: false, undo: [], tabbed: false, typing: false, head: bytes_of(prompt[nl..]), row: 0, cols, utf8: sh.utf8, place: sh.past.len(), drafts: [] }
     let past = std.mem.replace(mut sh.past, [])
     bare_keys(mut sh, true)
     let above = std.bytes.Bytes.new()
@@ -345,6 +365,8 @@ pub fn edit_line(mut sh: Sh, prompt: [u8], mut line: std.bytes.Bytes) -> Typed n
         held = 0
         let chained = e.chain
         let typing = e.typing
+        let tabbed = e.tabbed
+        e.tabbed = false
         e.chain = false
         e.typing = false
         if k == 13 || k == 10 { break }
@@ -363,6 +385,7 @@ pub fn edit_line(mut sh: Sh, prompt: [u8], mut line: std.bytes.Bytes) -> Typed n
                 let to = after(e, e.at)
                 if to > e.at { change(mut e, e.at, to, b"") }
             }
+            9 => e.tabbed = tab(mut sh, mut e, if tabbed { 1 } else { 0 })
             8 | 127 => {
                 let from = before(e, e.at)
                 if from < e.at { change(mut e, from, e.at, b"") }
@@ -425,7 +448,7 @@ pub fn edit_line(mut sh: Sh, prompt: [u8], mut line: std.bytes.Bytes) -> Typed n
                 } else if alone && (ch == 127 || ch == 8) {
                     let from = word_left(e)
                     cut_out(mut e, from, e.at, chained)
-                } else if alone && ch == '<' { to_line(mut e, past, 0) } else if alone && ch == '>' { to_line(mut e, past, past.len()) }
+                } else if alone && (ch == '?' || ch == '=') { let _ = tab(mut sh, mut e, 2) } else if alone && ch == '*' { let _ = tab(mut sh, mut e, 3) } else if alone && ch == '<' { to_line(mut e, past, 0) } else if alone && ch == '>' { to_line(mut e, past, past.len()) }
             }
             _ => if k >= 32 {
                 let t = std.bytes.Bytes.new()
