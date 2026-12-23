@@ -163,7 +163,7 @@ pub fn attend(mut sh: Sh, mut pids: Vec<i64>, mut done: Vec<i32>, group: i64, no
     let sig = wait_front(mut sh, mut pids, mut done)
     if sig == 0 {
         if sh.jump == 0 { sh.status = done[done.len() - 1] }
-        if at_prompt(sh) && sh.jobs.len() > 0 { tell_jobs(mut sh) }
+        if sh.jobs.len() > 0 { notify(mut sh) }
         return
     }
     let text = text_of(mut sh, node)
@@ -227,7 +227,7 @@ pub fn job_line(mut sh: Sh, k: u64, marks: (u64, u64), pid: bool, mut o: std.byt
     o.push_byte(']')
     o.push_byte(mark_of(k, marks))
     o.push_byte(' ')
-    if pid { o.push_i64(j.pid) }
+    if pid { push_pid(mut o, j.pid) }
     o.push_byte(' ')
     let state = std.bytes.Bytes.new()
     if j.stopped { state.push_str("Stopped") } else if !j.done { state.push_str("Running") } else if j.status == 0 { state.push_str("Done") } else if j.killed { state.push_str(signal_text(j.status - 128)) } else {

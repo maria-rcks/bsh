@@ -295,7 +295,7 @@ priv fn reap_each(mut sh: Sh) needs { Sys } {
     sh.mates = move left
 }
 
-priv fn ended(mut sh: Sh, i: u64, raw: i32) needs { Sys } {
+priv fn ended(mut sh: Sh, i: u64, raw: i32) {
     if raw == 0xffff {
         sh.jobs[i].stopped = false
         sh.jobs[i].seen = false
@@ -316,18 +316,25 @@ priv fn ended(mut sh: Sh, i: u64, raw: i32) needs { Sys } {
     if sh.jobs[i].led { return }
     sh.jobs[i].status = status_of(raw)
     sh.jobs[i].killed = sig != 0
-    if sh.interactive && !sh.real { return }
-    if sh.o.monitor && !sh.real {
-        if sig != 0 && sig != 2 && sig != 13 && !sh.jobs[i].told {
-            let marks = current_jobs(sh)
-            say_job(mut sh, i, marks)
-            sh.jobs[i].told = true
-        }
+}
+
+/// After a command in front has ended, and in `wait`: takes jobs that a signal ended off the list, and says so where bash
+/// does. What ended by itself stays until `jobs` or `wait` asks.
+pub fn notify(mut sh: Sh) needs { Sys } {
+    if at_prompt(sh) {
+        tell_jobs(mut sh)
         return
     }
-    if sig != 0 && sig != 2 && sig != 13 && sig != 15 {
+    reap(mut sh)
+    for i in 0..sh.jobs.len() {
         let j = sh.jobs[i]
-        say_job_killed(mut sh, j.pid, raw, j)
+        if j.told || !j.done || !j.killed { continue }
+        let sig = j.status - 128
+        if (sig == 15 || sig == 13 || sig == 2) && has_jobs(sh) {
+            let marks = current_jobs(sh)
+            say_job(mut sh, i, marks)
+        } else if sig != 15 && sig != 2 && sig != 13 { say_job_killed(mut sh, j) }
+        sh.jobs[i].told = true
     }
 }
 
@@ -437,11 +444,11 @@ pub fn disown(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     st
 }
 
-priv fn say_job_killed(mut sh: Sh, pid: i64, raw: i32, j: Job) needs { Sys } {
+priv fn say_job_killed(mut sh: Sh, j: Job) needs { Sys } {
     let m = std.bytes.Bytes.new()
-    m.push_i64(pid)
+    push_pid(mut m, j.pid)
     m.push_byte(' ')
-    let s = signal_text(raw & 0x7f)
+    let s = signal_text(j.status - 128)
     m.push_str(s)
     for _ in s.len()..(if s.len() < 24 { 24 } else { s.len() }) { m.push_byte(' ') }
     let shown = layout(mut sh, bytes_of(job_text(sh, j)), false)
@@ -476,6 +483,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     if !listed { continue }
                 }
                 if sh.jobs[k].done {
+                    notify(mut sh)
                     sh.jobs[k].told = true
                     if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
                     return sh.jobs[k].status
@@ -493,7 +501,6 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 if r == 0 && Sys.g_pending() != 0 { return trapped(mut sh) }
                 if r < 0 { break }
             }
-            if !(sh.jc && at_prompt(sh)) { sh.jobs[k].told = true }
         }
         let st: [i32; 1] = [0]
         while sh.mates.len() > 0 {
@@ -501,7 +508,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if r == -4 && Sys.g_pending() != 0 { return trapped(mut sh) }
             if r != -4 { let _ = sh.mates.swap_remove(0) ?? Mate { job: 0, pid: 0 } }
         }
-        if at_prompt(sh) { tell_jobs(mut sh) }
+        notify(mut sh)
         sh.jobs.clear()
         return 0
     }
@@ -531,7 +538,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 sh.jobs[k].status = 127
             }
         }
-        if at_prompt(sh) { tell_jobs(mut sh) }
+        notify(mut sh)
         sh.jobs[k].told = true
         if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
         st = sh.jobs[k].status

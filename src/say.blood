@@ -537,9 +537,17 @@ priv fn push_fraction(mut o: std.bytes.Bytes, us: i64, prec: i64) {
     o.push_bytes(t.view_of()[1..1 + prec.to_u64()])
 }
 
+/// The number of a process, at least five wide.
+pub fn push_pid(mut m: std.bytes.Bytes, pid: i64) {
+    let n = std.bytes.Bytes.new()
+    n.push_i64(pid)
+    for _ in n.len()..5 { m.push_byte(' ') }
+    m.push_bytes(n)
+}
+
 pub fn say_killed(mut sh: Sh, pid: i64, raw: i32) needs { Sys } {
     let m = std.bytes.Bytes.new()
-    m.push_i64(pid)
+    push_pid(mut m, pid)
     m.push_byte(' ')
     let s = signal_text(raw & 0x7f)
     m.push_str(s)
@@ -552,7 +560,7 @@ pub fn say_killed(mut sh: Sh, pid: i64, raw: i32) needs { Sys } {
 
 pub fn signal_text(s: i32) -> str {
     match s {
-        1 => "Hangup", 3 => "Quit", 4 => "Illegal instruction", 5 => "Trace/breakpoint trap", 6 => "Aborted", 7 => "Bus error", 8 => "Floating point exception", 9 => "Killed", 10 => "User defined signal 1",
-        11 => "Segmentation fault", 12 => "User defined signal 2", 14 => "Alarm clock", 15 => "Terminated", 16 => "Stack fault", 24 => "CPU time limit exceeded", 25 => "File size limit exceeded", 31 => "Bad system call", _ => "Unknown signal"
+        1 => "Hangup", 2 => "Interrupt", 3 => "Quit", 4 => "Illegal instruction", 5 => "Trace/breakpoint trap", 6 => "Aborted", 7 => "Bus error", 8 => "Floating point exception", 9 => "Killed", 10 => "User defined signal 1",
+        11 => "Segmentation fault", 12 => "User defined signal 2", 13 => "Broken pipe", 14 => "Alarm clock", 15 => "Terminated", 16 => "Stack fault", 24 => "CPU time limit exceeded", 25 => "File size limit exceeded", 31 => "Bad system call", _ => "Unknown signal"
     }
 }

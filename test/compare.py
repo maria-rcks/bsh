@@ -27,7 +27,7 @@ A = A.parse_args()
 BSH = os.path.abspath(A.bsh)
 BASH = shutil.which('bash')
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C.UTF-8', 'TERM': 'dumb', 'TZ': 'UTC', 'HERE': HERE, 'BSH': os.environ.get('BSH', ''), 'SH': 'bash', 'REPO_ROOT': os.environ.get('OILS', '/nonexistent')}
+ENV = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C.UTF-8', 'TERM': 'dumb', 'TZ': 'UTC', 'HERE': HERE, 'BSH': os.path.abspath(os.environ['BSH']) if 'BSH' in os.environ else '', 'SH': 'bash', 'REPO_ROOT': os.environ.get('OILS', '/nonexistent')}
 
 
 def cases():

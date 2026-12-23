@@ -8,7 +8,7 @@ bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at 
 ./build.sh bsh
 ```
 
-Needs Blood 0.0.19, clang, lld and musl-dev (`musl-tools` on Ubuntu). The result is one static file for x86-64-v3.
+Needs [Blood 0.0.19](https://blood-lang.org), and on Ubuntu 24.04 `apt-get install clang lld musl-tools`. The result is one static file for x86-64-v3.
 
 With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 160 lines of `src/glue.c`. Build blibc first, then, with glibc's headers installed:
 
@@ -24,19 +24,19 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 120 of 120 |
+| Our own, `test/*.sh` | 124 of 124 |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
-| Oils' spec files for bash's language | 2,489 of 2,609, two more or less from run to run |
+| Oils' spec files for bash's language | 2,491 of 2,609, two more or less from run to run |
 | One-liners like the ones people type, `bench/oneliners.txt` | 339 of 339 |
 | Real scripts in [the table](docs/numbers.md) | all |
 | Functions of git, bash-completion and others through `declare -f` | all of about 1,900 |
 | Random scripts, `test/fuzz.py` | about 99 of 100 |
 
-What the fuzzer still finds is nearly all the wording of errors for nonsense, mostly in arithmetic, and line numbers inside `$( )`.
+What the fuzzer still finds is nearly all the wording of errors for nonsense, mostly in arithmetic, and line numbers inside `$( )`. When a background program is killed inside a loop or group, bash's message names the line of the loop, bsh's the line of the command.
 
 ### Why Oils' cases differ
 
-Counted in a run with 118 differences:
+118 cases:
 
 | Cases | Cause |
 |---|---|

@@ -33,7 +33,7 @@ The best value is bold. A dash means that the shell can't run the row, or prints
 |---|--:|
 | Real scripts: `configure` of GNU hello, zlib and ffmpeg, `config.sub` for 60 systems, two of git's own test files, a 25,000-line bash program | all |
 | One-liners like the ones people type | 339 of 339 |
-| [Oils](https://oils.pub)' test cases for bash's language | 2,489 of 2,609 |
+| [Oils](https://oils.pub)' test cases for bash's language | 2,491 of 2,609 |
 
 What bsh can't do yet it refuses, before that command does anything. It has a simple prompt with job control, without history, completion or line editing so far. [STATUS.md](STATUS.md) lists what is missing and what differs, [DESIGN.md](DESIGN.md) says how it works.
 
@@ -44,7 +44,7 @@ What bsh can't do yet it refuses, before that command does anything. It has a si
 ./bsh script.sh
 ```
 
-Needs Blood 0.0.19, clang, lld and musl-dev on Linux. With [blibc](https://github.com/maria-rcks/blibc) it is Blood down to the C library: see [STATUS.md](STATUS.md#build).
+Needs [Blood 0.0.19](https://blood-lang.org), clang, lld and musl (`apt-get install clang lld musl-tools`) on Linux. With [blibc](https://github.com/maria-rcks/blibc) it is Blood down to the C library: see [STATUS.md](STATUS.md#build).
 
 ## License
 

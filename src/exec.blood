@@ -883,7 +883,6 @@ priv fn plan_bad(mut sh: Sh, p: Plan, r: u32, fd: i64) needs { Sys } {
 priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) needs { Sys } {
     settle(mut sh)
     sync_in(mut sh)
-    if sh.jobs.len() > 0 && !sh.nowait { reap(mut sh) }
     let p = Plan { ops: [], opened: [] }
     let ahead = sh.nowait || sh.background
     let group: i64 = if ahead { sh.grp } else if has_jobs(sh) { 0 } else { -1 }
@@ -985,6 +984,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool) n
         return
     }
     sh.status = wait_for(mut sh, pid)
+    if sh.jobs.len() > 0 { notify(mut sh) }
 }
 
 /// A file the kernel can't start is a script for this shell.
@@ -2017,6 +2017,9 @@ priv fn is_print(sh: Sh, n: u32) -> bool {
     b == B_ECHO || b == B_PRINTF
 }
 
+/// The process of a stage or a background command is already the subshell that `( )` asks for.
+priv fn inner(sh: Sh, cmd: u32) -> u32 { if (sh.c.at(cmd) & 0xff) == C_SUB { sh.c.at(cmd + 1) } else { cmd } }
+
 /// `( )` as a job of its own.
 priv fn subshell_job(mut sh: Sh, n: u32) needs { Sys } {
     settle(mut sh)
@@ -2145,6 +2148,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
                 sh.sub += 1
                 if p[0] >= 0 { close_fd(p[0].to_i64()) }
                 child_ends(mut sh, from, out, bg && !job)
+                cmd = inner(sh, cmd)
                 sh.pin = -1
                 sh.pout = -1
                 sh.nowait = false
@@ -2238,6 +2242,7 @@ priv fn background(mut sh: Sh, n: u32) needs { Sys } {
             become_child(mut sh)
             sh.sub += 1
             child_ends(mut sh, -1, -1, !job)
+            cmd = inner(sh, cmd)
             run(mut sh, cmd, true)
             leave_process(mut sh)
         }

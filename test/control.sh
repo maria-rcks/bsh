@@ -111,3 +111,27 @@ echo $?
 sleep 0.05
 wait %-
 echo $?
+
+### jobs that were killed leave the list after a command
+for m in - +; do
+  set ${m}m
+  sleep 1 & kill $!; wait $!; echo $?; jobs
+  sleep 1 & kill $!; sleep 0.05; echo between; jobs
+  sleep 1 & kill -PIPE $!; sleep 0.05; echo between; jobs
+done
+sleep 1 & kill -HUP $!; sleep 0.05; echo between; jobs
+
+### a killed job, with set -m
+set -m
+sleep 1 & kill -9 $!; sleep 0.05; jobs; echo -; jobs
+
+### ( ) in the background is one process
+(echo $BASH_SUBSHELL; exit 3) & wait $!; echo $?
+(kill $BASHPID) & wait $!; echo $?
+(echo $BASH_SUBSHELL) | cat
+echo x | (cat; echo $BASH_SUBSHELL) | cat
+
+### SIGINT under set -m
+set -m
+sleep 1 & kill -INT $!; wait $!; echo $?
+sleep 1 & kill -INT $!; sleep 0.05; echo between; jobs
