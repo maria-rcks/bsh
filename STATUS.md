@@ -6,6 +6,8 @@ bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at 
 
 An independent check of a2e9a83 against bash 5.2.37 found these, and they aren't fixed yet. Don't use bsh as `/bin/sh`.
 
+- **A subshell can change the shell around it.** After `x=1 unset x` inside `( )`, `$( )`, a pipeline or a function whose body is `( )`, later assignments to `x` there change the outer `x` too. So does `declare -g x=...` in a subshell inside a function that has its own `local x`. A script that then deletes `"$x/..."` deletes the wrong thing.
+- In posix mode, bsh runs on after a syntax error in an assignment such as `v=((`, where bash ends the script.
 - After `(cd a; (cd b))`, `$(pwd)` can be empty, so `rm -rf "$(pwd)"/*` would delete from `/`.
 - After `exec 3>&1`, a `read` from a pipe can end the script or print its input for ever. Debian packages that use `ucf` then install without their settings files, and apt reports no error.
 - When a function has a `local` with the name of an exported variable, such as `local PATH=...`, programs it starts don't see that variable at all.
