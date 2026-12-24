@@ -23,7 +23,8 @@ An independent check of a2e9a83 against bash 5.2.37 found these, and they aren't
 - Aliases are ignored when the script comes from standard input.
 - `sh` mode differs from bash's POSIX mode: `. lib` runs `./lib`, for one.
 - `[ -s /dev/stdin ]` is false for a file.
-- `=~` uses the C library's regular expressions. Some match where bash finds nothing, `^.{300}$` never matches, and `(^|\b)foo` is wrong, all without a message. It also works on bytes in `C.UTF-8`.
+- `=~` uses the C library's regular expressions. Some match what isn't there, a count above 255 such as `^.{300}$` never matches, and `(^|\b)foo` is wrong, all without a message. It also works on bytes in `C.UTF-8`.
+- `declare -a b="$s"` with a list as text, as in the usual way to copy an array with `declare -p`, makes one element of it without a message.
 - Some broken or very deep input crashes bsh, `${#` for one.
 - The memory of functions, traps and aliases that are defined again is never freed.
 - 12 files of git's own tests fail and 3 hang. They pass under bash and dash.
