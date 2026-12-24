@@ -8,6 +8,8 @@ An independent check of a2e9a83 against bash 5.2.37 found these, and they aren't
 
 - After `(cd a; (cd b))`, `$(pwd)` can be empty, so `rm -rf "$(pwd)"/*` would delete from `/`.
 - After `exec 3>&1`, a `read` from a pipe can end the script or print its input for ever. Debian packages that use `ucf` then install without their settings files, and apt reports no error.
+- When a function has a `local` with the name of an exported variable, such as `local PATH=...`, programs it starts don't see that variable at all.
+- After `kill $$` with an `EXIT` trap, the next command can still run.
 - With an `INT` trap, or at a prompt, Ctrl+C can let the commands after the interrupted one run.
 - When a subshell changes folder and the way back is closed, the script goes on in the wrong folder.
 - `set -n` doesn't stop commands, `local -` doesn't exist, and `set -e` misses some errors, such as a loop over a read-only name.
