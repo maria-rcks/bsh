@@ -6,6 +6,7 @@ bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at 
 
 An independent check of a2e9a83 against bash 5.2.37 found these, and they aren't fixed yet. Don't use bsh as `/bin/sh`.
 
+- **A `local` can't hide a variable that a calling function made read-only.** With `clean() { local dir=$1; rm -rf "./$dir"; }` and `work() { local -r dir=keep; clean tmpdir; }`, bash deletes `tmpdir` and bsh deletes `keep`. It prints an error, but goes on.
 - **A subshell can change the shell around it.** After `x=1 unset x` inside `( )`, `$( )`, a pipeline or a function whose body is `( )`, later assignments to `x` there change the outer `x` too. So does `declare -g x=...` in a subshell inside a function that has its own `local x`. A script that then deletes `"$x/..."` deletes the wrong thing.
 - In posix mode, bsh runs on after a syntax error in an assignment such as `v=((`, where bash ends the script.
 - After `(cd a; (cd b))`, `$(pwd)` can be empty, so `rm -rf "$(pwd)"/*` would delete from `/`.
