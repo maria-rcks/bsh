@@ -27,8 +27,16 @@ cflags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt" | sed 's/-fPIC/-fno-pic/')
 sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
 # Blood's block cache reads /proc/self/environ and maps 2 MiB before the first allocation. Start with
 # it settled as BLOOD_RT_NOCACHE=1 would leave it (0x80000000 | 0x20000000), so blocks are malloc's.
-grep -q '^@__blood_rt_tls = .*{ i64 4294967296, ' "$w"/ir/*-rt.ll || { echo "the runtime's thread state moved; check build.sh" >&2; exit 1; }
-sed -i '/^@__blood_rt_tls = /s/{ i64 4294967296, /{ i64 6979321856, /' "$w"/ir/*-rt.ll
+# TLS_FLAGS is the first word. Blood 0.0.23 starts it at zero, earlier releases set bit 32.
+# Accept only these two 512-byte initializers and keep all bits except the two we set.
+tls='@__blood_rt_tls = hidden thread_local(initialexec) global'
+case $(grep -h '^@__blood_rt_tls = ' "$w"/ir/*-rt.ll) in
+  "$tls { i64, [63 x i64] } { i64 4294967296, [63 x i64] zeroinitializer }, align 16") flags=4294967296 ;;
+  "$tls [512 x i8] zeroinitializer, align 16") flags=0 ;;
+  *) echo "build: the runtime's thread state moved" >&2; exit 1 ;;
+esac
+flags=$((flags | 0x80000000 | 0x20000000))
+sed -i "s/^@__blood_rt_tls = .*/$tls { i64, [63 x i64] } { i64 $flags, [63 x i64] zeroinitializer }, align 16/" "$w"/ir/*-rt.ll
 # What bsh exports to C are parts of its own runtime, such as malloc. Blood's wrapper around an exported function saves an
 # arena and frames, which would ask for memory itself: only the call in it stays.
 for f in $(grep -l '^define ccc .* @bsh_' "$w"/ir/*.ll); do
