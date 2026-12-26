@@ -32,7 +32,7 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 2,748 of 2,748; with bash 5.2.37 2,741, the other 7 are where the two versions differ |
+| Our own, `test/*.sh` | 2,751 of 2,751 with Bash 5.2.21. The earlier run with Bash 5.2.37 matched 2,741 of 2,748. The remaining seven differed between Bash versions |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |

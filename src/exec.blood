@@ -3562,7 +3562,8 @@ priv fn nothing_left(mut sh: Sh, n: u32, ns: u32, redirs: u32, nr: u32) needs { 
             if sh.jump == 0 {
                 sh.status = 1
                 sh.strict = true
-                sh.jump = J_LINE
+                sh.jump = if sh.interactive || !sh.o.posix || sh.tame { J_LINE } else { J_EXIT }
+                if sh.jump == J_EXIT { sh.status = dead_status(sh) }
             }
             return
         }

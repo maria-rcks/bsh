@@ -20,7 +20,7 @@ Best of twelve shells in 52 of 69 tests, tied in 6, behind in 11. bsh is behind 
 
 ## How close to bash
 
-The [shell checks](STATUS.md#how-close-to-bash) compare output, diagnostics, exit status and files left behind. All 2,748 scripts matched Bash 5.2.21. The [file safety checks](STATUS.md#known-faults) also cover no-execution mode, cleanup after a directory change and read-only variables in functions.
+The [shell checks](STATUS.md#how-close-to-bash) compare output, diagnostics, exit status and files left behind. All 2,751 scripts matched Bash 5.2.21. The [file safety checks](STATUS.md#known-faults) also cover no-execution mode, cleanup after a directory change and read-only variables in functions.
 
 ## Build
 

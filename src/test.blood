@@ -32,7 +32,7 @@ pub fn file_test(mut sh: Sh, op: u8, t: [u8]) -> Option<bool> needs { Sys } {
             let s = stat_path(t, true)
             .Some(s.ok && s.mtime > s.atime)
         }
-        't' => .Some(is_number(t) && is_tty(number_of(t)))
+        't' => .Some(is_number(t) && !(sh.ofd == -1 && number_of(t) == 1) && is_tty(number_of(t)))
         'v' => .Some(is_set(mut sh, t))
         'R' => {
             let id = sh.c.find(t)
@@ -85,7 +85,8 @@ pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
 priv fn times(p: [u8]) -> Stat needs { Sys } { stat_path(p, true) }
 
 /// Files compared: -nt, -ot, -ef.
-priv fn file_pair(op: u32, a: [u8], b: [u8]) -> bool needs { Sys } {
+priv fn file_pair(mut sh: Sh, op: u32, a: [u8], b: [u8]) -> bool needs { Sys } {
+    if sh.ofd == -1 && (std_file(a) == 1 || std_file(b) == 1) && !go_real(mut sh) { return false }
     let x = times(a)
     let y = times(b)
     if op == TB_EF { return x.ok && y.ok && x.dev == y.dev && x.ino == y.ino }
@@ -191,7 +192,11 @@ priv fn cond_pair(mut sh: Sh, n: u32, op: u32) -> bool needs { Sys } {
             let x = bytes_of(b[at..mid])
             let y = bytes_of(b[mid..])
             r = in_order(mut sh, x, y, op == TB_LT)
-        } else if op >= TB_NT { r = file_pair(op, b[at..mid], b[mid..]) } else {
+        } else if op >= TB_NT {
+            let x = bytes_of(b[at..mid])
+            let y = bytes_of(b[mid..])
+            r = file_pair(mut sh, op, x, y)
+        } else {
             let x = bytes_of(b[at..mid])
             let y = bytes_of(b[mid..])
             let p = number_in(mut sh, x)
@@ -482,7 +487,11 @@ priv fn test_pair(mut sh: Sh, mut t: Tests, at: u64) -> Option<bool> needs { Sys
     if op == TB_NE { return .Some(!std.bytes.eq(arg(sh, at), arg(sh, at + 2))) }
     if op == TB_LT { return .Some(std.bytes.cmp(arg(sh, at), arg(sh, at + 2)) is .Less) }
     if op == TB_GT { return .Some(std.bytes.cmp(arg(sh, at), arg(sh, at + 2)) is .Greater) }
-    if op >= TB_NT { return .Some(file_pair(op, arg(sh, at), arg(sh, at + 2))) }
+    if op >= TB_NT {
+        let x = bytes_of(arg(sh, at))
+        let y = bytes_of(arg(sh, at + 2))
+        return .Some(file_pair(mut sh, op, x, y))
+    }
     let a = plain_int(arg(sh, at))
     let b = plain_int(arg(sh, at + 2))
     if a is .Some(x) && b is .Some(y) { return .Some(compare(op, x, y)) }

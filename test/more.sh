@@ -188,3 +188,9 @@ echo $?; declare -p a; b=3; b[-9]=1
 declare -p b; h() { trap 'echo "st $?"' ERR; [ $1 = 1 ] && h 2; }; if eval 'h 1'; then echo y; else echo n; fi
 ### the RETURN trap while the DEBUG trap runs
 set -T; p() { echo "[$1]"; }; trap 'echo r' RETURN; p a; trap 'p v' DEBUG; echo x; p b; trap - DEBUG; p c; echo 'echo l' > l; trap '. ./l' DEBUG; echo y
+### command substitution has its own stdout when comparing descriptors
+{ x=$([ /dev/stdout -ef /dev/stderr ]; echo $?); y=$([[ /dev/fd/1 -ef /dev/fd/2 ]]; echo $?); z=$(test /proc/self/fd/1 -ef /proc/self/fd/2; echo $?); echo "$x $y $z"; } 2>&1
+### backticks inside a quoted default preserve escaped quotes
+unset x; printf '<%s>\n' "${x:-`echo \"a b\"`}"; set -o posix; printf '<%s>\n' "${x:-`echo \"a b\"`}"
+### readonly assignment with redirection exits in posix mode
+set -o posix; readonly x; x=2 2>/dev/null; echo should-not-run

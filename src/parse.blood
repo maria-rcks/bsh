@@ -500,7 +500,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
         if ch == '`' {
             lit_close(mut c, mut l)
             if !quoted { p.wf |= WF_EXP }
-            backquote(mut c, mut p, s, quoted && mode != M_ARITH, mode == M_DQ || mode == M_BRACEQ, mode == M_DOC)
+            backquote(mut c, mut p, s, quoted && mode != M_ARITH, mode == M_DQ, mode == M_DOC)
             continue
         }
         if ch == '$' && p.pos + 3 < p.end && s[p.pos + 1] == '\\' && s[p.pos + 2] == '\n' && mode != M_ARITH {
