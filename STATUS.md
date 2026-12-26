@@ -4,31 +4,11 @@ bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at 
 
 ## Known faults
 
-An independent check of a2e9a83 against bash 5.2.37 found these, and they aren't fixed yet. Don't use bsh as `/bin/sh`.
+The shell now stops a command list when `set -n` takes effect. A subshell restores the working directory before its caller continues, and a script that takes a descriptor the shell was using no longer takes over its output. Functions can hide a caller's read-only variable and restore shell options with `local -`.
 
-- **A `local` can't hide a variable that a calling function made read-only.** With `clean() { local dir=$1; rm -rf "./$dir"; }` and `work() { local -r dir=keep; clean tmpdir; }`, bash deletes `tmpdir` and bsh deletes `keep`. It prints an error, but goes on. The same happens in a function that calls itself and uses `local -r`.
-- **A subshell can change the shell around it.** After `x=1 unset x` inside `( )`, `$( )`, a pipeline or a function whose body is `( )`, later assignments to `x` there change the outer `x` too. So does `declare -g x=...` in a subshell inside a function that has its own `local x`. A script that then deletes `"$x/..."` deletes the wrong thing.
-- **A cleanup can work in the wrong folder.** After `set -u` or `${x?}` ends the script in a sourced file, `$BASH_SOURCE` in the `EXIT` trap names the main script instead of that file. A trap that takes its folder from there deletes in another one.
-- As `sh` or with `set -o posix`, a syntax error in a list such as `v=((` or `v=(a;b)` doesn't end the script. The next lines run, where bash stops with 1.
-- `(kill $$; rm lock)`: when a subshell, a `$( )` or a side of a pipeline ends the script, what comes after `kill` in it doesn't happen. In bash it does.
-- After `(cd a; (cd b))`, `$(pwd)` can be empty, so `rm -rf "$(pwd)"/*` would delete from `/`.
-- After `exec 3>&1`, a `read` from a pipe can end the script or print its input for ever. Debian packages that use `ucf` then install without their settings files, and apt reports no error.
-- When a function has a `local` with the name of an exported variable, such as `local PATH=...`, programs it starts don't see that variable at all.
-- After `kill $$` with an `EXIT` trap, the next command can still run.
-- With an `INT` trap, or at a prompt, Ctrl+C can let the commands after the interrupted one run.
-- When a subshell changes folder and the way back is closed, the script goes on in the wrong folder.
-- `set -n` doesn't stop commands, `local -` doesn't exist, and `set -e` misses some errors, such as a loop over a read-only name.
-- `{ exec 10>>file; } >>log` leaves the output in `file`.
-- `cat <fifo & echo x >fifo` hangs, and `read -t` can hang after a signal with a trap.
-- `${unset-$@}` splits its words again.
-- Aliases are ignored when the script comes from standard input.
-- `sh` mode differs from bash's POSIX mode: `. lib` runs `./lib`, for one.
-- `[ -s /dev/stdin ]` is false for a file.
-- `=~` uses the C library's regular expressions. Some match what isn't there, a count above 255 such as `^.{300}$` never matches, and `(^|\b)foo` is wrong, all without a message. It also works on bytes in `C.UTF-8`.
-- `declare -a b="$s"` with a list as text, as in the usual way to copy an array with `declare -p`, makes one element of it without a message.
-- Some broken or very deep input crashes bsh, `${#` for one.
-- The memory of functions, traps and aliases that are defined again is never freed.
-- 12 files of git's own tests fail and 3 hang. They pass under bash and dash.
+On December 26, 2026, the previous public build (`9502ecd`) removed a file Bash kept in 28 no-execution checks. Seven of 13 additional cases left different files. The corrected build matched Bash on the files in all 41 cases, including inaccessible directories, failed assignments and a local change to `noclobber`. A separate QEMU boot with bos checked that both shell names ran the corrected code.
+
+The checks below cover particular scripts and Bash versions. Compatibility is incomplete. See the remaining differences below before using bsh as a system shell.
 
 ## Build
 
@@ -38,7 +18,7 @@ An independent check of a2e9a83 against bash 5.2.37 found these, and they aren't
 
 Needs [Blood](https://blood-lang.org), last built with 0.0.20, and on Ubuntu 24.04 `apt-get install clang lld musl-tools`. The result is one static file for x86-64-v3.
 
-With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 370 lines of `src/glue.c` and the few operations of LLVM IR in `src/prim.ll` that the allocator needs. Build blibc first, then, with glibc's headers installed:
+With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 526 lines of `src/glue.c` and `src/prim.ll`, LLVM IR for what the allocator needs and for copying memory. Build blibc first, then, with glibc's headers installed:
 
 ```sh
 BLIBC=path/to/blibc/out/lib ./build.sh bsh
@@ -52,17 +32,18 @@ Compared with bash 5.2.21: output, error texts, exit code and the files left beh
 
 | Cases | Same |
 |---|---|
-| Our own, `test/*.sh` | 304 of 304 |
+| Our own, `test/*.sh` | 2,748 of 2,748; with bash 5.2.37 2,741, the other 7 are where the two versions differ |
 | Prompt and job control in a pseudo-terminal, by what stands on the screen, `test/prompt.py` and `test/jobs.py` | 50 of 50 |
 | Keys at the line editor, by what the lines ran and the history file, `test/edit.py` | 22 of 22 |
 | The Tab key, by what stands on the screen, 30 of them with the package bash-completion, `test/tab.py` | 90 of 90 |
-| Oils' spec files for bash's language | 2,760 of 2,849, a few more or less from run to run |
+| Oils' spec files for bash's language | 2,764 of 2,849, a few more or less from run to run |
 | One-liners like the ones people type, `bench/oneliners.txt` | 339 of 339 |
 | Real scripts in [the table](docs/numbers.md) | all |
+| 7,262 shell scripts of three systems and of git, coreutils, curl, ffmpeg and OpenSSH, only read (`-n`), as `bash` and as `sh` | all but a warning about a here-document in 2 |
 | Functions of git, nvm and bash-completion through `declare -f`, 118,306 lines of 4,774 functions | all but a semicolon or a blank in 7 places |
 | Scripts with a mistake in them (a quote, `fi`, a bracket or the end of a here-document too few, too many or in the wrong place), as a file, with `-c`, from standard input, sourced and by `eval`, `test/broken.py`: output, exit code and files | about 997 of 1,000 |
-| Commands that destroy files, with names from variables that are empty, unset or wrong, `test/danger.py`: output, exit code and what is left of the folder | all of 20,979, 9 of them refused |
-| Every way to leave a script with every kind of EXIT, ERR, RETURN and signal trap, `test/leaving.py`: output, exit code and files | all but 2 of 4,811 |
+| Commands that destroy files, with names from variables that are empty, unset or wrong, `test/danger.py`: output, exit code and what is left of the folder | 20,969 matched, 9 refused, 1 temporary “Text file busy” on the test wrapper (matched on all 12 isolated reruns) |
+| Every way to leave a script with every kind of EXIT, ERR, RETURN and signal trap, `test/leaving.py`: output, exit code and files | 4,811 of 4,812 matched. One pipeline differed on SIGPIPE and matched on all 12 isolated reruns |
 | Random scripts, `test/fuzz.py`, error texts included | about 99 of 100 |
 | Random scripts that use every builtin in unusual ways, `--wide`: output, exit code and files | about 995 of 1,000 |
 
@@ -90,47 +71,64 @@ Where bash itself seems to be wrong, and bsh does what the script says:
 - Inside `$( )` bash writes the commands out again before it runs them. With a here-document inside a second `$( )`, or a `coproc`, that text is no longer the same, and bash runs something else. (`1<>file` in `$( )` opens standard input in bash; bsh copies that one.)
 - `${a[*]#x}` and `${a[*]%x}` with an empty `IFS` hold bytes in bash that nobody put there.
 - `$(( case x in a) .. ;; esac ))` is a syntax error in bash, which takes the first `)` for the end. A quote inside `$(( ))` that never closes, such as `$'it\'s'`, is one in bsh, and only a wrong formula in bash.
-- An unquoted `$*` with an empty `IFS`, in a `$( )` that is assigned to a variable, is one word in bash and several everywhere else.
+- With a trap on SIGCHLD, a program that ends while the words of a command are worked out can make bash lose its place in the script: it reports a missing `)` and drops the line.
 - After `v=1 f`, where `f` says `local -r v`, `v` stays read-only for good.
 - `declare -g m+=([k]=v)` in a function, with a global table `m`: bash takes `m` for an ordinary array and gives up.
-- `readonly -a m=..` with a table `m` fails, and bash makes `m` read-only all the same. A `local -n x` with a wrong name leaves no local `x` in bash.
+- A `local -n x` with a wrong name leaves no local `x` in bash.
+- `=~` with an edge (`^`, `$`, `\b`) in a group that is counted: for bash `a(\b\>|(^x)|){,2}` isn't in `a`.
+- `declare -a x` in a function that is called as `x=t f`: bash gives programs a variable `x` with the value `x=t`.
+- When an exported variable is made an array inside a function, programs still get the old value in bash until some exported variable changes.
 - `readonly` with a wrong name as the last command of a pipeline, `$_` after `unset "a[1]"`, the ERR trap once more after `&` with `set -E`.
 
 Where bsh is different:
 
-- A formula that is wrong. bash counts while it reads, so `n++ + )` has already changed `n`. bsh reads all of it first and changes nothing. An unset name in front of the mistake ends the script with `set -u` in both.
-- `unset "a[${@?x}]"` and `read "a[${*?x}]"`: another exit code.
+- The message for a bad substitution such as `"a${b c}d"` names only the `${ }`, in bash the whole word.
 - `set -x` shows a list without its subscripts.
+- `local -n x=x` leads to the global `x`, as in bash. bash repeats its warning at every use, bsh gives it once.
+- When a subshell can't get back to the folder it came from, bsh says so and ends with 125; bash goes on.
+- `=~` with groups inside groups that repeat can leave other text in `BASH_REMATCH`, about once in 1,300 random expressions; whether and where it matches is the same. Expressions that refer back to a group (`(a)\1`) go to the C library, which counts only to 255 and takes `\b` at either end of the text for true.
+- `ulimit -t` and other limits that count for a process: a `$( )` that runs into one ends alone in bash. In bsh it has no process of its own, so the shell ends with it.
+- `a[a[a[..` a hundred thousand deep doesn't end; bash gives up with an error.
+- With `set -m`, `wait` says that a job was terminated, as bash 5.2.21 does. 5.2.37 is silent there, and its `jobs` still names a job that was killed.
 - The ERR trap inside `! eval ..`, which bash runs, and `$?` in the DEBUG trap inside `eval` and sourced files.
-- `readonly -p name` and `local -p name`, the texts of `wait -n` with something that isn't a job.
-- The message about a killed program in a function, a loop or `( )`: bash names other lines, and shows the whole `( )`. bsh names the line of the command.
-- `x=${a[*]:-y}` when `IFS` is empty and all elements are.
-- In a script with a mistake: `declare ->A m=(..)` is a syntax error in bash, `>( )` counts inside a pattern behind `=~`, and a line `EE)` ends the here-document `E` inside `$( )`. After a list without its `)` on standard input the two go on at different places, and before a backquote without its end in a here-document bash still runs the `$( )` in front of it.
-- A signal to the shell while it is in a `( )` that needed no process of its own, with an EXIT trap: the shell and the rest of that `( )` end together, in bash the `( )` goes on alone. Without an EXIT trap it has always been like that.
+- Several rounds of `x=1` in front of a function, `eval` or `unset` with `export`, `local` and `declare -g` in between: in about one of 300 random sequences another of the hidden values comes to light, or programs see it when they shouldn't.
+- When a `coproc` has ended, bash takes away `COPROC` and with it what nobody has read yet. bsh keeps both.
+- Inside `$( )`, `wait -n` waits for a `coproc`, where bash answers 127 at once.
+- The message about a killed program in a function or a loop: bash names other lines, bsh the line of the command. When it was all of a `( ) &` or of a `( )` in front of a `|`, bsh names the program and not the `( )`.
+- In a script with a mistake: `>( )` counts in bash inside a pattern behind `=~`, and a line `EE)` ends the here-document `E` inside `$( )`. After a list without its `)` on standard input the two go on at different places, and before a backquote or a `${` without its end in a here-document bash still runs the `$( )` in front of it.
+- A signal that comes from outside while the shell is in a `( )` or `$( )` that needed no process of its own: both end together. In bash the subshell is another process and goes on alone. With `kill $$` in the script itself, or a program that is told the shell's number or `$PPID`, it is as in bash.
 - After an error in a stage of a pipeline that is one simple command, bash runs the EXIT trap of the script in there too, and once more at its end. bsh runs it once.
+- A function that calls itself for ever inside `( )` ends the whole shell, in bash only the `( )`. `set -x` in the EXIT trap of a `( )` shows one `+` less after `eval`.
+- `trap -p` in a sourced file shows a DEBUG trap that doesn't run there.
+- After `declare ..` or an array in between, `x=$(IFS=; echo $*)` can be one word in one shell and several in the other.
+- History expansion in a script that switches it on with `set -H -o history`: `^old^new` and `!!` are taken for commands there. When Ctrl+C ends the last stage of a pipeline and has a trap, `$?` in the trap is 130 in bsh and 0 in bash.
 - `BASH_ARGC` and `BASH_ARGV` stay empty, with `extdebug` too. `$UID` and `$EUID` are always the real ones, in bash an environment that has them wins.
 - `declare -f` writes `coproc cat` where bash 5.2.21 adds the name `COPROC`, which then runs as a command; later versions of 5.2 fixed that. The same goes for a here-document in front of `then`, and for `<>`, which bash writes in a way that means something else.
+- `**` next to another `**`: bash names some files twice, bsh each once.
+- `declare -a 'q[1]=(1 2)'`, a list in quotes for one element: bash fills the whole array, bsh puts the text into the element.
+- `RANDOM=9` in front of a command starts the row of random numbers anew only in bash.
+- `$$(` inside double quotes, with more quotes before the `)`: bash looks for the end of a `$( )` there and gives up. bsh takes `$$` for the shell's number and runs the command.
 - `BASH_ALIASES` and `BASH_CMDS` are empty: `declare -A` lists them like bash, but aliases don't show up in them.
 - `$((k ? z : ))` with `set -u` and no `z` ends the script in bash.
-- `caller` in a trap names the script in a few places where bash names the sourced file, and after an error in a function `$FUNCNAME` in the EXIT trap is empty, not `main`.
+- `caller` in a trap names the script in a few places where bash names the sourced file.
 - The exit code of a command in a pipeline whose reader has gone already: which of the two is faster decides between its own code and SIGPIPE, in bash too.
 
 `test/silent.sh` holds the cases that were like this once.
 
 ## What it refuses
 
-It says `bsh can't do this yet`, runs nothing of that command and exits with 125.
+It says `bsh can't do this yet`, runs nothing of that command and exits with 125. Inside `$( )` or `( )` that ends the whole script too.
 
 - `>& "$v"` where the value of `v` itself holds a `$`, a backquote or `<(`: bash expands it once more and even runs commands that stand in it
 - `bind` at a prompt, and its lists everywhere (elsewhere it warns like bash and does nothing)
-- `fc`, `history` with options other than `-c`, `-a`, `-w` and `-r`, `^old^new`, and `!` with `:` and anything but `$`, `^` or `*`
+- `fc`, and `history` with options other than `-c`, `-a`, `-w` and `-r`
 - `help` and `enable`
 - `set -k`. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
-- `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `hash -p`, `-d` and `-l`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
+- `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
 - an alias inside a here-document, a range such as `x{Z..a}y` that runs over a backquote
 - a function whose name holds an expansion, an `IFS` that isn't ASCII
-- sorting names or comparing words that aren't ASCII, in a locale with an order of its own such as `en_US.UTF-8`; in `C` and `C.UTF-8` everything but `=~` works
+- sorting names or comparing words with characters other than Latin, Greek and Cyrillic letters and common signs, in a locale with an order of its own such as `en_US.UTF-8`; `C` and `C.UTF-8` have no such limit
 
 `sh` mode is meant to follow bash's POSIX mode, and [doesn't everywhere](#known-faults). dash's own answers haven't been compared.
 
@@ -152,6 +150,7 @@ python3 test/leaving.py ./bsh
 python3 test/danger.py ./bsh 1/12
 MAIN=test/alloc.c ./build.sh alloc && ./alloc   # and once more with CHECK=1
 CHECK=1 ./build.sh bsh.check   # a shell that ends when its heap is damaged: any of these tests with it
+BOOKS=1 ./build.sh bsh.books   # a shell that writes down its whole state before each subshell and stops if it is another one afterwards: any of these tests with it
 python3 test/prompt.py ./bsh
 python3 bench/setup.py DIR && python3 bench/run.py DIR --bsh ./bsh --shells dash --rounds 1 --rows 'real scripts'   # configure, git's tests, testssl.sh: bsh gets no time where it doesn't answer like bash
 python3 test/jobs.py ./bsh

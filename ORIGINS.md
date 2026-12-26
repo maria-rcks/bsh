@@ -11,6 +11,8 @@ bsh is MIT licensed. Nothing in it comes from bash's source or that of any other
 | Order of names in `en_US` and its relatives | modelled from the C library's answers for 120,000 pairs of names |
 | How a small static binary is built (`build.sh`) | bcore, MIT, by the same author |
 | C functions written in Blood (`prim.ll`, the exports in `build.sh`) | the way comes from blibc, MIT, by the same author; written anew |
+| `memcpy`, `memmove` and `memset` in LLVM IR (`prim.ll`) | own work |
+| `src/order.txt` and its use in `build.sh`: what every start runs stands side by side in the program | from bcore, MIT, by the same author; the list was recorded with bsh |
 | The idea of subshells without a process | known from ksh93; written from scratch, its source was not read |
 
 Tests and one-liners were written for this repository. Oils' spec cases, real scripts and their sources are fetched when needed and never kept here.

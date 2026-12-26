@@ -3,6 +3,7 @@
 # usage: ./build.sh OUT                 with musl. Needs blood (last built with 0.0.20), clang, lld and musl-dev (musl-tools on Ubuntu)
 #        BLIBC=DIR ./build.sh OUT       with blibc, where DIR is its out/lib. Needs glibc's headers (libc6-dev) instead of musl
 #        CHECK=1 ./build.sh OUT         with a heap that notices damage, for tests
+#        BOOKS=1 ./build.sh OUT         a shell that writes down its state before each subshell and stops when it is another one afterwards, for tests
 #        MAIN=FILE.c ./build.sh OUT     the C program FILE with bsh's heap instead of the shell, see test/alloc.c
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); out=$(realpath -m "$1")
@@ -12,6 +13,13 @@ if [ -n "${CHECK-}" ]; then
   # A build that watches its heap, for tests: slower, and it ends when a block is damaged.
   cp -r "$src" "$w/src"; src=$w/src
   sed -i 's/^const CHECKED: bool = false$/const CHECKED: bool = true/' "$src/alloc.blood"
+fi
+if [ -n "${BOOKS-}" ]; then
+  [ "$src" != "$here/src" ] || { cp -r "$src" "$w/src"; src=$w/src; }
+  for f in $(sed -n '/^pub struct Sh {/,/^}/s/^    \([a-z_0-9]*\): .*/\1/p' "$src/state.blood"); do
+    grep -qw -- "$f" "$src/watch.blood" || { echo "watch.blood doesn't know the field $f of Sh" >&2; exit 1; }
+  done
+  sed -i 's/^pub const WATCHED: bool = false$/pub const WATCHED: bool = true/' "$src/watch.blood"
 fi
 (cd "$src" && blood build bsh.main --emit ir -o "$w/ir" >/dev/null)
 cflags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt" | sed 's/-fPIC/-fno-pic/')
@@ -31,9 +39,9 @@ for f in $(grep -l '^define ccc .* @bsh_' "$w"/ir/*.ll); do
 done
 mkdir "$w/o"
 cp "$here/src/prim.ll" "$w/ir/"
-if [ -n "${MAIN-}" ]; then
-  main=$(realpath "$MAIN"); sed -i 's/@main(/@bsh_main(/' "$w"/ir/*-entry.ll
-fi
+# main is in glue.c, which gives the shell a larger stack first, or in the C program.
+sed -i 's/@main(/@bsh_main(/' "$w"/ir/*-entry.ll
+[ -z "${MAIN-}" ] || main=$(realpath "$MAIN")
 ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -c '"$cflags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
 m=$(realpath "${BLIBC:-${MUSL:-/usr/lib/x86_64-linux-musl}}")
 # blibc has the layouts of glibc's headers, musl its own.
@@ -42,6 +50,12 @@ else headers=(-nostdinc -isystem "${MUSLINC:-/usr/include/x86_64-linux-musl}" -i
 fi
 clang -c -O2 -march=x86-64-v2 -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE "${headers[@]}" "$here/src/glue.c" -o "$w/o/glue.o"
 [ -z "${main-}" ] || clang -c -O1 -fno-builtin -fno-pic -fno-stack-protector -U_FORTIFY_SOURCE "${headers[@]}" "$main" -o "$w/o/main.o"
+# A page that a start touches costs it a page fault, so what nearly every script runs stands side by side, in the order of
+# its first use: src/order.txt, as `qemu-x86_64 -d in_asm` told it from a build with KEEP=1. Names that aren't there any
+# more do no harm. The compiler puts a hash behind each name.
+grep -h '^define ' "$w"/ir/*.ll | grep -o '@"\{0,1\}[^"(]*' | tr -d '@"' |
+  sed -E 'h; s/\$[0-9a-f]{16,}(\$blood)?$//; s/^blood\$bsh_bsh\./bsh./; s/^blood\$//; G; s/\n/ /' > "$w/names"
+awk 'NR == FNR { all[$1] = all[$1] $2 "\n"; next } $1 in all { printf "%s", all[$1]; next } { print $1 }' "$w/names" "$here/src/order.txt" > "$w/order"
 strip=(-Wl,-s); [ -z "${KEEP-}" ] || strip=()
 clang -O2 -march=x86-64-v3 -flto=full -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 "${strip[@]}" -Wl,--build-id=none \
-  -Wl,-z,norelro -Wl,-z,noseparate-code "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"
+  -Wl,-z,norelro -Wl,-z,noseparate-code -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"

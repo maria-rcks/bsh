@@ -62,8 +62,26 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
 /// Options that would change how commands run, and don't yet.
 priv fn option_missing(i: u64) -> bool { i == 11 }
 
+/// `local -`: the options of `set` come back when the function ends.
+priv fn local_options(mut sh: Sh) {
+    for s in sh.saves { if s.kind == SV_OPTIONS && s.var.depth == sh.depth { return } }
+    let v = NO_VAR
+    v.depth = sh.depth
+    sh.saves.push(Save { kind: SV_OPTIONS, id: 0, var: v, at: sh.kept_options.len().to_u32() })
+    sh.kept_options.push(sh.o)
+}
+pub fn options_back(mut sh: Sh, at: u32) needs { Sys } {
+    let old = sh.kept_options[at.to_u64()]
+    sh.kept_options.truncate(at.to_u64())
+    for i in 0..27 { if set_get(old, i) != set_get(sh.o, i) { let _ = switch(mut sh, i, set_get(old, i)) } }
+}
+
 /// Switches an option of `set`. Job control needs a process, so a subshell without one becomes one first.
 priv fn switch(mut sh: Sh, x: u64, on: bool) -> bool needs { Sys } {
+    if x == 22 {
+        set_posix(mut sh, on)
+        return true
+    }
     if x != 12 {
         set_put(mut sh.o, x, on)
         return true
@@ -129,11 +147,33 @@ priv fn pwd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let bad: u8 = 0
     let .Some(_) = letters(sh, am, b"LP", mut f, mut bad) else { return usage(mut sh, "pwd", bad, "pwd [-LP]") }
     if (f.len() > 0 && f.byte(f.len() - 1) == 'P') || (f.len() == 0 && sh.o.physical) {
-        let p = real_cwd()
+        let p = physical(sh.cwd)
+        if p.len() == 0 {
+            err_text(mut sh, b"pwd: error retrieving current directory: getcwd: cannot access parent directories: No such file or directory\n")
+            return 1
+        }
         sh.out.push_bytes(p)
     } else { sh.out.push_bytes(sh.cwd) }
     sh.out.push_byte('\n')
     0
+}
+
+/// The folder that a path leads to now, without symbolic links, or else the one the shell is in.
+priv fn physical(path: [u8]) -> std.bytes.Bytes needs { Sys } {
+    let f = open_at(path, 0x200000 | O_DIRECTORY)
+    if f >= 0 {
+        let name = bytes_of(b"/proc/self/fd/")
+        name.push_i64(f)
+        let c = cpath(name)
+        let b = std.bytes.Bytes.zeroed(4096)
+        let n = Sys.sc_link(267, AT_CWD, c.view_of(), mut b.slice_mut(0, 4096))
+        close_fd(f)
+        if n > 0 && b.byte(0) == '/' {
+            b.truncate(n.to_u64())
+            return b
+        }
+    }
+    real_cwd()
 }
 
 pub fn real_cwd() -> std.bytes.Bytes needs { Sys } {
@@ -174,32 +214,51 @@ priv fn tidy(cwd: [u8], dir: [u8], mut lost: bool) -> std.bytes.Bytes needs { Sy
     o
 }
 
-/// Goes to `dir`. Answers 0 or -errno.
+/// Goes to `dir`. Answers 0, 1 when PWD or OLDPWD is read-only, or -errno.
 priv fn go_to(mut sh: Sh, dir: [u8], physical: bool) -> i64 needs { Sys } {
     if sh.virt != 0 && sh.home_fd < 0 {
-        sh.home_fd = open_at(b".", 0x200000)
-        sh.away_cwd = sh.cwd.clone()
+        // The way back for the shell itself. Where there is none, the subshell goes on as a process of its own.
+        let f = open_at(b".", 0x200000)
+        if f >= 0 && Sys.sc1(SYS_FCHDIR, f) < 0 {
+            close_fd(f)
+            f = -1
+        }
+        if f < 0 { if !go_real(mut sh) { return 0 } } else {
+            sh.home_fd = own(mut sh, f)
+            sh.away_cwd = sh.cwd.clone()
+        }
     }
     let lost = false
     let to = tidy(sh.cwd, dir, mut lost)
-    if lost && !physical { return -2 }
-    let c = cpath(if physical { dir } else { to.view_of() })
-    let r = Sys.sc_path(SYS_CHDIR, c.view_of(), 0, 0)
-    if r < 0 && !physical {
+    if lost && !physical {
+        // The path as it is written may still lead somewhere: from a folder that has been removed, `..` does.
         let d = cpath(dir)
-        if Sys.sc_path(SYS_CHDIR, d.view_of(), 0, 0) < 0 { return r }
+        let r = Sys.sc_path(SYS_CHDIR, d.view_of(), 0, 0)
+        if r < 0 { return r }
         to = real_cwd()
-    } else if r < 0 { return r }
-    if physical { to = real_cwd() }
+        if to.len() == 0 { to = bytes_of(dir) }
+    } else {
+        let c = cpath(if physical { dir } else { to.view_of() })
+        let r = Sys.sc_path(SYS_CHDIR, c.view_of(), 0, 0)
+        if r < 0 && !physical {
+            let d = cpath(dir)
+            if Sys.sc_path(SYS_CHDIR, d.view_of(), 0, 0) < 0 { return r }
+            to = real_cwd()
+            if to.len() == 0 { to = bytes_of(dir) }
+        } else if r < 0 { return r }
+        if physical { to = real_cwd() }
+    }
     let old = std.mem.replace(mut sh.cwd, move to)
     if sh.vars[V_PWD.to_u64()].val.tag != TAG_UNSET {
         old.clear()
         push_val(mut old, sh.heap, sh.vars[V_PWD.to_u64()].val)
     }
-    let _ = set_bytes(mut sh, V_OLDPWD, old)
+    // The folder has changed even if the names can't be set, but bash doesn't call that a success.
+    let ok = set_bytes(mut sh, V_OLDPWD, old)
+    if sh.jump != 0 { return 1 }
     let now = sh.cwd.clone()
-    let _ = set_bytes(mut sh, V_PWD, now)
-    0
+    if !set_bytes(mut sh, V_PWD, now) { ok = false }
+    if ok { 0 } else { 1 }
 }
 
 priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -241,7 +300,9 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             let named = p.len() > 0
             if named && p.byte(p.len() - 1) != '/' { p.push_byte('/') }
             p.push_bytes(dir)
-            if stat_path(p, true).kind() == 0x4000 && go_to(mut sh, p, physical) == 0 {
+            let r: i64 = if stat_path(p, true).kind() == 0x4000 { go_to(mut sh, p, physical) } else { -1 }
+            if sh.jump != 0 || r == 1 { return 1 }
+            if r == 0 {
                 if named {
                     sh.out.push_bytes(sh.cwd)
                     sh.out.push_byte('\n')
@@ -256,6 +317,7 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return 0
     }
     let r = go_to(mut sh, dir, physical)
+    if sh.jump != 0 || r == 1 { return 1 }
     if r < 0 && sh.o.cdable && i < sh.args.len() && is_name(dir) {
         // The name of a variable that holds the folder.
         let id = sh.c.intern(dir)
@@ -264,7 +326,9 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let mark = sh.tmp.len()
         if push_var(mut sh, id) { to.push_bytes(sh.tmp.view_of()[mark..]) }
         sh.tmp.truncate(mark)
-        if to.len() > 0 && go_to(mut sh, to, physical) >= 0 {
+        let r2: i64 = if to.len() > 0 { go_to(mut sh, to, physical) } else { -1 }
+        if sh.jump != 0 || r2 == 1 { return 1 }
+        if r2 == 0 {
             sh.out.push_bytes(sh.cwd)
             sh.out.push_byte('\n')
             return 0
@@ -302,6 +366,7 @@ priv fn dirs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let .Some(i) = letters(sh, am, b"clpv", mut f, mut bad) else { return usage(mut sh, "dirs", bad, "dirs [-clpv] [+N] [-N]") }
     if i < sh.args.len() { return refuse(mut sh, "dirs +N") }
     if has(f, 'c') {
+        if sh.virt != 0 && !go_real(mut sh) { return 0 }
         sh.dirs.clear()
         return 0
     }
@@ -334,6 +399,7 @@ priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
     if push && i < sh.args.len() {
         let d = bytes_of(arg(sh, i))
         let r = go_to(mut sh, d, false)
+        if sh.jump != 0 || r == 1 { return 1 }
         if r < 0 {
             complain_at(mut sh, name, d, join_str(": ", error_text(-r)))
             return 1
@@ -346,6 +412,7 @@ priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
         }
         let d = sh.dirs[n - 1].clone()
         let r = go_to(mut sh, d, false)
+        if sh.jump != 0 || r == 1 { return 1 }
         if r < 0 {
             complain_at(mut sh, name, d, join_str(": ", error_text(-r)))
             return 1
@@ -358,12 +425,16 @@ priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
 
 // Leaving
 
+const NO_NUMBER: i64 = -9_000_000_000_000 // too many arguments
+
 priv fn number_arg(mut sh: Sh, am: u64, cmd: str, mut ok: bool) -> i64 needs { Sys } {
     let i = am + 1
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
     if i >= sh.args.len() { return (if sh.in_exit && !std.bytes.eq(cmd, "return") { sh.exit_code } else { sh.status }).to_i64() }
     let t = bytes_of(arg(sh, i))
     let b = t.view_of().trim_ascii()
+    // Blanks may follow the number, but no newline.
+    if t.len() > 0 && t.byte(t.len() - 1) == '\n' { b = t.view_of() }
     let v = plain_int(b)
     if v is .None && b.len() > 1 && (b[0] == '+' || b[0] == '-' || b[0] == '0') && is_number(b[1..]) { v = .Some(if b[0] == '-' { 0 - number_of(b) } else { number_of(b) }) }
     let .Some(n) = v else {
@@ -379,8 +450,8 @@ priv fn number_arg(mut sh: Sh, am: u64, cmd: str, mut ok: bool) -> i64 needs { S
             sh.jump = J_LINE
             sh.far = true
         }
-        sh.status = 1
-        return 1
+        if sh.status == 0 || sh.gathers { sh.status = 1 }
+        return NO_NUMBER
     }
     n
 }
@@ -389,10 +460,18 @@ priv fn exit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     settle(mut sh)
     let ok = true
     let n = number_arg(mut sh, am, "exit", mut ok)
-    if !ok && n == 1 { return 1 }
+    if !ok && n == NO_NUMBER { return sh.status }
     if at_prompt(sh) && sh.how == 's' {
         err_text(mut sh, b"exit\n")
         if stays(mut sh) { return 1 }
+    }
+    if sh.login && !sh.logged_out && sh.sub == 0 {
+        sh.logged_out = true
+        let _ = read_home(mut sh, "/.bash_logout")
+        // An `exit` in there has the last word.
+        if sh.jump == J_EXIT { n = sh.status.to_i64() }
+        sh.jump = 0
+        settle(mut sh)
     }
     if ends_here(sh) {
         leave_text(mut sh)
@@ -412,11 +491,13 @@ priv fn return_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     settle(mut sh)
     let ok = true
     let n = number_arg(mut sh, am, "return", mut ok)
-    if !ok && n == 1 { return 1 }
+    if !ok && n == NO_NUMBER { return sh.status }
     if sh.depth == 0 && sh.sourced == 0 {
         say(mut sh, "return", "can only `return' from a function or sourced script")
-        return if ok { 2 } else { special_end(mut sh, 2) }
+        return special_end(mut sh, 2)
     }
+    // The RETURN trap still sees how the command before went.
+    sh.ret_was = sh.status
     sh.jump = J_RETURN
     (n & 255).to_i32()
 }
@@ -431,6 +512,7 @@ priv fn leave_loop(mut sh: Sh, am: u64, how: u32) -> i32 needs { Sys } {
     if sh.args.len() > am + 1 {
         let ok = true
         n = number_arg(mut sh, am, name, mut ok)
+        if n == NO_NUMBER { return sh.status }
         if !ok {
             sh.jump = if n == 1 { J_LINE } else { J_EXIT }
             return if n == 1 { 1 } else { 128 }
@@ -438,6 +520,14 @@ priv fn leave_loop(mut sh: Sh, am: u64, how: u32) -> i32 needs { Sys } {
         if n < 1 {
             let t = bytes_of(arg(sh, am + 1))
             complain_at(mut sh, name, t, ": loop count out of range")
+            // `set -e` counts this, the ERR trap doesn't.
+            sh.status = 1
+            let trap = std.mem.replace(mut sh.err_trap, false)
+            // A shell that ends here ends without its EXIT trap.
+            if sh.o.errexit && sh.quiet == 0 && sh.virt == 0 && sh.traps.len() > 0 { sh.traps[0] = NONE }
+            check(mut sh)
+            sh.err_trap = trap
+            if sh.jump != 0 { return 1 }
             sh.jump = J_BREAK
             sh.jn = sh.loops
             return 1
@@ -455,7 +545,7 @@ priv fn shift(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if sh.args.len() > am + 1 {
         let ok = true
         n = number_arg(mut sh, am, "shift", mut ok)
-        if !ok { return 1 }
+        if !ok { return if n == NO_NUMBER { sh.status } else { 1 } }
     }
     if n < 0 {
         let t = bytes_of(arg(sh, am + 1))
@@ -642,7 +732,7 @@ priv fn shopt(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         if change {
             if old && on && option_missing(k) { return refuse(mut sh, "set -m and set -k") }
-            if old { set_put(mut sh.o, k, on) } else if !shopt_put(mut sh, k, on) { return refuse(mut sh, "this shopt option") }
+            if old { if !switch(mut sh, k, on) { return 0 } } else if !shopt_put(mut sh, k, on) { return refuse(mut sh, "this shopt option") }
             continue
         }
         let v = if old { set_get(sh.o, k) } else { shopt_get(sh, k) }
@@ -696,13 +786,13 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         i += 1
         if has(f, 'f') {
             let id = sh.c.find(t)
-            if id != NONE { drop_function(mut sh, id) }
+            if id != NONE && !drop_function(mut sh, id) { st = 1 }
             continue
         }
         let open = std.bytes.find_byte(t, 0, t.len(), '[')
-        if !has(f, 'v') && !is_name(t.view_of()[0..open]) {
+        if !has(f, 'v') && (!is_name(t.view_of()[0..open]) || (open < t.len() && t.byte(t.len() - 1) != ']')) {
             let fid = sh.c.find(t)
-            if fid != NONE { drop_function(mut sh, fid) }
+            if fid != NONE && !drop_function(mut sh, fid) { st = 1 }
             continue
         }
         if !is_name(t.view_of()[0..open]) || (open < t.len() && t.byte(t.len() - 1) != ']') {
@@ -715,6 +805,8 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         grow_vars(mut sh)
         if has(f, 'n') && (sh.vars[id.to_u64()].flags & F_REF) == 0 { continue }
         let to = if has(f, 'n') { id } else { target(mut sh, id) }
+        // Of a reference with its own name only the reference goes.
+        if to != NONE && to != id && sh.c.name(to).len() > 0 && sh.c.name(to)[0] == 1 { to = id }
         if to == NONE {
             // A reference to an element: that element goes.
             let v = sh.vars[id.to_u64()].val
@@ -768,7 +860,7 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     return 1
                 }
                 if n < 0 {
-                    n += arr_top(sh, sh.vars[to.to_u64()].arr)
+                    n = n.wrapping_add(arr_top(sh, sh.vars[to.to_u64()].arr))
                     if n < 0 {
                         complain_at(mut sh, "unset", t.view_of()[open..], ": bad array subscript")
                         st = 1
@@ -781,7 +873,7 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         let v = sh.vars[to.to_u64()]
         if v.val.tag == TAG_UNSET && v.arr == NONE && v.flags == 0 && !has(f, 'v') {
-            if sh.c.names[to.to_u64()].func != NONE { drop_function(mut sh, to) }
+            if sh.c.names[to.to_u64()].func != NONE && !drop_function(mut sh, to) { st = 1 }
             continue
         }
         if !unset_var(mut sh, to) { st = 1 }
@@ -814,9 +906,14 @@ pub fn subscript_text(mut sh: Sh, k: [u8]) -> std.bytes.Bytes needs { Sys } {
     b
 }
 
-priv fn drop_function(mut sh: Sh, id: u32) {
+/// False for a read-only function, after a message.
+priv fn drop_function(mut sh: Sh, id: u32) -> bool needs { Sys } {
     let old = sh.c.names[id.to_u64()].func
-    if old == NONE { return }
+    if old == NONE { return true }
+    if (sh.funcs[old.to_u64()].flags & 2) != 0 {
+        flush_err_name(mut sh, "unset: ", id, ": cannot unset: readonly function")
+        return false
+    }
     if sh.virt != 0 {
         let v = NO_VAR
         v.flags = old
@@ -824,7 +921,13 @@ priv fn drop_function(mut sh: Sh, id: u32) {
     }
     if (sh.funcs[old.to_u64()].flags & 1) != 0 { sh.env_old = true }
     sh.c.names[id.to_u64()].func = NONE
-    if sh.virt == 0 { sh.funcs[old.to_u64()].flags = 0 }
+    if sh.virt == 0 {
+        off_the_shelf(mut sh, old.to_u64())
+        sh.funcs[old.to_u64()].flags = 0
+        sh.funcs[old.to_u64()].node = NONE
+        sh.func_free.push(old)
+    }
+    true
 }
 
 /// `local a=(1 2) n=${#a[@]}`: a list is assigned as soon as it is reached, with the options in front of it, and the
@@ -841,7 +944,7 @@ priv fn declare_list(mut sh: Sh, node: u32) needs { Sys } {
         let a = arg(sh, i)
         for k in 1..a.len() {
             let bit: u32 = match a[k] { 'a' => F_ARR, 'A' => F_ASSOC, 'i' => F_INT, 'l' => F_LOWER, 'u' => F_UPPER, _ => 0 }
-            if a[k] == 'g' { global = true }
+            if a[k] == 'g' { global = a[0] == '-' }
             if a[0] == '-' { on |= bit } else { off |= bit }
         }
         i += 1
@@ -879,7 +982,9 @@ pub fn assign_word(mut sh: Sh, w: u32) needs { Sys } {
     }
     if (sh.c.at(a) & AF_ADD) != 0 { sh.tmp.push_byte('+') }
     sh.tmp.push_byte('=')
+    sh.joins = true
     expand_text(mut sh, sh.c.at(a + 3))
+    sh.joins = false
     if sh.jump != 0 { return }
     sh.args.push(Span { at, len: sh.tmp.len() - at })
 }
@@ -926,7 +1031,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
                 unexport = true
                 continue
             }
-            if bit != 0 && !(export_ || (readonly_ && bit != F_ARR && bit != F_ASSOC)) {
+            if bit != 0 && !((export_ && bit != F_ARR && bit != F_ASSOC) || (readonly_ && bit != F_ARR && bit != F_ASSOC)) {
                 if minus { on |= bit } else { off |= bit }
                 continue
             }
@@ -942,7 +1047,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
                     funcs = true
                     names_only = true
                 }
-                'g' => global = true
+                'g' => global = minus
                 't' => trace = true
                 'I' => {}
                 _ => {
@@ -963,10 +1068,23 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
         }
         return 1
     }
+    if funcs && sh.o.posix && (export_ || readonly_) && i >= sh.args.len() {
+        let bit: u32 = if export_ { 1 } else { 2 }
+        let ids: Vec<u32> = []
+        for k in 0..sh.c.names.len() { if sh.c.names[k].func != NONE && (sh.funcs[sh.c.names[k].func.to_u64()].flags & bit) != 0 { ids.push(k.to_u32()) } }
+        sort_names(sh, mut ids)
+        for id in ids {
+            sh.out.push_str(cmd)
+            sh.out.push_str(" -f ")
+            sh.out.push_bytes(sh.c.name(id))
+            sh.out.push_byte('\n')
+        }
+        return 0
+    }
     if funcs { return declare_functions(mut sh, i, on, unexport, names_only, print || (!export_ && !readonly_ && on & (F_RO | F_EXPORT) == 0), print) }
     if i >= sh.args.len() {
         if local { return list_locals(mut sh) }
-        return list_declared(mut sh, on, print || on != 0)
+        return list_declared(mut sh, on, print || on != 0, if sh.o.posix && (export_ || readonly_) { cmd } else { "" })
     }
     if print && !export_ && !readonly_ {
         let st: i32 = 0
@@ -991,7 +1109,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
     }
     let st: i32 = 0
     while i < sh.args.len() {
-        if !declare_one(mut sh, i, cmd, on, off, unexport, (local || (sh.depth > 0 && !global && !export_ && !readonly_)), global) { st = 1 }
+        if !declare_one(mut sh, i, cmd, on, off, unexport, sh.depth > 0 && !global && !export_ && !readonly_, global) { st = 1 }
         if sh.jump != 0 { return if sh.status != 0 { sh.status } else { 1 } }
         i += 1
     }
@@ -1020,6 +1138,10 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
             eq = if close == 0 { b.len() } else { close + 1 }
         }
         add = eq + 1 < b.len() && b[eq] == '+' && b[eq + 1] == '='
+        if b.len() == 1 && b[0] == '-' && std.bytes.eq(cmd, "local") {
+            local_options(mut sh)
+            return true
+        }
         let bad = !is_name(b[0..name_end]) || (eq < b.len() && b[eq] != '=' && !add) || (eq > name_end && (std.bytes.eq(cmd, "readonly") || std.bytes.eq(cmd, "export")))
         if bad {
             let shown = if eq > name_end { bytes_of(b[0..eq]) } else { t.clone() }
@@ -1029,44 +1151,127 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
     }
     let id = sh.c.intern(t.view_of()[0..name_end])
     grow_vars(mut sh)
+    if local && ((on | off) & F_REF) == 0 && (sh.vars[id.to_u64()].flags & (F_REF | F_LOCAL)) == F_REF | F_LOCAL && sh.vars[id.to_u64()].depth == sh.depth {
+        // Through a reference that the function has declared itself: the variable that it leads to becomes the function's own.
+        let to = target(mut sh, id)
+        if to != NONE { id = to }
+    }
     if local {
-        if (sh.vars[id.to_u64()].flags & F_RO) != 0 && !((sh.vars[id.to_u64()].flags & F_LOCAL) != 0 && sh.vars[id.to_u64()].depth == sh.depth) {
-            // A read-only variable can't be hidden.
-            complain_name(mut sh, id, ": readonly variable")
+        if (sh.vars[id.to_u64()].flags & F_RO) != 0 && ((sh.vars[id.to_u64()].flags & F_LOCAL) == 0 || sh.vars[id.to_u64()].depth == 0) {
+            // A global read-only variable can't be hidden. One that belongs to a function can.
+            if node != NONE { complain_name(mut sh, id, ": readonly variable") } else { flush_err_name(mut sh, join_str(cmd, ": "), id, ": readonly variable") }
             return false
         }
-        let temp = (sh.vars[id.to_u64()].flags & F_TEMP) != 0
+        if (on & F_REF) != 0 && node == NONE && eq < t.len() {
+            // A name that isn't one is refused before there is a local variable.
+            let v = t.view_of()[eq + (if add { 2u64 } else { 1u64 })..]
+            if v.len() == 0 {
+                // Nothing makes a local variable all the same, but no reference.
+                make_local(mut sh, id)
+                touch(mut sh, id, true)
+                sh.vars[id.to_u64()].flags |= F_DECL | (on & F_RO)
+                complain_at(mut sh, cmd, b"`", "': not a valid identifier")
+                return false
+            }
+            if !is_name(v[0..std.bytes.find_byte(v, 0, v.len(), '[')]) { return declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add) }
+        }
+        let was = sh.vars[id.to_u64()]
+        let own = (was.flags & F_TEMP) != 0 || ((was.flags & F_LOCAL) != 0 && was.depth == sh.depth && was.val.tag != TAG_UNSET)
         make_local(mut sh, id)
-        if temp && (on & (F_ARR | F_ASSOC)) != 0 && (sh.vars[id.to_u64()].flags & (F_ARR | F_ASSOC)) == 0 {
+        if own && !sh.o.localvar_inherit && (on & (F_ARR | F_ASSOC)) != 0 && (sh.vars[id.to_u64()].flags & (F_ARR | F_ASSOC)) == 0 {
             // As an array it begins empty.
             touch(mut sh, id, true)
             let old = sh.vars[id.to_u64()].val
             sh.heap.drop(old)
             sh.vars[id.to_u64()].val = UNSET
+            sh.vars[id.to_u64()].flags |= F_FILLED
         }
     }
     // -g reaches past the locals that hide the global variable.
     let hidden = NONE.to_u64()
+    let apart = NONE.to_u64()
     if global && sh.depth > 0 {
         for k in 0..sh.saves.len() {
-            if sh.saves[k].kind == SV_LOCAL && sh.saves[k].id == id {
+            if sh.saves[k].kind == SV_SELF && sh.saves[k].id == id {
+                // It has a number of its own already.
+                apart = sh.saves[k].at.to_u64()
+                break
+            }
+            if (sh.saves[k].kind == SV_LOCAL || sh.saves[k].kind == SV_TEMP) && sh.saves[k].id == id {
                 hidden = k
                 break
             }
         }
+        if apart != NONE.to_u64() {
+            touch(mut sh, apart.to_u32(), true)
+            let x = sh.vars[apart]
+            sh.vars[apart] = sh.vars[id.to_u64()]
+            sh.vars[id.to_u64()] = x
+        }
+        // `declare -g x[1]=..` goes to the variable that is seen here. So bash has it.
+        if hidden != NONE.to_u64() && eq < t.len() && node == NONE && eq > name_end && (on & (F_ARR | F_ASSOC)) == 0 && (sh.saves[hidden].var.flags & F_ARR) != 0 { hidden = NONE.to_u64() }
+        if hidden != NONE.to_u64() && eq < t.len() && node == NONE && eq == name_end && (on & (F_ARR | F_ASSOC)) == 0 && (sh.saves[hidden].var.flags & F_ARR) != 0 {
+            // A plain value for a global array becomes element 0 of the variable that is seen here, read-only or not, and only the
+            // attributes go to the global one. So bash has it.
+            touch(mut sh, id, true)
+            let f = sh.vars[id.to_u64()].flags
+            let x = sh.heap.make(t.view_of()[eq + (if add { 2 } else { 1 })..])
+            if add {
+                let old = elem_zero(sh, id)
+                x = added(mut sh, f, old, x)
+            }
+            x = shaped(mut sh, f, x)
+            if (f & F_ARR) == 0 {
+                drop_var(mut sh, sh.vars[id.to_u64()])
+                sh.vars[id.to_u64()].val = UNSET
+                sh.vars[id.to_u64()].arr = arr_new(mut sh)
+                sh.vars[id.to_u64()].flags = (f & ~F_ASSOC) | F_ARR
+            }
+            arr_set(mut sh, id, 0, x)
+            touch_entry(mut sh, hidden)
+            sh.saves[hidden].var.flags = (sh.saves[hidden].var.flags & ~off) | (on & (F_EXPORT | F_RO | F_INT | F_LOWER | F_UPPER))
+            sh.env_old = true
+            return !sh.aerr
+        }
         if hidden != NONE.to_u64() {
+            touch_entry(mut sh, hidden)
             let x = sh.saves[hidden].var
             sh.saves[hidden].var = sh.vars[id.to_u64()]
             sh.vars[id.to_u64()] = x
         }
     }
-    let ok = declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add)
+    let mine = local || (sh.vars[id.to_u64()].flags & (F_DECL | F_KEPT)) != 0
+    // `export r=..` through a reference: the same variable as with `r=..`.
+    let to = if !local && !global && eq < t.len() && (on & F_REF) == 0 && (sh.vars[id.to_u64()].flags & F_REF) != 0 { target(mut sh, id) } else { NONE }
+    let k = if to == NONE { NONE } else { older(sh, id, to) }
+    if k != NONE { trade(mut sh, to, k) }
+    let f = sh.vars[id.to_u64()].flags
+    // With -g a list for the other kind of array ends only the command, not the line.
+    let clash = if !global || sh.depth == 0 || node == NONE { "" } else if (on & F_ASSOC) != 0 && (f & F_ARR) != 0 { ": cannot convert indexed to associative array" } else if (on & F_ARR) != 0 && (f & F_ASSOC) != 0 { ": cannot convert associative to indexed array" } else { "" }
+    let ok = clash.len() == 0
+    if ok { ok = declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add) } else { flush_err_name(mut sh, join_str(cmd, ": "), id, clash) }
+    if k != NONE { trade(mut sh, to, k) }
+    if (ok || ((std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly")) && (sh.vars[id.to_u64()].flags & F_RO) != 0)) && (on & (F_EXPORT | F_RO)) != 0 && !global && !unexport { keep_temp(mut sh, id, mine, std.bytes.eq(cmd, "declare") || std.bytes.eq(cmd, "typeset")) }
+    // `x=1 f`, and f says `export -n x`: that doesn't make it f's own.
+    if !mine && !global && (sh.vars[id.to_u64()].flags & F_TEMP) != 0 { sh.vars[id.to_u64()].flags &= ~F_DECL }
+    if apart != NONE.to_u64() {
+        let x = sh.vars[apart]
+        sh.vars[apart] = sh.vars[id.to_u64()]
+        sh.vars[id.to_u64()] = x
+    }
     if hidden != NONE.to_u64() {
         let x = sh.saves[hidden].var
         sh.saves[hidden].var = sh.vars[id.to_u64()]
         sh.vars[id.to_u64()] = x
     }
     ok
+}
+
+priv fn complain_circle(mut sh: Sh, id: u32) needs { Sys } {
+    let m = bytes_of(b"warning: ")
+    m.push_bytes(sh.c.name(id))
+    m.push_str(": circular name reference")
+    complain(mut sh, m)
 }
 
 priv fn list_error(mut sh: Sh, cmd: str, id: u32, what: str, list: bool) needs { Sys } {
@@ -1081,13 +1286,21 @@ priv fn list_error(mut sh: Sh, cmd: str, id: u32, what: str, list: bool) needs {
 priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, unexport: bool, node: u32, t: std.bytes.Bytes, name_end: u64, eq: u64, add: bool) -> bool needs { Sys } {
     let has_value = node != NONE || eq < t.len()
     // `readonly -a x` without a value makes no array.
-    let on = (if !has_value && std.bytes.eq(cmd, "readonly") { asked & ~(F_ARR | F_ASSOC) } else { asked }) | (if sh.o.allexport && !unexport { F_EXPORT } else { 0 })
+    let bare = !has_value && (std.bytes.eq(cmd, "readonly") || std.bytes.eq(cmd, "export"))
+    // `set -a` leaves arrays alone.
+    let list = node != NONE || (asked & (F_ARR | F_ASSOC)) != 0 || (eq > name_end && name_end < t.len()) || sh.vars[name.to_u64()].arr != NONE
+    let on = (if bare { asked & ~(F_ARR | F_ASSOC) } else { asked }) | (if sh.o.allexport && !unexport && !list && (has_value || (off & F_EXPORT) == 0) && (has_value || sh.depth == 0 || (asked & F_EXPORT) != 0 || std.bytes.eq(cmd, "readonly")) { F_EXPORT } else { 0 })
     let from = eq + (if add { 2 } else { 1 })
     if (on & F_REF) != 0 {
+        if ((on | sh.vars[name.to_u64()].flags) & F_EXPORT) != 0 { sh.env_old = true }
         let was = sh.vars[name.to_u64()]
         if node != NONE || (eq > name_end && name_end < t.len()) || was.arr != NONE {
             let m = if node != NONE { bytes_of(sh.c.name(name)) } else { bytes_of(t.view_of()[0..eq]) }
             complain_at(mut sh, cmd, m, ": reference variable cannot be an array")
+            return false
+        }
+        if has_value && from >= t.len() {
+            complain_at(mut sh, cmd, b"`", "': not a valid identifier")
             return false
         }
         if !has_value && was.val.tag != TAG_UNSET && (was.flags & F_REF) == 0 && (was.val.tag < TAG_BIG || !is_name(sh.heap.view(was.val))) {
@@ -1095,6 +1308,12 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
             let b = bytes_of(b"`")
             push_val(mut b, sh.heap, was.val)
             complain_at(mut sh, cmd, b, "': invalid variable name for name reference")
+            return false
+        }
+        let same = has_value && std.bytes.eq(t.view_of()[from..], sh.c.name(name))
+        if (was.flags & F_RO) != 0 && (has_value || (was.flags & F_REF) != 0) && !(same && sh.depth == 0) {
+            if same { complain_at(mut sh, cmd, bytes_of(join_bytes(b"warning: ", sh.c.name(name))), ": circular name reference") }
+            if has_value { complain_at(mut sh, cmd, sh.c.name(name), ": readonly variable") }
             return false
         }
         if has_value {
@@ -1105,23 +1324,37 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
                 return false
             }
             if std.bytes.eq(v, sh.c.name(name)) {
-                complain_name(mut sh, name, ": nameref variable self references not allowed")
-                return false
+                if sh.depth == 0 {
+                    let m = join_text(cmd, ": ")
+                    m.push_bytes(v)
+                    m.push_str(": nameref variable self references not allowed")
+                    complain(mut sh, m)
+                    return false
+                }
+                // In a function it leads past the local to the global variable, with a warning.
+                let m = join_text(cmd, ": warning: ")
+                m.push_bytes(v)
+                m.push_str(": circular name reference")
+                complain(mut sh, m)
+                complain_circle(mut sh, name)
+                if (sh.vars[name.to_u64()].flags & F_LOCAL) != 0 { keep_apart(mut sh, name) }
             }
             touch(mut sh, name, false)
-            sh.vars[name.to_u64()].flags |= F_REF | F_DECL | (on & F_EXPORT)
+            sh.vars[name.to_u64()].flags |= F_REF | F_DECL | (on & (F_EXPORT | F_RO))
             let old = sh.vars[name.to_u64()].val
             sh.heap.drop(old)
             sh.vars[name.to_u64()].val = sh.heap.make(v)
         } else {
             touch(mut sh, name, true)
-            sh.vars[name.to_u64()].flags |= F_REF | F_DECL | (on & F_EXPORT)
+            sh.vars[name.to_u64()].flags |= F_REF | F_DECL | (on & (F_EXPORT | F_RO))
         }
         return true
     }
     if (off & F_REF) != 0 {
+        if (sh.vars[name.to_u64()].flags & F_RO) != 0 { return sh.depth > 0 }
         touch(mut sh, name, true)
         sh.vars[name.to_u64()].flags &= ~F_REF
+        sh.env_old = true
         return true
     }
     let id = target(mut sh, name)
@@ -1139,7 +1372,13 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
             return false
         }
         if std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly") {
-            complain_name(mut sh, id, ": readonly variable")
+            if std.bytes.eq(cmd, "export") && !unexport && (f & F_EXPORT) == 0 {
+                // It keeps its value and is for programs from now on all the same.
+                touch(mut sh, id, true)
+                sh.vars[id.to_u64()].flags |= F_EXPORT
+                sh.env_old = true
+            }
+            deny(mut sh, id)
             let _ = special_end(mut sh, 1)
         } else { complain(mut sh, m) }
         return false
@@ -1150,11 +1389,16 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
     }
     if (on & F_ARR) != 0 && (f & F_ASSOC) != 0 {
         list_error(mut sh, cmd, id, ": cannot convert associative to indexed array", node != NONE)
+        // `readonly` does its part all the same.
+        if std.bytes.eq(cmd, "readonly") && node == NONE {
+            touch(mut sh, id, true)
+            sh.vars[id.to_u64()].flags |= F_RO
+        }
         return false
     }
     touch(mut sh, id, true)
     let subscripted = eq > name_end && name_end < t.len()
-    if (on & (F_ARR | F_ASSOC)) != 0 || (subscripted && has_value) || (node != NONE) { to_array(mut sh, id, (on & F_ASSOC) != 0 || (f & F_ASSOC) != 0) }
+    if (on & (F_ARR | F_ASSOC)) != 0 || (subscripted && has_value) || (node != NONE) { make_array(mut sh, id, (on & F_ASSOC) != 0 || (f & F_ASSOC) != 0, true) }
     let bits = on & (F_INT | F_LOWER | F_UPPER | F_EXPORT)
     sh.vars[id.to_u64()].flags = (sh.vars[id.to_u64()].flags & ~(off & ~F_ARR & ~F_ASSOC)) | bits | F_DECL
     if (bits & F_LOWER) != 0 { sh.vars[id.to_u64()].flags &= ~F_UPPER }
@@ -1174,6 +1418,7 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
     }
     if subscripted && has_value && node == NONE && eq - 1 == name_end + 1 {
         complain(mut sh, join_bytes(t.view_of()[0..eq], b": bad array subscript"))
+        end_if_strict(mut sh)
         return false
     }
     let ok = true
@@ -1182,6 +1427,12 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
         let was = sh.where
         sh.where = NONE
         ok = assign_list(mut sh, id, sh.c.at(node + 3), add)
+        sh.where = was
+    } else if has_value && !subscripted && t.len() > from + 1 && t.byte(from) == '(' && t.byte(t.len() - 1) == ')' && (sh.vars[id.to_u64()].flags & (F_ARR | F_ASSOC)) != 0 {
+        // The text of a list, as `declare -p` writes it, is one for an array.
+        let was = sh.where
+        sh.where = NONE
+        ok = assign_quoted(mut sh, id, t.view_of()[from + 1..t.len() - 1], add)
         sh.where = was
     } else if has_value {
         let v = sh.heap.make(t.view_of()[from..])
@@ -1194,6 +1445,7 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
             }
             ok = arr_set_key(mut sh, id, k, v)
         } else {
+            if sh.o.xtrace && (std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly")) { trace_value(mut sh, id, add, t.view_of()[from..]) }
             if add { v = added(mut sh, sh.vars[id.to_u64()].flags, elem_zero(sh, id), v) }
             ok = set_val(mut sh, id, v)
         }
@@ -1203,10 +1455,12 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
         }
     }
     if (on & F_RO) != 0 { sh.vars[id.to_u64()].flags |= F_RO }
+    if unexport { sh.vars[id.to_u64()].flags &= ~F_EXPORT }
     ok
 }
 
-priv fn list_declared(mut sh: Sh, mask: u32, full: bool) -> i32 needs { Sys } {
+/// `as_cmd`: in POSIX mode `export` and `readonly` write themselves instead of `declare`, and only the letter of a list.
+priv fn list_declared(mut sh: Sh, mask: u32, full: bool, as_cmd: str) -> i32 needs { Sys } {
     if !full {
         list_vars(mut sh)
         return if sh.funcs.len() > 0 { list_functions(mut sh, false, 0, false) } else { 0 }
@@ -1229,7 +1483,15 @@ priv fn list_declared(mut sh: Sh, mask: u32, full: bool) -> i32 needs { Sys } {
         }
         let at = sh.tmp.len()
         declare_text(mut sh, id)
-        sh.out.push_bytes(sh.tmp.view_of()[at..])
+        let from = at
+        if as_cmd.len() > 0 {
+            // Behind `declare -letters `.
+            from = std.bytes.find_byte(sh.tmp, at + 8, sh.tmp.len(), ' ') + 1
+            let f = sh.vars[id.to_u64()].flags | (if is_dyn_array(id) { F_ARR } else { 0 })
+            sh.out.push_str(as_cmd)
+            sh.out.push_str(if (f & F_ASSOC) != 0 { " -A " } else if (f & F_ARR) != 0 { " -a " } else { " " })
+        }
+        sh.out.push_bytes(sh.tmp.view_of()[from..])
         sh.out.push_byte('\n')
         sh.tmp.truncate(at)
     }
@@ -1241,6 +1503,7 @@ priv fn list_locals(mut sh: Sh) -> i32 needs { Sys } {
     let ids: Vec<u32> = []
     for i in 0..sh.vars.len() { if (sh.vars[i].flags & F_LOCAL) != 0 && sh.vars[i].depth == sh.depth && (sh.vars[i].val.tag != TAG_UNSET || sh.vars[i].arr != NONE) { ids.push(i.to_u32()) } }
     sort_names(sh, mut ids)
+    for s in sh.saves { if s.kind == SV_OPTIONS && s.var.depth == sh.depth { sh.out.push_str("local -\n") } }
     for id in ids {
         let at = sh.tmp.len()
         declare_text(mut sh, id)
@@ -1266,6 +1529,7 @@ priv fn declare_functions(mut sh: Sh, first: u64, on: u32, unexport: bool, names
             continue
         }
         let k = sh.c.names[id.to_u64()].func.to_u64()
+        if sh.virt != 0 && (unexport || (on & (F_EXPORT | F_RO | F_TRACED)) != 0) { k = own_function(mut sh, id) }
         if unexport { sh.funcs[k].flags &= 0xfffffffe } else if (on & F_EXPORT) != 0 { sh.funcs[k].flags |= 1 } else if (on & F_RO) != 0 { sh.funcs[k].flags |= 2 } else if (on & F_TRACED) != 0 { sh.funcs[k].flags |= 4 } else if names_only && shown {
             function_name(mut sh, id, true)
         } else if names_only {
@@ -1286,6 +1550,18 @@ priv fn declare_functions(mut sh: Sh, first: u64, on: u32, unexport: bool, names
         sh.env_old = true
     }
     st
+}
+
+/// In a subshell without a process a function gets its attributes on a copy, and the old one comes back at the end.
+priv fn own_function(mut sh: Sh, id: u32) -> u64 {
+    let old = sh.c.names[id.to_u64()].func
+    let v = NO_VAR
+    v.flags = old
+    sh.saves.push(Save { kind: SV_FUNC, id, var: v, at: 0 })
+    sh.env_old = true
+    sh.funcs.push(sh.funcs[old.to_u64()])
+    sh.c.names[id.to_u64()].func = (sh.funcs.len() - 1).to_u32()
+    sh.funcs.len() - 1
 }
 
 /// `declare -fx name`. Without `always` only for a function that has such a letter.
@@ -1475,6 +1751,32 @@ priv fn text_begins(mut sh: Sh) -> bool {
     true
 }
 
+/// An expansion or a mistake that ends the script ends the functions on its way out, but only as far as the outermost `eval` or sourced file. There the
+/// EXIT trap runs, and still sees the variables, arguments and files of what is around that.
+priv fn text_over(mut sh: Sh, quiet: u32) needs { Sys } {
+    if sh.inside == 1 && sh.jump == J_EXIT && !sh.by_e && ends_here(sh) { leave_shell(mut sh, sh.status) }
+    if sh.inside > 0 { sh.inside -= 1 }
+    sh.text_quiet = quiet
+    sh.err_quiet = 0
+}
+
+/// Where the failure of `eval` or of a sourced file is tested, the ERR trap is put away until its end. One that is set in there works.
+priv fn err_aside(mut sh: Sh) -> u32 {
+    if sh.quiet == 0 || !sh.err_trap { return NONE }
+    let t = sh.traps[TR_ERR]
+    sh.traps[TR_ERR] = NONE
+    sh.err_trap = false
+    t
+}
+
+priv fn err_again(mut sh: Sh, t: u32) {
+    if t == NONE { return }
+    if sh.traps.len() == 0 { sh.traps = Vec.filled(68, NONE) }
+    if sh.traps[TR_ERR] != NONE { sh.trap_free.push(sh.traps[TR_ERR]) }
+    sh.traps[TR_ERR] = t
+    sh.err_trap = true
+}
+
 priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 } else if i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
@@ -1492,7 +1794,14 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.left = false
     sh.lower = false
     let first = text_begins(mut sh)
+    sh.level_x += 1
+    let quiet = std.mem.replace(mut sh.text_quiet, sh.quiet)
+    sh.inside += 1
+    let err = err_aside(mut sh)
     run_text(mut sh, move t, line, "eval")
+    text_over(mut sh, quiet)
+    err_again(mut sh, err)
+    sh.level_x -= 1
     if first { sh.text_moved = NO_TEXT }
     if sh.jump == 0 { sh.line = line }
     sh.status
@@ -1513,10 +1822,15 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let name = bytes_of(arg(sh, i))
     let path = name.clone()
     if std.bytes.find_byte(name, 0, name.len(), '/') == name.len() && (sh.o.plain >> 54 & 1) != 0 {
-        if search_path(mut sh, name, true) is .Some(p) { path = p.clone() } else if search_file(mut sh, name) is .Some(p) { path = p.clone() }
+        if search_path(mut sh, name, true) is .Some(p) { path = p.clone() } else if search_file(mut sh, name) is .Some(p) { path = p.clone() } else if sh.o.posix {
+            // There the current folder isn't searched as well.
+            complain_at(mut sh, cmd, name, ": file not found")
+            return if sh.mild { 1 } else { special_end(mut sh, 1) }
+        }
     }
     settle(mut sh)
-    let fd = open_at(path, 0)
+    let fd = open_wait(mut sh, path, 0)
+    if sh.jump != 0 { return sh.status }
     if fd < 0 || stat_fd(fd).kind() == 0x4000 {
         if fd >= 0 {
             close_fd(fd)
@@ -1525,10 +1839,16 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && !sh.o.posix {
             special_trap(mut sh, 66)
         }
-        return special_end(mut sh, 1)
+        if sh.by_builtin && sh.o.errexit && !sh.interactive && sh.jump == 0 { sh.jump = J_EXIT }
+        return if sh.mild { 1 } else { special_end(mut sh, 1) }
     }
     let t = whole_file(fd)
     close_fd(fd)
+    let nl = std.bytes.find_byte(t, 0, if t.len() < 80 { t.len() } else { 80 }, '\n')
+    if std.bytes.find_byte(t, 0, nl, 0) < nl {
+        complain_at(mut sh, cmd, path, ": cannot execute binary file")
+        return 126
+    }
     let at = sh.pos_at
     let n = sh.pos_n
     let own = sh.pos_own
@@ -1542,20 +1862,50 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     let source = sh.source
     let line = sh.line
-    sh.sources.push(path.clone())
-    sh.frames.push(Frame { func: NONE, line, source: (sh.sources.len() - 1).to_u32() })
-    sh.source = (sh.sources.len() - 1).to_u32()
+    // A file that is read again and again needs its name only once.
+    let place = sh.sources.len()
+    for back in 1..(if place < 1000 { place } else { 1000u64 }) { if std.bytes.eq(sh.sources[sh.sources.len() - back], path) { place = sh.sources.len() - back } }
+    if place == sh.sources.len() { sh.sources.push(path.clone()) }
+    sh.frames.push(Frame { func: NONE, line, source: place.to_u32() })
+    sh.source = place.to_u32()
     sh.sourced += 1
     sh.status = 0
+    sh.left = false
     sh.lower = false
     let first = text_begins(mut sh)
+    sh.level_x += 1
+    // Like a function, the file doesn't have the DEBUG trap unless `set -T` says so, or it sets one itself.
+    let debug = sh.debug
+    if !sh.o.functrace { sh.debug = false }
+    let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
+    let quiet = std.mem.replace(mut sh.text_quiet, sh.quiet)
+    sh.inside += 1
+    let err = err_aside(mut sh)
     run_text(mut sh, move t, 1, "")
+    text_over(mut sh, quiet)
+    err_again(mut sh, err)
+    sh.level_x -= 1
     if first { sh.text_moved = NO_TEXT }
     sh.sourced -= 1
-    if sh.jump == J_RETURN { sh.jump = 0 }
+    let now = sh.status
+    if sh.jump == J_RETURN {
+        sh.jump = 0
+        sh.status = sh.ret_was
+    }
     sh.source = source
     sh.line = line
     sh.frames.truncate(sh.frames.len() - 1)
+    if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && sh.jump == 0 {
+        // $BASH_COMMAND is the command that read the file.
+        sh.cmd_node = shown.0
+        sh.cmd_part = shown.1
+        sh.cmd_unit = shown.2
+        sh.cmd_at = shown.3
+        sh.cmd_len = shown.4
+        special_trap(mut sh, 66)
+    }
+    if sh.jump == 0 { sh.status = now }
+    // The RETURN trap has still seen the file's parameters.
     if given {
         if sh.pos_own { for v in sh.pos { sh.heap.drop(v) } }
         sh.pos = move vals
@@ -1563,16 +1913,17 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         sh.pos_n = n
         sh.pos_own = own
     }
-    if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && sh.jump == 0 { special_trap(mut sh, 66) }
+    if debug && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE { sh.debug = true }
     sh.status
 }
 priv fn search_file(mut sh: Sh, name: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
     let list = std.bytes.Bytes.new()
     push_val(mut list, sh.heap, sh.vars[V_PATH.to_u64()].val)
     let i: u64 = 0
-    while i < list.len() {
+    while i <= list.len() {
         let e = std.bytes.find_byte(list, i, list.len(), ':')
         let p = bytes_of(list.view_of()[i..e])
+        if p.len() == 0 { p.push_byte('.') }
         p.push_byte('/')
         p.push_bytes(name)
         if stat_path(p, true).kind() == 0x8000 { return .Some(move p) }
@@ -1603,8 +1954,13 @@ priv fn builtin_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
     if i >= sh.args.len() { return 0 }
     let was = sh.tame
-    sh.tame = true
+    // bash is lenient with a special builtin behind this word too, but not with those that run a text.
+    let text = false
+    for w in [".", "source", "eval"] { if std.bytes.eq(arg(sh, i), w) { text = true } }
+    sh.tame = sh.tame || !text
+    let by = std.mem.replace(mut sh.by_builtin, true)
     let st = run_words(mut sh, i, tail, true)
+    sh.by_builtin = by
     sh.tame = was
     st
 }
@@ -1638,8 +1994,9 @@ priv fn command_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
 }
 
 /// The end of a script in POSIX mode, by the wrong use of a special builtin. Answers the exit code.
-pub fn special_end(mut sh: Sh, code: i32) -> i32 {
-    if sh.o.posix && !sh.interactive && !sh.tame && sh.jump == 0 { sh.jump = J_EXIT }
+pub fn special_end(mut sh: Sh, code: i32) -> i32 needs { Sys } {
+    // Where a failure is tested, wrong usage (2) is one like any other. A file that isn't there or a read-only name isn't.
+    if sh.o.posix && (code != 2 || (sh.quiet == 0 && !sh.err_trap)) && !sh.interactive && !sh.tame && sh.jump == 0 { end_script(mut sh, code, code == 1) }
     code
 }
 
@@ -1686,7 +2043,8 @@ priv fn describe(mut sh: Sh, k: u64, how: u8, cmd: str) -> bool needs { Sys } {
         sh.out.push_str(if how == 't' { "builtin\n" } else if full { if is_special(n.builtin) && sh.o.posix { " is a special shell builtin\n" } else { " is a shell builtin\n" } } else { "\n" })
         return true
     }
-    let hashed = n.path != NONE && sh.paths[n.path.to_u64()].len() > 0 && sh.hits[n.path.to_u64()] != NONE
+    let hashed = known_path(sh, id) != NONE
+    if hashed { seen_path(mut sh, known_path(sh, id)) }
     let p: Option<std.bytes.Bytes> = if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { if stat_path(t, true).kind() == 0x8000 && may_run(t) { Option.Some(t.clone()) } else { .None } } else if hashed { Option.Some(sh.paths[n.path.to_u64()].clone()) } else { search_path(mut sh, t, true) }
     if p is .Some(f) {
         if how == 't' { sh.out.push_str("file") } else if full {
@@ -1775,9 +2133,10 @@ priv fn type_all(mut sh: Sh, first: u64, f: std.bytes.Bytes) -> i32 needs { Sys 
         let list = std.bytes.Bytes.new()
         push_val(mut list, sh.heap, sh.vars[V_PATH.to_u64()].val)
         let i: u64 = 0
-        while i < list.len() {
+        while i <= list.len() {
             let e = std.bytes.find_byte(list, i, list.len(), ':')
             let p = bytes_of(list.view_of()[i..e])
+            if p.len() == 0 { p.push_byte('.') }
             p.push_byte('/')
             p.push_bytes(t)
             i = e + 1
@@ -1800,23 +2159,62 @@ priv fn type_all(mut sh: Sh, first: u64, f: std.bytes.Bytes) -> i32 needs { Sys 
     st
 }
 
+/// bash counts every look into its table.
+priv fn seen_path(mut sh: Sh, at: u32) { if at.to_u64() >= sh.paths_at { sh.hits[at.to_u64()] += 1 } }
+
+/// `hash -l`: a line that could be read again.
+priv fn hash_line(mut sh: Sh, id: u32) {
+    sh.out.push_str("builtin hash -p ")
+    sh.out.push_bytes(sh.paths[known_path(sh, id).to_u64()])
+    sh.out.push_byte(' ')
+    sh.out.push_bytes(sh.c.name(id))
+    sh.out.push_byte('\n')
+}
+
 priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let f = std.bytes.Bytes.new()
     let bad: u8 = 0
     let .Some(i) = letters(sh, am, b"rltdp", mut f, mut bad) else { return usage(mut sh, "hash", bad, "hash [-lr] [-p pathname] [-dt] [name ...]") }
-    if has(f, 'p') || has(f, 'd') || has(f, 'l') { return refuse(mut sh, "hash -p, -d and -l") }
-    if has(f, 'r') { for k in 0..sh.paths.len() { sh.paths[k].clear() } }
+    if !sh.o.hashall {
+        say(mut sh, "hash", "hashing disabled")
+        return 1
+    }
+    let need = if has(f, 'p') { 'p' } else if has(f, 'd') { 'd' } else if has(f, 't') { 't' } else { 0u8 }
+    if need != 0 && i >= sh.args.len() {
+        let o = bytes_of(b"-")
+        o.push_byte(need)
+        complain_at(mut sh, "hash", o, ": option requires an argument")
+        if need != 'p' { return 1 }
+        err_text(mut sh, b"hash: usage: hash [-lr] [-p pathname] [-dt] [name ...]\n")
+        return 2
+    }
+    if has(f, 'r') { forget_paths(mut sh) }
+    let given = std.bytes.Bytes.new()
+    if has(f, 'p') {
+        given.push_bytes(arg(sh, i))
+        i += 1
+        if stat_path(given, true).kind() == 0x4000 {
+            complain_at(mut sh, "hash", given, ": Is a directory")
+            return 1
+        }
+    }
     if i >= sh.args.len() {
         if has(f, 'r') { return 0 }
-        let some = false
-        for k in 0..sh.paths.len() { if sh.paths[k].len() > 0 && sh.hits[k] != NONE { some = true } }
-        if !some {
+        // bash goes through its table, whose places come from the names; what came later stands in front.
+        let known: Vec<(u32, u32)> = []
+        for k in 0..sh.c.names.len() { if known_path(sh, k.to_u32()) != NONE { known.push((key_hash(sh.c.name(k.to_u32())) & 255, k.to_u32())) } }
+        if known.len() == 0 {
             sh.out.push_str("hash: hash table empty\n")
             return 0
         }
-        sh.out.push_str("hits\tcommand\n")
-        for k in 0..sh.paths.len() {
-            if sh.paths[k].len() == 0 || sh.hits[k] == NONE { continue }
+        known.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if known_path(sh, a.1) > known_path(sh, b.1) { .Less } else { .Greater } }
+        if !has(f, 'l') { sh.out.push_str("hits\tcommand\n") }
+        for x in known {
+            if has(f, 'l') {
+                hash_line(mut sh, x.1)
+                continue
+            }
+            let k = known_path(sh, x.1).to_u64()
             let h = std.bytes.Bytes.new()
             h.push_u64(sh.hits[k].to_u64())
             for _ in h.len()..4 { sh.out.push_byte(' ') }
@@ -1832,17 +2230,39 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let t = bytes_of(arg(sh, k))
         let id = sh.c.intern(t)
         grow_vars(mut sh)
+        if has(f, 'p') {
+            if std.bytes.find_byte(t, 0, t.len(), '/') == t.len() { remember_path(mut sh, id, given.clone(), 0) }
+            continue
+        }
+        if has(f, 'd') {
+            if known_path(sh, id) != NONE {
+                remember_path(mut sh, id, std.bytes.Bytes.new(), 0)
+                continue
+            }
+            complain_at(mut sh, "hash", t, ": not found")
+            st = 1
+            continue
+        }
         if sh.c.names[id.to_u64()].builtin != 0 && !has(f, 't') { continue }
-        if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { continue }
+        if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() && !has(f, 't') { continue }
         if has(f, 't') {
-            let slot = sh.c.names[id.to_u64()].path
-            if slot != NONE && sh.paths[slot.to_u64()].len() > 0 && sh.hits[slot.to_u64()] != NONE {
+            let slot = known_path(sh, id)
+            if slot != NONE {
+                seen_path(mut sh, slot)
+                if has(f, 'l') {
+                    hash_line(mut sh, id)
+                    continue
+                }
+                if sh.args.len() > i + 1 {
+                    sh.out.push_bytes(t)
+                    sh.out.push_byte('\t')
+                }
                 sh.out.push_bytes(sh.paths[slot.to_u64()])
                 sh.out.push_byte('\n')
                 continue
             }
-        } else if find_program(mut sh, id) is .Some(_) {
-            sh.hits[sh.c.names[id.to_u64()].path.to_u64()] = 0
+        } else if find_program(mut sh, id) is .Some(p) {
+            remember_path(mut sh, id, move p, 0)
             continue
         }
         complain_at(mut sh, "hash", t, ": not found")
@@ -1851,7 +2271,17 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     st
 }
 
-priv fn caller(mut sh: Sh, am: u64) -> i32 {
+priv fn caller(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    if sh.args.len() > am + 1 {
+        let t = bytes_of(arg(sh, am + 1))
+        for ch in t.view_of() {
+            if !is_digit(ch) {
+                complain_at(mut sh, "caller", t, ": invalid number")
+                err_text(mut sh, b"caller: usage: caller [expr]\n")
+                return 2
+            }
+        }
+    }
     let n = if sh.args.len() > am + 1 { number_of(arg(sh, am + 1)).to_u64() } else { 0 }
     if sh.frames.len() == 0 && sh.args.len() == am + 1 {
         sh.out.push_str("0 NULL\n")
@@ -1881,11 +2311,12 @@ priv fn caller(mut sh: Sh, am: u64) -> i32 {
 
 /// Gets more input for `fd` into `sh.rbuf`, without taking it from other readers for good. False at the end.
 priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
+    if sh.virt != 0 && sh.catches && stat_fd(num(sh, fd)).kind() != 0x8000 && !go_real(mut sh) { return false }
     if sh.rfd != fd {
         sync_in(mut sh)
         sh.rfd = fd
-        let st = stat_fd(fd)
-        sh.rkind = if st.kind() == 0x8000 && Sys.sc3(SYS_LSEEK, fd, 0, 1) >= 0 { 1 } else if st.kind() == 0x1000 { 2 } else { 3 }
+        let st = stat_fd(num(sh, fd))
+        sh.rkind = if st.kind() == 0x8000 && Sys.sc3(SYS_LSEEK, num(sh, fd), 0, 1) >= 0 { 1 } else if st.kind() == 0x1000 { 2 } else { 3 }
         sh.rbuf.clear()
         sh.rpos = 0
     }
@@ -1894,27 +2325,33 @@ priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
     if sh.rkind == 1 {
         sh.rbuf.clear()
         sh.rpos = 0
-        return read_more(fd, mut sh.rbuf, 32768) > 0
+        return read_more(num(sh, fd), mut sh.rbuf, 32768) > 0
     }
     if sh.rkind == 2 {
         // Take what has been used, then look at what comes next: tee(2) copies without taking.
         sync_in(mut sh)
         sh.rfd = fd
         if sh.peek_r < 0 {
-            let p: [i32; 2] = [0; 2]
-            if Sys.sc_ints(SYS_PIPE2, mut p, O_CLOEXEC) == 0 {
-                sh.peek_r = p[0].to_i64()
-                sh.peek_w = p[1].to_i64()
+            let (from, to) = new_pipe()
+            if from >= 0 {
+                sh.peek_r = own(mut sh, from)
+                sh.peek_w = own(mut sh, to)
             }
         }
-        let n: i64 = -4
-        while n == -4 && (Sys.g_pending() == 0 || !has_traps(sh)) { n = Sys.sc4(SYS_TEE, fd, sh.peek_w, 65536, 0) }
-        if n == -4 && Sys.g_doomed() != 0 {
-            run_traps(mut sh)
-            return false
+        let n: i64 = 0
+        loop {
+            n = Sys.sc4(SYS_TEE, num(sh, fd), num(sh, sh.peek_w), 65536, 0)
+            if n != -4 { break }
+            if interrupted(mut sh) { return false }
+            // The trap may have read something else.
+            sh.rfd = fd
+            sh.rkind = 2
+            sh.rbuf.clear()
+            sh.rpos = 0
+            continue()
         }
         if n > 0 {
-            while sh.rbuf.len() < n.to_u64() { if read_more(sh.peek_r, mut sh.rbuf, n.to_u64() - sh.rbuf.len()) <= 0 { break } }
+            while sh.rbuf.len() < n.to_u64() { if read_more(num(sh, sh.peek_r), mut sh.rbuf, n.to_u64() - sh.rbuf.len()) <= 0 { break } }
             return true
         }
         if n == 0 { return false }
@@ -1923,7 +2360,7 @@ priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
     // Anything else gives one byte at a time.
     sh.rbuf.clear()
     sh.rpos = 0
-    if sh.console != 0 && st_of(fd) == sh.console {
+    if sh.console != 0 && st_of(num(sh, fd)) == sh.console {
         // Typed at a console that leaves echo and corrections to the shell: a line at a time.
         let line = std.bytes.Bytes.new()
         let got = type_line(mut sh, mut line, true)
@@ -1938,13 +2375,14 @@ priv fn fill(mut sh: Sh, fd: i64) -> bool needs { Sys } {
     }
     let one: [u8; 1] = [0]
     let r = loop {
-        let x = Sys.sc_read(SYS_READ, fd, mut one)
+        let x = Sys.sc_read(SYS_READ, num(sh, fd), mut one)
         // Ctrl+C at the prompt also ends `read`. A script's trap runs and `read` goes on.
-        if x == -4 && Sys.g_doomed() != 0 {
-            run_traps(mut sh)
-            return false
-        }
-        if x != -4 || (at_prompt(sh) && Sys.g_pending() != 0) { break x }
+        if x != -4 { break x }
+        if interrupted(mut sh) { return false }
+        sh.rfd = fd
+        sh.rkind = 3
+        sh.rbuf.clear()
+        sh.rpos = 0
         continue()
     }
     if r > 0 { sh.rbuf.push_byte(one[0]) }
@@ -2017,28 +2455,36 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 k = a.len()
                 match ch {
                     'a' => {
+                        if !is_name(v) {
+                            complain_at(mut sh, "read", bytes_of(join_bytes(b"`", v)), "': not a valid identifier")
+                            return 1
+                        }
                         array = sh.c.intern(v)
                         grow_vars(mut sh)
                     }
                     'd' => delim = if v.len() > 0 { v.byte(0) } else { 0 }
                     'n' | 'N' => {
-                        if !is_number(v) {
+                        let .Some(n) = count_of(v, 0x7fff_ffff) else {
                             complain_at(mut sh, "read", v, ": invalid number")
                             return 1
                         }
-                        limit = number_of(v)
+                        limit = n
                         exact = ch == 'N'
                     }
                     'p' => prompt = move v
                     't' => {
+                        if v.len() > 1 && v.byte(0) == '+' { v = bytes_of(v.view_of()[1..]) }
+                        if v.len() == 0 { v.push_byte('0') }
                         let dot = std.bytes.find_byte(v, 0, v.len(), '.')
-                        let bad = v.len() == 0
-                        for x in v.view_of() { if !is_digit(x) && x != '.' { bad = true } }
+                        let bad = false
+                        for x in 0..v.len() { if !is_digit(v.byte(x)) && x != dot { bad = true } }
                         if bad {
                             complain_at(mut sh, "read", v, ": invalid timeout specification")
                             return 1
                         }
-                        wait = number_of(v.view_of()[0..dot]) * 1000
+                        wait = number_of(v.view_of()[0..dot])
+                        // As long as anybody will wait.
+                        wait = (if wait > 100_000_000_000 { 100_000_000_000 } else { wait }) * 1000
                         let scale: i64 = 100
                         for x in dot + 1..(if dot + 4 < v.len() { dot + 4 } else { v.len() }) {
                             wait += (v.byte(x) - '0').to_i64() * scale
@@ -2047,9 +2493,10 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                         if wait == 0 && number_of(v) > 0 { wait = 1 }
                     }
                     'u' => {
-                        fd = number_of(v)
-                        if !is_number(v) || !fd_open(fd) {
-                            complain_at(mut sh, "read", v, if is_number(v) { ": invalid file descriptor: Bad file descriptor" } else { ": invalid file descriptor specification" })
+                        let n = count_of(v, 0x7fff_ffff)
+                        fd = reading_fd(sh, n ?? -1)
+                        if n is .None || !(fd == sh.ifd || script_fd(sh, fd)) {
+                            complain_at(mut sh, "read", v, if n is .Some(_) { ": invalid file descriptor: Bad file descriptor" } else { ": invalid file descriptor specification" })
                             return 1
                         }
                     }
@@ -2067,12 +2514,12 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             return 1
         }
     }
-    if prompt.len() > 0 && is_tty(fd) { err_text(mut sh, prompt) }
+    if prompt.len() > 0 && is_tty(num(sh, fd)) { err_text(mut sh, prompt) }
     let line = std.mem.replace(mut sh.linebuf, std.bytes.Bytes.new())
     line.clear()
     let quoted = std.bytes.Bytes.new() // marks for characters after a backslash; empty when there are none
     sh.read_err = 0
-    if fd == -3 || (fd >= 0 && sh.rfd != fd && !fd_open(fd)) {
+    if fd == -3 || (fd >= 0 && sh.rfd != fd && !script_fd(sh, fd)) {
         let m = std.bytes.Bytes.new()
         m.push_str("read: read error: ")
         m.push_i64(if fd < 0 { 0 } else { fd })
@@ -2085,8 +2532,9 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if wait >= 0 {
         // With a time limit, one byte after the other.
         settle(mut sh)
+        if wait > 0 && !takes_time(mut sh) { return 0 }
         let have = sh.rfd == fd && sh.rpos < sh.rbuf.len()
-        let set: [i32; 2] = [fd.to_i32(), 1]
+        let set: [i32; 2] = [num(sh, fd).to_i32(), 1]
         if wait == 0 { return if have || (Sys.sc_poll(SYS_POLL, mut set, 1, 0) > 0) { 0 } else { 1 } }
         sync_in(mut sh)
         let until = now_us() / 1000 + wait
@@ -2096,16 +2544,17 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if limit >= 0 && n >= limit { break }
             let left = until - now_us() / 1000
             set[1] = 1
-            if left <= 0 || Sys.sc_poll(SYS_POLL, mut set, 1, left) == 0 {
+            let r = if left <= 0 { 0 } else { Sys.sc_poll(SYS_POLL, mut set, 1, left) }
+            if r == 0 {
                 late = true
                 break
             }
-            if Sys.g_doomed() != 0 {
-                run_traps(mut sh)
-                return 1
+            if r < 0 {
+                if interrupted(mut sh) { return sh.status }
+                continue
             }
             let one = std.bytes.Bytes.new()
-            if read_more(fd, mut one, 1) <= 0 {
+            if read_more(num(sh, fd), mut one, 1) <= 0 {
                 ended = true
                 break
             }
@@ -2167,6 +2616,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if delim == '\n' { line.truncate(line.len() - 1) } else { line.push_byte(delim) }
         }
     }
+    if sh.jump != 0 { return sh.status }
     if sh.read_err == 4 { return 130 }
     if sh.read_err != 0 {
         let m = std.bytes.Bytes.new()
@@ -2226,6 +2676,8 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         while at < line.len() {
             let e = field_end(sh, line, quoted, at)
             let x = sh.heap.make(line.view_of()[at..e])
+            x = shaped(mut sh, sh.vars[id.to_u64()].flags, x)
+            if sh.aerr { break }
             arr_set(mut sh, id, n, x)
             n += 1
             at = e
@@ -2309,6 +2761,21 @@ priv fn read_into(mut sh: Sh, k: u64, v: [u8]) -> bool needs { Sys } {
     let id = sh.c.intern(name.view_of()[0..open])
     grow_vars(mut sh)
     let kt = subscript_text(mut sh, name.view_of()[open + 1..name.len() - 1])
+    if sh.jump != 0 { return false }
+    let to = target(mut sh, id)
+    if to != NONE && (sh.vars[to.to_u64()].flags & F_ASSOC) == 0 {
+        // A mistake in the subscript isn't read's, and ends the line.
+        let was = std.mem.replace(mut sh.where, NONE)
+        let n = arith_text(mut sh, kt)
+        sh.where = was
+        if sh.aerr {
+            sh.far = true
+            fail_line(mut sh)
+            return false
+        }
+        kt.clear()
+        kt.push_i64(n)
+    }
     let key = sh.heap.make(kt)
     let x = sh.heap.make(v)
     arr_set_key(mut sh, id, key, x)
@@ -2344,17 +2811,39 @@ priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             k = a.len()
             match ch {
                 'd' => delim = if v.len() > 0 { v.byte(0) } else { 0 }
-                'n' => most = number_of(v)
+                'n' | 's' => {
+                    let .Some(n) = count_of(v, 0xffff_ffff) else {
+                        complain_at(mut sh, "mapfile", v, ": invalid line count")
+                        return 1
+                    }
+                    if ch == 'n' { most = n } else { skip = n }
+                }
                 'O' => {
-                    from = number_of(v)
+                    from = count_of(v, 0xffff_ffff) ?? -1
+                    if from < 0 {
+                        complain_at(mut sh, "mapfile", v, ": invalid array origin")
+                        return 1
+                    }
                     keep = true
                 }
-                's' => skip = number_of(v)
-                'u' => fd = number_of(v)
+                'u' => {
+                    fd = count_of(v, 0x7fff_ffff) ?? -1
+                    if fd < 0 {
+                        complain_at(mut sh, "mapfile", v, ": invalid file descriptor specification")
+                        return 1
+                    }
+                    fd = reading_fd(sh, fd)
+                }
                 'C' | 'c' => return refuse(mut sh, "mapfile -C")
                 _ => return usage(mut sh, "mapfile", ch, "mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]")
             }
         }
+    }
+    if fd != sh.ifd && !script_fd(sh, fd) {
+        let n = std.bytes.Bytes.new()
+        n.push_i64(fd)
+        complain_at(mut sh, "mapfile", n, ": invalid file descriptor: Bad file descriptor")
+        return 1
     }
     let id = V_MAPFILE
     if i < sh.args.len() {
@@ -2388,6 +2877,7 @@ priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     while most == 0 || n < most {
         line.clear()
         let got = read_until(mut sh, fd, delim, mut line)
+        if sh.jump != 0 { return sh.status }
         if !got && line.len() == 0 { break }
         if skip > 0 {
             skip -= 1
@@ -2398,6 +2888,8 @@ priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let zero = std.bytes.find_byte(line, 0, line.len(), 0)
         line.truncate(zero)
         let v = sh.heap.make(line)
+        v = shaped(mut sh, sh.vars[id.to_u64()].flags, v)
+        if sh.aerr { break }
         arr_set(mut sh, id, from + n, v)
         n += 1
         if !got { break }

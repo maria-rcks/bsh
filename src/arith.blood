@@ -50,50 +50,6 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
     if sh.aerr { 0 } else { v }
 }
 
-/// bash works out the names in a formula while it reads, so a mistake in one of those before `to` comes first. False if
-/// there was one. `odd`: what stands at `to` isn't part of any formula, and is seen before the name in front of it counts.
-/// What stands behind `&&`, `||` or `?` may not count, so that is left alone.
-priv fn read_so_far(mut sh: Sh, t: [u8], to: u64, odd: bool) -> bool needs { Sys } {
-    let i: u64 = 0
-    while i < t.len() && i <= to {
-        let ch = t[i]
-        if is_digit(ch) {
-            while i < t.len() && (is_name_char(t[i]) || t[i] == '#' || t[i] == '@') { i += 1 }
-            continue
-        }
-        if ch == '?' || ((ch == '&' || ch == '|') && i + 1 < t.len() && t[i + 1] == ch) || ch == '$' || ch == '\'' || ch == '"' || ch == '`' { return true }
-        if !is_name_start(ch) {
-            i += 1
-            continue
-        }
-        let from = i
-        while i < t.len() && is_name_char(t[i]) { i += 1 }
-        let k = i
-        while k < t.len() && is_blank(t[k]) { k += 1 }
-        if odd && k >= to { return true }
-        if k < t.len() && t[k] == '=' && !(k + 1 < t.len() && t[k + 1] == '=') { continue }
-        let id = sh.c.intern(t[from..i])
-        grow_vars(mut sh)
-        let v = sh.vars[id.to_u64()]
-        if (v.flags & (F_DYN | F_REF)) != 0 || v.arr != NONE { continue }
-        if v.val.tag == TAG_UNSET {
-            if sh.o.nounset {
-                unbound_text(mut sh, t[from..i])
-                sh.aerr = true
-                return false
-            }
-            continue
-        }
-        let b = bytes_of(sh.heap.view(v.val))
-        if b.len() == 0 || v.val.tag == TAG_INT { continue }
-        sh.adepth += 1
-        let _ = arith_text(mut sh, b)
-        sh.adepth -= 1
-        if sh.aerr || sh.jump != 0 { return false }
-    }
-    true
-}
-
 /// Works out text that only exists now.
 pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
     if plain_int(t) is .Some(v) { return v }
@@ -106,8 +62,17 @@ pub fn arith_text(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
     let e = arith_parse(mut sh.c, mut a, t)
     grow_vars(mut sh)
     if a.bad != 0 {
+        if a.done != NONE {
+            let at = sh.c.text.len()
+            sh.c.text.push_bytes(t)
+            let top = sh.c.put6(E_TOP, a.done, NONE, at.to_u32(), t.len().to_u32(), 0)
+            sh.adepth += 1
+            let _ = eval(mut sh, a.done, top)
+            sh.adepth -= 1
+            sh.c.back(mark, at)
+            if sh.aerr || sh.jump != 0 { return 0 }
+        }
         sh.c.back(mark, 0xffff_ffff_ffff)
-        if !read_so_far(mut sh, t, a.tok, a.bad == AE_TOKEN) { return 0 }
         let tok = a.tok
         let why = match a.bad {
             AE_OPERAND => "syntax error: operand expected", AE_TOKEN => "syntax error: invalid arithmetic operator", AE_EXPR => "syntax error in expression", AE_LVALUE => "attempted assignment to non-variable",
@@ -185,7 +150,10 @@ pub fn var_number(mut sh: Sh, name: u32) -> i64 needs { Sys } {
     }
     let mark = sh.tmp.len()
     if !push_var(mut sh, name) {
-        if sh.o.nounset && v.val.tag == TAG_UNSET { unbound(mut sh, name) }
+        if sh.o.nounset && v.val.tag == TAG_UNSET {
+            unbound(mut sh, name)
+            end_formula(mut sh)
+        }
         return 0
     }
     let t = bytes_of(sh.tmp.view_of()[mark..])
@@ -210,7 +178,10 @@ pub fn elem_number(mut sh: Sh, name: u32, sub: u32) -> i64 needs { Sys } {
     if v.tag == TAG_UNSET {
         // An element that isn't there counts as 0, as long as there is something of that name.
         let id = target(mut sh, name)
-        if sh.o.nounset && (id == NONE || (!is_filled(sh, id) && sh.vars[id.to_u64()].val.tag == TAG_UNSET)) { unbound(mut sh, name) }
+        if sh.o.nounset && (id == NONE || (!is_filled(sh, id) && sh.vars[id.to_u64()].val.tag == TAG_UNSET)) {
+            unbound(mut sh, name)
+            end_formula(mut sh)
+        }
         return 0
     }
     let t = bytes_of(sh.heap.view(v))
@@ -259,7 +230,9 @@ priv fn again(mut sh: Sh, t: u32) { if (sh.c.at(t) & 0xff) == E_ELEM { sh.rmw_su
 priv fn store(mut sh: Sh, t: u32, v: i64) needs { Sys } {
     let name = sh.c.at(t + 1)
     if (sh.c.at(t) & 0xff) == E_VAR {
-        if !set_int(mut sh, name, v) { sh.aerr = true }
+        // A number is no name for a reference to take. bash says so and goes on with the value.
+        let bare = (sh.vars[name.to_u64()].flags & F_REF) != 0 && sh.vars[name.to_u64()].val.tag < TAG_BIG
+        if !set_int(mut sh, name, v) { if bare { sh.jump = 0 } else { sh.aerr = true } }
         return
     }
     let id = target(mut sh, name)
@@ -291,6 +264,7 @@ priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
         E_VAR => var_number(mut sh, sh.c.at(n + 1))
         E_BIN => {
             let a = eval(mut sh, sh.c.at(n + 1), top)
+            if sh.aerr || sh.jump != 0 { return 0 }
             let b = eval(mut sh, sh.c.at(n + 2), top)
             if sh.aerr { return 0 }
             apply(mut sh, head >> 8, a, b, top, sh.c.at(n + 3))
@@ -338,6 +312,7 @@ priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
         E_COND => if eval(mut sh, sh.c.at(n + 1), top) != 0 { eval(mut sh, sh.c.at(n + 2), top) } else { eval(mut sh, sh.c.at(n + 3), top) }
         E_COMMA => {
             let _ = eval(mut sh, sh.c.at(n + 1), top)
+            if sh.aerr || sh.jump != 0 { return 0 }
             eval(mut sh, sh.c.at(n + 2), top)
         }
         E_ELEM => elem_number(mut sh, sh.c.at(n + 1), sh.c.at(n + 2))
@@ -345,3 +320,7 @@ priv fn eval(mut sh: Sh, n: u32, top: u32) -> i64 needs { Sys } {
         _ => 0
     }
 }
+
+/// In a formula a variable that isn't set ends the shell right there, with the redirections as they are.
+@cold
+priv fn end_formula(mut sh: Sh) needs { Sys } { if sh.jump == J_EXIT && ends_here(sh) { leave_shell(mut sh, sh.status) } }

@@ -1,7 +1,8 @@
 /// malloc for a shell: one thread, a short life, and most of it small. It begins in memory that the program already has,
 /// so that a shell that only starts a program asks the kernel for none. Every pointer is on a multiple of 64, which is
 /// what Blood asks for; the 16 bytes in front of it say how large the block is. A freed block waits for the next of its
-/// size. Blocks from 128 KB on come from the kernel and go back to it.
+/// size. Blocks from 128 KB on come from the kernel and go back to it, all but one: a loop that reads a long text each time
+/// gets the same pages again instead of a page fault for each.
 ///
 /// Blood's runtime and the C library call these by their C names (`prim.ll`), so nothing in here may need Blood's heap.
 namespace bsh
@@ -21,7 +22,9 @@ const MOVED: u32 = 101 // a block that begins inside of another one, for a large
 const H_AT: u64 = 0
 const H_END: u64 = 8
 const H_CHUNK: u64 = 16
+const H_KEPT: u64 = 24 // where the large block begins that waits, or 0
 const H_WAITING: u64 = 64
+const KEEP_MOST: u64 = 9 << 20 // what is larger always goes back; `read_more` asks for a little less
 
 /// The class for `n` pieces of 64 bytes, and how many pieces its blocks have: each number up to 16, then four steps for
 /// every doubling.
@@ -45,9 +48,56 @@ priv fn map_block(n: u64) -> u64 needs { Mem } {
     if n > MOST { return no_memory() }
     let len = (n + 64 + 4095) & ~4095u64
     let m = Mem.map(len)
-    if m == 0 { return no_memory() }
+    if m == 0 {
+        // The one that waits may be what is missing.
+        if !drop_kept() { return no_memory() }
+        m = Mem.map(len)
+        if m == 0 { return no_memory() }
+    }
     set_head(m + 64, MAPPED, 64, len)
     m + 64
+}
+
+@overflow(wrap)
+priv fn drop_kept() -> bool needs { Mem } {
+    let h = Mem.heap()
+    let m = Mem.ld64(h + H_KEPT)
+    if m == 0 { return false }
+    Mem.st64(h + H_KEPT, 0)
+    Mem.unmap(m, Mem.ld64(m + 56))
+    true
+}
+
+/// A large block: the one that waits, if it is large enough and not far too large, or a new one. Its bytes can be anything.
+@inline(never) @overflow(wrap)
+priv fn take_large(n: u64) -> u64 needs { Mem } {
+    let h = Mem.heap()
+    let m = Mem.ld64(h + H_KEPT)
+    if m != 0 && n <= MOST {
+        let len = Mem.ld64(m + 56)
+        if n + 64 <= len && len / 4 <= n {
+            Mem.st64(h + H_KEPT, 0)
+            return m + 64
+        }
+    }
+    map_block(n)
+}
+
+/// Gives a mapping of `len` bytes back, or lets it wait. Of two the larger one waits.
+@inline(never) @overflow(wrap)
+priv fn give_large(m: u64, len: u64, whole: bool) needs { Mem } {
+    if CHECKED || !whole || len > KEEP_MOST {
+        Mem.unmap(m, len)
+        return
+    }
+    let h = Mem.heap()
+    let old = Mem.ld64(h + H_KEPT)
+    if old != 0 && Mem.ld64(old + 56) >= len {
+        Mem.unmap(m, len)
+        return
+    }
+    let _ = drop_kept()
+    Mem.st64(h + H_KEPT, m)
 }
 
 priv fn no_memory() -> u64 needs { Mem } {
@@ -79,7 +129,7 @@ pub fn heap_take(n: u64) -> u64 needs { Mem } { if CHECKED { guarded_take(n) } e
 
 @inline(always) @overflow(wrap)
 priv fn raw_take(n: u64) -> u64 needs { Mem } {
-    if n >= LARGE { return map_block(n) }
+    if n >= LARGE { return take_large(n) }
     let (class, pieces) = piece_class((n + 79) >> 6)
     let h = Mem.heap()
     let list = h + H_WAITING + class * 8
@@ -111,7 +161,7 @@ priv fn raw_give(p: u64) needs { Mem } {
         Mem.st64(list, p)
         return
     }
-    if kind == MOVED.to_u64() { small_give(p - (head >> 32)) } else { Mem.unmap(p - (head >> 32), Mem.ld64(p - 8)) }
+    if kind == MOVED.to_u64() { small_give(p - (head >> 32)) } else { give_large(p - (head >> 32), Mem.ld64(p - 8), head >> 32 == 64) }
 }
 
 @export("bsh_usable") @overflow(wrap)
@@ -127,9 +177,10 @@ pub fn heap_room(p: u64) -> u64 needs { Mem } {
 @export("bsh_calloc") @overflow(wrap)
 pub fn heap_zeroed(a: u64, b: u64) -> u64 needs { Mem } {
     if b != 0 && a > std.u64.MAX / b { return no_memory() }
+    // What comes straight from the kernel is zero already, a block that has waited isn't.
+    if !CHECKED && a * b >= LARGE { return map_block(a * b) }
     let p = heap_take(a * b)
-    // What comes straight from the kernel is zero already.
-    if p != 0 && (CHECKED || a * b < LARGE) { Mem.fill(p, 0, a * b) }
+    if p != 0 { Mem.fill(p, 0, a * b) }
     p
 }
 
@@ -141,6 +192,7 @@ pub fn heap_resize(p: u64, n: u64) -> u64 needs { Mem } {
         if n > MOST { return no_memory() }
         let len = (n + 64 + 4095) & ~4095u64
         let m = Mem.remap(p - 64, Mem.ld64(p - 8), len)
+        if m == 0 && drop_kept() { m = Mem.remap(p - 64, Mem.ld64(p - 8), len) }
         if m == 0 { return no_memory() }
         Mem.st64(m + 56, len)
         return m + 64

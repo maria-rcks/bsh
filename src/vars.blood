@@ -55,10 +55,11 @@ pub const V_MACHTYPE: u32 = 76
 pub const V_OSTYPE: u32 = 77
 pub const V_SHLVL: u32 = 78
 pub const V_FUNCNEST: u32 = 79
-pub const V_COUNT: u32 = 80
+pub const V_XTRACE: u32 = 80
+pub const V_COUNT: u32 = 81
 
 pub fn name_specials(mut c: Code) {
-    for w in ["IFS", "PATH", "HOME", "PWD", "OLDPWD", "PS4", "OPTIND", "OPTARG", "REPLY", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "BASHPID", "PIPESTATUS", "FUNCNAME", "BASH_SOURCE", "BASH_LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_SUBSHELL", "BASH_REMATCH", "LANG", "LC_ALL", "LC_CTYPE", "GROUPS", "DIRSTACK", "BASH_COMMAND", "POSIXLY_CORRECT", "TZ", "_", "COPROC", "MAPFILE", "OPTERR", "BASH_ARGV0", "SHELLOPTS", "BASHOPTS", "CDPATH", "GLOBIGNORE", "LC_COLLATE", "TIMEFORMAT", "PPID", "UID", "EUID", "BASH", "BASH_VERSION", "BASH_VERSINFO", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "SHLVL", "FUNCNEST"] {
+    for w in ["IFS", "PATH", "HOME", "PWD", "OLDPWD", "PS4", "OPTIND", "OPTARG", "REPLY", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "BASHPID", "PIPESTATUS", "FUNCNAME", "BASH_SOURCE", "BASH_LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_SUBSHELL", "BASH_REMATCH", "LANG", "LC_ALL", "LC_CTYPE", "GROUPS", "DIRSTACK", "BASH_COMMAND", "POSIXLY_CORRECT", "TZ", "_", "COPROC", "MAPFILE", "OPTERR", "BASH_ARGV0", "SHELLOPTS", "BASHOPTS", "CDPATH", "GLOBIGNORE", "LC_COLLATE", "TIMEFORMAT", "PPID", "UID", "EUID", "BASH", "BASH_VERSION", "BASH_VERSINFO", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "SHLVL", "FUNCNEST", "BASH_XTRACEFD"] {
         let _ = c.add_name(w)
     }
 }
@@ -92,12 +93,42 @@ pub fn target(mut sh: Sh, id: u32) -> u32 {
         let b = bytes_of(sh.heap.view(v))
         let next = sh.c.intern(b)
         grow_vars(mut sh)
-        if next == at { return at }
+        if next == at { return self_target(sh, at) }
+        if next == id && (sh.vars[id.to_u64()].flags & F_LOCAL) != 0 {
+            // Round and round through others: the same.
+            keep_apart(mut sh, id)
+            return self_target(sh, id)
+        }
         at = next
         hops += 1
         if hops > 100 { return NONE }
     }
     at
+}
+
+/// `local -n x=x`: the global variable that the reference hides.
+priv fn self_target(sh: Sh, id: u32) -> u32 {
+    for x in sh.saves { if x.kind == SV_SELF && x.id == id { return x.at } }
+    id
+}
+
+/// Gives the global variable `id`, which a local one hides, a number of its own, so that a reference can lead there.
+pub fn keep_apart(mut sh: Sh, id: u32) {
+    if self_target(sh, id) != id { return }
+    for k in 0..sh.saves.len() {
+        if sh.saves[k].id != id || (sh.saves[k].kind != SV_LOCAL && sh.saves[k].kind != SV_TEMP) { continue }
+        touch_entry(mut sh, k)
+        // No script can write such a name.
+        let name = bytes_of(b"\x01")
+        name.push_bytes(sh.c.name(id))
+        let own = sh.c.intern(name)
+        grow_vars(mut sh)
+        sh.vars[own.to_u64()] = sh.saves[k].var
+        let v = NO_VAR
+        v.depth = sh.saves[k].kind
+        sh.saves[k] = Save { kind: SV_SELF, id, var: v, at: own, orig: sh.saves[k].orig }
+        return
+    }
 }
 
 /// Before a subshell that has no process of its own changes a variable, the old one is put aside.
@@ -113,52 +144,177 @@ pub fn touch(mut sh: Sh, id: u32, whole: bool) {
     sh.vars[id.to_u64()] = n
 }
 
+/// The same for a hidden variable, which stands in the entry `k`: a subshell may only change what the shell around it has put
+/// aside after a copy was made.
+pub fn touch_entry(mut sh: Sh, k: u64) {
+    let s = sh.saves[k]
+    if sh.virt == 0 || s.var.mark == sh.virt { return }
+    if k >= sh.virt_at {
+        // The entry is this subshell's own and may end before it does.
+        sh.saves[k].orig = sh.origs.len().to_u32()
+        sh.origs.push(s.var)
+    } else { sh.saves.push(Save { kind: SV_BACK | (s.kind << 8), id: s.id, var: s.var, at: k.to_u32(), was: s.at, orig: s.orig }) }
+    let n = s.var
+    n.mark = sh.virt
+    n.val = sh.heap.dup(n.val)
+    if n.arr != NONE { n.arr = arr_clone(mut sh, n.arr) }
+    sh.saves[k].var = n
+}
+
+/// What was put aside for the shell around, now with an entry of its own.
+pub fn original(mut sh: Sh, id: u32, at: u32) -> Save {
+    let v = sh.origs[at.to_u64()]
+    sh.origs[at.to_u64()] = NO_VAR
+    if at.to_u64() + 1 == sh.origs.len() { sh.origs.truncate(at.to_u64()) }
+    Save { kind: SV_VIRT, id, var: v, at: 0 }
+}
+
+/// The entry `i` has nothing to bring back any more, but for the shell around a subshell.
+priv fn bury(mut sh: Sh, i: u64) {
+    let s = sh.saves[i]
+    sh.saves[i] = if sh.virt != 0 && i >= sh.virt_at && s.orig != NONE { original(mut sh, s.id, s.orig) } else { Save { kind: SV_DEAD, id: s.id, var: NO_VAR, at: s.at, was: s.was } }
+}
+
 pub fn drop_var(mut sh: Sh, v: Var) {
     sh.heap.drop(v.val)
     if v.arr != NONE { arr_free(mut sh, v.arr) }
+}
+
+/// `x=1 f` is over, and f has said `export x`: the variable in `s`, which was there before, gets the value. In a function that has
+/// no `x` of its own yet it stands before the older one instead, as if this function had been called with `x=1`.
+priv fn stay(mut sh: Sh, s: Save, mut keep: Vec<Save>) needs { Sys } {
+    let k = s.id.to_u64()
+    let v = sh.vars[k]
+    let n = s.var
+    let depth = if s.kind == SV_LOCAL || s.at == NONE || s.at == STAYED { v.depth - 1 } else { v.depth }
+    if depth > 0 && ((n.flags & F_LOCAL) == 0 || n.depth != depth) {
+        keep.push(Save { kind: SV_TEMP, id: s.id, var: n, at: STAYED, was: s.was })
+        sh.vars[k].flags = (v.flags & ~F_DECL) | F_LOCAL | F_TEMP | F_STAY
+        sh.vars[k].depth = depth
+        return
+    }
+    if sh.virt != 0 && n.mark != sh.virt {
+        // Only until this subshell ends.
+        keep.push(Save { kind: SV_VIRT, ..s })
+        n.val = sh.heap.dup(n.val)
+        if n.arr != NONE { n.arr = arr_clone(mut sh, n.arr) }
+        n.mark = sh.virt
+    }
+    let more = (v.flags & (F_EXPORT | F_RO | F_INT | F_LOWER | F_UPPER | F_KEPT)) | (if (n.flags & F_TEMP) != 0 { 0 } else { F_DECL }) | (if (n.flags & F_LOCAL) != 0 { F_STAY | F_TEMP | (if (n.flags & F_TEMP) != 0 { 0 } else { F_KEPT }) } else { 0 })
+    if v.arr != NONE || (v.flags & F_REF) != 0 {
+        drop_var(mut sh, n)
+        sh.vars[k].flags = (v.flags & ~(F_TEMP | F_LOCAL | F_STAY)) | (n.flags & (F_TEMP | F_LOCAL | F_INT | F_LOWER | F_UPPER)) | more
+        sh.vars[k].depth = n.depth
+        sh.vars[k].mark = n.mark
+    } else {
+        sh.vars[k] = n
+        let _ = set_val(mut sh, s.id, v.val)
+        // A text that is no number for an integer variable ends the line, and the variable stays as it was.
+        if !sh.aerr { sh.vars[k].flags |= more }
+    }
+    sh.env_old = true
+    if (sh.vars[k].flags & F_HOOK) != 0 { hook(mut sh, s.id) }
 }
 
 /// Ends the variables that lived for one function, or with `temp` for one command. Everything else that was put aside
 /// since stays aside.
 pub fn end_locals(mut sh: Sh, mark: u64, temp: bool) needs { Sys } {
     if sh.virt == 0 && !temp && (mark > 0 || !sh.real) {
-        unwind(mut sh, mark)
+        unwind(mut sh, mark, true)
         return
     }
     let keep: Vec<Save> = []
+    let ended: Vec<(u32, u32)> = [] // variables with a number of their own that get their name back
     while sh.saves.len() > mark {
         let n = sh.saves.len()
-        if sh.saves[n - 1].kind == SV_TEMP || sh.saves[n - 1].kind == SV_DEAD || (sh.saves[n - 1].kind == SV_LOCAL && !temp) { unwind(mut sh, n - 1) } else {
+        if temp && sh.saves[n - 1].kind == SV_TEMP && sh.saves[n - 1].at == STAYED {
+            // It belongs to the function that runs, not to the command that ends.
+            keep.push(sh.saves[n - 1])
+            sh.saves.truncate(n - 1)
+            continue
+        }
+        if (sh.saves[n - 1].kind == SV_TEMP || (sh.saves[n - 1].kind == SV_LOCAL && !temp)) && (sh.vars[sh.saves[n - 1].id.to_u64()].flags & F_STAY) != 0 && !(sh.o.posix && sh.saves[n - 1].was == 2) {
+            let s = sh.saves[n - 1]
+            sh.saves.truncate(n - 1)
+            stay(mut sh, s, mut keep)
+            if s.orig != NONE { keep.push(original(mut sh, s.id, s.orig)) }
+            continue
+        }
+        if sh.saves[n - 1].kind == SV_SELF && (!temp || sh.saves[n - 1].var.depth == SV_TEMP) { ended.push((sh.saves[n - 1].at, sh.saves[n - 1].id)) }
+        if sh.saves[n - 1].kind == SV_TEMP || sh.saves[n - 1].kind == SV_DEAD || (sh.saves[n - 1].kind == SV_SELF && (!temp || sh.saves[n - 1].var.depth == SV_TEMP)) || ((sh.saves[n - 1].kind == SV_LOCAL || sh.saves[n - 1].kind == SV_OPTIONS) && !temp) {
+            let s = sh.saves[n - 1]
+            sh.saves[n - 1].orig = NONE
+            unwind(mut sh, n - 1, false)
+            if s.orig != NONE { keep.push(original(mut sh, s.id, s.orig)) }
+        } else {
             keep.push(sh.saves[n - 1])
             sh.saves.truncate(n - 1)
         }
     }
     while keep.len() > 0 {
-        sh.saves.push(keep[keep.len() - 1])
+        let s = keep[keep.len() - 1]
+        // What a subshell has put aside of such a variable belongs to the name again.
+        for e in ended { if s.kind == SV_VIRT && s.id == e.0 { s.id = e.1 } }
+        sh.saves.push(s)
         keep.truncate(keep.len() - 1)
     }
 }
 
-/// Puts back what was put aside since `mark`.
-pub fn unwind(mut sh: Sh, mark: u64) needs { Sys } {
+/// Puts back what was put aside since `mark`. `out`: a function ends, and what it has exported goes on outwards.
+pub fn unwind(mut sh: Sh, mark: u64, out: bool) needs { Sys } {
+    let left: Vec<Save> = [] // for the function around
     while sh.saves.len() > mark {
         let s = sh.saves[sh.saves.len() - 1]
         sh.saves.truncate(sh.saves.len() - 1)
         if s.kind == SV_DEAD { continue }
+        if s.kind == SV_SELF {
+            s.var = sh.vars[s.at.to_u64()]
+            sh.vars[s.at.to_u64()] = NO_VAR
+            // What a subshell has put aside of it belongs to the name again.
+            for i in 0..sh.saves.len() { if sh.saves[i].kind == SV_VIRT && sh.saves[i].id == s.at { sh.saves[i].id = s.id } }
+        }
         if (s.kind & 0xff) == SV_BACK {
-            sh.saves[s.at.to_u64()] = Save { kind: s.kind >> 8, id: s.id, var: s.var, at: 0 }
+            let now = sh.saves[s.at.to_u64()]
+            if now.kind == SV_SELF {
+                drop_var(mut sh, sh.vars[now.at.to_u64()])
+                sh.vars[now.at.to_u64()] = NO_VAR
+            } else { drop_var(mut sh, now.var) }
+            sh.saves[s.at.to_u64()] = Save { kind: s.kind >> 8, id: s.id, var: s.var, at: s.was, was: now.was, orig: s.orig }
+            continue
+        }
+        if s.kind == SV_OPTIONS {
+            options_back(mut sh, s.at)
+            continue
+        }
+        if s.kind == SV_FD {
+            if owner(sh, s.at.to_i64()) < 0 { close_fd(s.at.to_i64()) }
+            continue
+        }
+        if s.kind == SV_PATH {
+            sh.c.names[s.id.to_u64()].path = s.at
             continue
         }
         if s.kind == SV_FUNC {
+            let now = sh.c.names[s.id.to_u64()].func
+            for f in [now, s.var.flags] { if f != NONE && (sh.funcs[f.to_u64()].flags & 1) != 0 { sh.env_old = true } }
             sh.c.names[s.id.to_u64()].func = s.var.flags
             continue
         }
+        if s.orig != NONE {
+            drop_var(mut sh, s.var)
+            s.var = original(mut sh, s.id, s.orig).var
+        }
         let now = sh.vars[s.id.to_u64()]
+        if out && (now.flags & F_STAY) != 0 && (s.kind == SV_LOCAL || s.kind == SV_TEMP) {
+            stay(mut sh, s, mut left)
+            continue
+        }
         drop_var(mut sh, now)
         sh.vars[s.id.to_u64()] = s.var
         if ((now.flags | s.var.flags) & F_EXPORT) != 0 { sh.env_old = true }
-        if ((now.flags | s.var.flags) & F_HOOK) != 0 { hook(mut sh, s.id) }
+        if s.id == V_SECONDS && s.was != 0 { sh.seconds = s.was.to_i64() } else if ((now.flags | s.var.flags) & F_HOOK) != 0 { hook(mut sh, s.id) }
     }
+    for s in left { sh.saves.push(s) }
 }
 
 // Setting
@@ -166,6 +322,22 @@ pub fn unwind(mut sh: Sh, mark: u64) needs { Sys } {
 @cold
 pub fn deny(mut sh: Sh, id: u32) needs { Sys } {
     complain_name(mut sh, id, ": readonly variable")
+    end_if_strict(mut sh)
+}
+
+/// For the errors that with `set -e` end the shell wherever they happen, even where a failure is tested. The EXIT trap
+/// then runs right there.
+@cold
+pub fn end_if_strict(mut sh: Sh) needs { Sys } {
+    if !sh.o.errexit || sh.interactive || sh.jump != 0 { return }
+    // In `eval .. ||`, `. ./x ||` and `command export ..` the failure is that command's.
+    if sh.quiet > 0 && (sh.texts.len() > 1 || (sh.tame && !sh.by_builtin)) { return }
+    sh.status = 1
+    sh.unbound = 1
+    // Only a stage that comes to its own end goes without the trap.
+    sh.no_exit_trap = false
+    if ends_here(sh) { leave_shell(mut sh, 1) }
+    sh.jump = J_EXIT
 }
 
 /// Sets a variable to a value that now belongs to it. False when it is read-only.
@@ -202,12 +374,41 @@ pub fn set_bytes(mut sh: Sh, id: u32, b: [u8]) -> bool needs { Sys } {
 
 priv fn set_slow(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
     if (sh.vars[name.to_u64()].flags & F_REF) != 0 && sh.vars[name.to_u64()].val.tag < TAG_BIG {
-        // A reference without a target takes the name.
+        // A reference without a target takes the name, if it is one.
+        let t = std.bytes.Bytes.new()
+        push_val(mut t, sh.heap, v)
+        let open = std.bytes.find_byte(t, 0, t.len(), '[')
+        if !is_name(t.view_of()[0..open]) || (open < t.len() && (open + 2 >= t.len() || t.byte(t.len() - 1) != ']')) {
+            sh.heap.drop(v)
+            let m = std.bytes.Bytes.new()
+            if sh.where == WH_ARITH { m.push_str("((: ") } else if sh.where != NONE {
+                m.push_bytes(sh.c.name(sh.where))
+                m.push_str(": ")
+            }
+            m.push_byte('`')
+            m.push_bytes(t)
+            m.push_str("': not a valid identifier")
+            complain(mut sh, m)
+            if sh.where == NONE && !sh.o.posix && sh.jump == 0 {
+                // It ends the line, but not the script under `set -e`.
+                sh.status = 1
+                sh.jump = J_LINE
+            }
+            return false
+        }
         touch(mut sh, name, false)
         sh.vars[name.to_u64()].val = v
+        if (sh.vars[name.to_u64()].flags & F_EXPORT) != 0 { sh.env_old = true }
         return true
     }
     let id = target(mut sh, name)
+    let k = older(sh, name, id)
+    if k != NONE {
+        trade(mut sh, id, k)
+        let ok = set_val(mut sh, id, v)
+        trade(mut sh, id, k)
+        return ok
+    }
     if id == NONE {
         let r = ref_element(mut sh, name)
         if r.0 == NONE {
@@ -217,9 +418,29 @@ priv fn set_slow(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
         }
         return arr_set_key(mut sh, r.0, r.1, v)
     }
+    if (sh.vars[id.to_u64()].flags & F_REF) != 0 {
+        // `local -n x=x`, and the global x is a reference too: it is followed. One that leads to itself ends the line.
+        if id != name { return set_val(mut sh, id, v) }
+        sh.heap.drop(v)
+        let m = bytes_of(b"warning: ")
+        m.push_bytes(sh.c.name(id))
+        m.push_str(": circular name reference")
+        complain(mut sh, m)
+        if sh.where != NONE { return true }
+        if sh.jump == 0 {
+            sh.status = 1
+            sh.jump = J_LINE
+        }
+        return false
+    }
     if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
         sh.heap.drop(v)
         deny(mut sh, id)
+        return false
+    }
+    // $0 can't be put back by giving this variable its old value, so a subshell becomes a process first.
+    if (id == V_ARGV0 || id == V_XTRACE) && sh.virt != 0 && !go_real(mut sh) {
+        sh.heap.drop(v)
         return false
     }
     let f = sh.vars[id.to_u64()].flags
@@ -245,6 +466,33 @@ priv fn set_slow(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
     if (sh.vars[id.to_u64()].flags & F_EXPORT) != 0 { sh.env_old = true }
     if (f & F_HOOK) != 0 { hook(mut sh, id) }
     true
+}
+
+priv fn depth_of(v: Var) -> u32 { if (v.flags & F_LOCAL) != 0 { v.depth } else { 0 } }
+
+/// A value that goes through the reference `name` is for the variable that was there where the reference was declared, even when a
+/// function called since has one of its own with that name: its place in `saves`, or NONE. What is read comes from the newer one.
+pub fn older(sh: Sh, name: u32, id: u32) -> u32 {
+    if id == name || id == NONE || (sh.vars[id.to_u64()].flags & (F_LOCAL | F_HOOK)) != F_LOCAL { return NONE }
+    // A global reference leads to what is seen at the moment.
+    let depth = depth_of(sh.vars[name.to_u64()])
+    if depth == 0 { return NONE }
+    if sh.vars[id.to_u64()].depth <= depth { return NONE }
+    let i = sh.saves.len()
+    while i > 0 {
+        i -= 1
+        if sh.saves[i].id == id && (sh.saves[i].kind == SV_TEMP || sh.saves[i].kind == SV_LOCAL) && depth_of(sh.saves[i].var) <= depth { return i.to_u32() }
+    }
+    NONE
+}
+
+/// The variable `id` changes places with the one in the entry `k`: before something is done with the older one, and afterwards again.
+pub fn trade(mut sh: Sh, id: u32, k: u32) {
+    touch_entry(mut sh, k.to_u64())
+    let x = sh.saves[k.to_u64()].var
+    sh.saves[k.to_u64()].var = sh.vars[id.to_u64()]
+    sh.vars[id.to_u64()] = x
+    sh.env_old = true
 }
 
 /// The array and subscript that a reference such as `a[2]` names; the subscript is a value of its own.
@@ -297,13 +545,40 @@ pub fn change_case(mut out: std.bytes.Bytes, b: [u8], up: bool, all: bool) {
     }
 }
 
+/// Where the program with this name was found last, a place in `paths` or NONE.
+pub fn known_path(sh: Sh, id: u32) -> u32 {
+    let at = sh.c.names[id.to_u64()].path
+    if at != NONE && at.to_u64() >= sh.paths_from && at.to_u64() < sh.paths.len() && sh.paths[at.to_u64()].len() > 0 { at } else { NONE }
+}
+
+pub fn remember_path(mut sh: Sh, id: u32, move p: std.bytes.Bytes, hits: u32) {
+    let k = id.to_u64()
+    let at = sh.c.names[k].path
+    if at != NONE && at.to_u64() >= sh.paths_at && at.to_u64() >= sh.paths_from && at.to_u64() < sh.paths.len() {
+        sh.paths[at.to_u64()] = move p
+        sh.hits[at.to_u64()] = hits
+        return
+    }
+    // What a subshell finds the shell around it doesn't know.
+    if sh.virt != 0 { sh.saves.push(Save { kind: SV_PATH, id, var: NO_VAR, at }) }
+    sh.c.names[k].path = sh.paths.len().to_u32()
+    sh.paths.push(move p)
+    sh.hits.push(hits)
+}
+
+/// `hash -r`, and what a new PATH does.
+pub fn forget_paths(mut sh: Sh) {
+    sh.paths_from = sh.paths.len()
+    if sh.virt == 0 { for i in 0..sh.paths.len() { sh.paths[i].clear() } }
+}
+
 /// What the shell itself has to do when a variable changes.
 pub fn hook(mut sh: Sh, id: u32) needs { Sys } {
     if id == V_IFS {
         set_ifs(mut sh)
         if sh.utf8 && !std.bytes.is_ascii(sh.heap.view(sh.vars[id.to_u64()].val)) { let _ = refuse(mut sh, "an IFS that isn't ASCII") }
     } else if id == V_PATH {
-        for i in 0..sh.paths.len() { sh.paths[i].clear() }
+        forget_paths(mut sh)
     } else if id == V_LANG || id == V_LC_ALL || id == V_LC_CTYPE || id == V_COLLATE {
         locale_warning(mut sh, id)
         set_locale(mut sh)
@@ -312,11 +587,18 @@ pub fn hook(mut sh: Sh, id: u32) needs { Sys } {
     } else if id == V_OPTIND { sh.opt_at = 0 } else if id == V_RANDOM {
         let v = sh.vars[id.to_u64()].val
         sh.seed = (var_int(sh, v) & 0xffff_ffff).to_u32()
+        sh.seed_of = sh.virt
     } else if id == V_SECONDS { sh.seconds = NOW_NEEDED } else if id == V_ARGV0 {
+        // Neither `local` nor a word before a command changes $0, and what it was doesn't come back with them.
+        if (sh.vars[id.to_u64()].flags & F_LOCAL) != 0 || sh.vars[id.to_u64()].val.tag == TAG_UNSET { return }
         let v = sh.vars[id.to_u64()].val
         sh.zero.clear()
         push_val(mut sh.zero, sh.heap, v)
-    } else if id == V_POSIXLY { sh.o.posix = sh.vars[id.to_u64()].val.tag != TAG_UNSET }
+    } else if id == V_GLOBIGNORE {
+        // A list switches `dotglob` on, and only `unset` switches it off again.
+        let v = sh.vars[id.to_u64()].val
+        if v.tag >= TAG_BIG || v.tag == TAG_INT { sh.o.dotglob = true } else if v.tag == TAG_UNSET { sh.o.dotglob = false }
+    } else if id == V_XTRACE { trace_to(mut sh) } else if id == V_POSIXLY { set_posix(mut sh, sh.vars[id.to_u64()].val.tag != TAG_UNSET) }
 }
 pub const NOW_NEEDED: i64 = -1
 
@@ -383,25 +665,37 @@ pub fn unset_var(mut sh: Sh, id: u32) -> bool needs { Sys } {
     n.flags = now.flags & (F_HOOK | F_LOCAL)
     if (now.flags & F_LOCAL) != 0 && (now.flags & F_DECL) != 0 && now.depth == sh.depth {
         // It stays the function's own, without a value.
-        n.flags |= F_DECL | (if (now.flags & F_TEMP) != 0 { now.flags & (F_TEMP | F_EXPORT) } else { 0 })
+        n.flags |= F_DECL | (if (now.flags & F_TEMP) != 0 && (now.val.tag != TAG_UNSET || now.arr != NONE) { now.flags & F_EXPORT } else { 0 })
+        // `x=1 f`, and f says `x=2 local x`: both are f's, and both are gone.
+        let i = sh.saves.len()
+        while i > 0 {
+            i -= 1
+            if sh.saves[i].id != id || (sh.saves[i].kind != SV_LOCAL && sh.saves[i].kind != SV_TEMP) { continue }
+            let below = sh.saves[i].var
+            if (below.flags & (F_LOCAL | F_TEMP)) != F_LOCAL | F_TEMP || below.depth != sh.depth { break }
+            touch_entry(mut sh, i)
+            sh.heap.drop(sh.saves[i].var.val)
+            sh.saves[i].var.val = UNSET
+            sh.env_old = true
+        }
+    }
+    if (now.flags & F_KEPT) != 0 && (if (now.flags & F_LOCAL) != 0 { now.depth } else { 0 }) == sh.depth {
+        n.flags |= F_DECL | F_KEPT | (if sh.depth > 0 && now.val.tag != TAG_UNSET { now.flags & F_EXPORT } else { 0 })
+        now.flags |= F_DECL
     }
     // An unset local uncovers the variable of the caller, unless it belongs to the function that runs now.
-    if (now.flags & F_LOCAL) != 0 && (now.depth != sh.depth || (now.flags & F_DECL) == 0) {
+    let stays = sh.o.localvar_unset && (now.flags & F_DECL) != 0 && now.depth > 0
+    if stays { n.flags |= F_DECL }
+    if (now.flags & F_LOCAL) != 0 && !stays && (now.depth != sh.depth || (now.flags & F_DECL) == 0) {
         let i = sh.saves.len()
         while i > 0 {
             i -= 1
             if (sh.saves[i].kind == SV_LOCAL || sh.saves[i].kind == SV_TEMP) && sh.saves[i].id == id {
                 // The one below lives on in its place: when the function returns, nothing comes back over it.
+                touch_entry(mut sh, i)
                 n = sh.saves[i].var
-                if sh.virt != 0 && i < sh.virt_at {
-                    // Not for longer than this subshell, though.
-                    sh.saves.push(Save { kind: SV_BACK | (sh.saves[i].kind << 8), id, var: n, at: i.to_u32() })
-                    n.val = sh.heap.dup(n.val)
-                    if n.arr != NONE { n.arr = arr_clone(mut sh, n.arr) }
-                }
                 n.mark = now.mark
-                sh.saves[i].kind = SV_DEAD
-                sh.saves[i].var = NO_VAR
+                bury(mut sh, i)
                 break
             }
         }
@@ -411,6 +705,52 @@ pub fn unset_var(mut sh: Sh, id: u32) -> bool needs { Sys } {
     true
 }
 
+/// `x=1 f`, and in there `export x` or `readonly x`: the value is no longer for that command alone.
+/// `own`: `local` has made it the function's own before. `always`: said by `declare`.
+pub fn keep_temp(mut sh: Sh, id: u32, own: bool, always: bool) needs { Sys } {
+    let v = sh.vars[id.to_u64()]
+    if (v.flags & F_TEMP) == 0 { return }
+    let i = sh.saves.len()
+    while i > 0 {
+        i -= 1
+        if sh.saves[i].id != id || (sh.saves[i].kind != SV_TEMP && sh.saves[i].kind != SV_LOCAL) { continue }
+        // `x=1 eval 'export x'` is meant only in a function, but `x=1 eval 'declare -x x'` everywhere.
+        let lasts = (sh.saves[i].was == 1 || (always && sh.depth == 0)) && id != V_SECONDS && sh.saves[i].at != sh.level_x
+        let inner = sh.saves[i].kind == SV_LOCAL || sh.saves[i].at == NONE || sh.saves[i].at == STAYED
+        if !inner && !lasts && sh.saves[i].at != sh.level_x { return }
+        if inner || lasts {
+            // Before a function: until that ends, `unset` still finds the variable from before.
+            touch(mut sh, id, true)
+            sh.vars[id.to_u64()].flags = (sh.vars[id.to_u64()].flags & ~F_DECL) | F_STAY | (if own { F_KEPT } else { 0 })
+            return
+        }
+        if sh.virt != 0 && i < sh.virt_at { return }
+        // The value goes to the variable that was there before, and takes its shape.
+        let old = sh.saves[i].var
+        let level = sh.saves[i].at
+        bury(mut sh, i)
+        // `x=1 x=2 export x`
+        while (old.flags & F_TEMP) != 0 && old.depth == v.depth && i > 0 && (sh.virt == 0 || i > sh.virt_at) {
+            i -= 1
+            if sh.saves[i].id != id || sh.saves[i].kind != SV_TEMP { continue }
+            if sh.saves[i].at != level { break }
+            drop_var(mut sh, old)
+            old = sh.saves[i].var
+            bury(mut sh, i)
+        }
+        sh.vars[id.to_u64()] = old
+        touch(mut sh, id, true)
+        let _ = set_val(mut sh, id, v.val)
+        sh.vars[id.to_u64()].flags |= (v.flags & (F_EXPORT | F_RO)) | (if (old.flags & F_TEMP) == 0 || (old.flags & F_DECL) != 0 { F_DECL } else if sh.o.posix { F_STAY } else { 0 })
+        sh.env_old = true
+        return
+    }
+}
+
+/// Where the clock of $SECONDS stands, for the variable that hides it now, or 0.
+@inline
+pub fn clock(sh: Sh, id: u32) -> u32 { if id == V_SECONDS && sh.seconds > 0 { sh.seconds.to_u32() } else { 0 } }
+
 /// `local`: the variable as it was comes back when the function returns.
 pub fn make_local(mut sh: Sh, id: u32) needs { Sys } {
     let v = sh.vars[id.to_u64()]
@@ -418,19 +758,38 @@ pub fn make_local(mut sh: Sh, id: u32) needs { Sys } {
         // `v=1 f`, and f says `local v`: that is the same variable, with its value.
         if (v.flags & F_TEMP) != 0 && (v.flags & F_DECL) == 0 {
             touch(mut sh, id, true)
-            sh.vars[id.to_u64()].flags |= F_DECL
+            sh.vars[id.to_u64()].flags |= F_DECL | (if (v.flags & F_STAY) != 0 { F_KEPT } else { 0 })
+            // `v=1 local v`: it stays until the function returns, not only for this command.
+            let i = sh.saves.len()
+            while i > 0 {
+                i -= 1
+                if sh.saves[i].id != id { continue }
+                if sh.saves[i].kind != SV_TEMP || sh.saves[i].at != sh.level_x { break }
+                let old = sh.saves[i].var
+                if (old.flags & (F_LOCAL | F_TEMP)) == F_LOCAL && old.depth == sh.depth && (sh.virt == 0 || old.mark == sh.virt) {
+                    drop_var(mut sh, old)
+                    bury(mut sh, i)
+                } else { sh.saves[i].kind = SV_LOCAL }
+                sh.vars[id.to_u64()].flags &= ~F_TEMP
+                break
+            }
         }
         return
     }
-    sh.saves.push(Save { kind: SV_LOCAL, id, var: v, at: 0 })
+    sh.saves.push(Save { kind: SV_LOCAL, id, var: v, at: 0, was: clock(sh, id) })
     let n = NO_VAR
-    n.flags = F_LOCAL | (v.flags & F_HOOK)
+    // `local PATH=..` is for programs too when PATH is.
+    n.flags = F_LOCAL | (v.flags & (F_HOOK | F_EXPORT))
     n.depth = sh.depth
     n.mark = sh.virt
-    if sh.o.localvar_inherit || (v.flags & F_TEMP) != 0 {
+    if sh.o.localvar_inherit {
+        // Of a reference only the name in it, as plain text.
         n.val = sh.heap.dup(v.val)
-        n.flags = v.flags | F_LOCAL
+        n.flags = (v.flags & ~(F_STAY | F_REF)) | F_LOCAL
         if v.arr != NONE { n.arr = arr_clone(mut sh, v.arr) }
+    } else if (v.flags & F_TEMP) != 0 && v.arr == NONE {
+        // `x=1 f`, and a function that f calls says `local x`: it begins with that value, but the next one below doesn't.
+        n.val = sh.heap.dup(v.val)
     }
     sh.vars[id.to_u64()] = n
     if (v.flags & F_EXPORT) != 0 { sh.env_old = true }
@@ -461,7 +820,8 @@ priv fn push_var_slow(mut sh: Sh, name: u32) -> bool needs { Sys } {
     }
     let v = sh.vars[id.to_u64()]
     if (v.flags & F_DYN) != 0 { return push_dynamic(mut sh, id) }
-    if (v.flags & F_REF) != 0 { return false }
+    // `local -n x=x`, and the global x is a reference too: reading gives the name in that one.
+    if (v.flags & F_REF) != 0 && id == name { return false }
     let x = if v.arr != NONE { elem_zero(sh, id) } else { v.val }
     if x.tag == TAG_UNSET { return false }
     push_val(mut sh.tmp, sh.heap, x)
@@ -491,6 +851,12 @@ pub fn next_random(mut sh: Sh) -> i64 {
 pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
     match id {
         V_RANDOM => {
+            if sh.seed_of != sh.virt {
+                // A subshell has numbers of its own, and the shell's go on afterwards as if nothing had been taken.
+                let now = now_us()
+                sh.seed = ((now ^ (sh.pid * 7919) ^ (sh.virts.to_i64() * 104729) ^ (Sys.sc0(SYS_GETPID) << 12)) & 0x7fffffff).to_u32()
+                sh.seed_of = sh.virt
+            }
             let v = next_random(mut sh)
             sh.tmp.push_i64(v)
         }
@@ -531,7 +897,7 @@ pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
         V_SHELLOPTS => push_shellopts(mut sh)
         V_BASHOPTS => push_bashopts(mut sh)
         V_FUNCNAME => {
-            if sh.depth == 0 { return false }
+            if sh.depth == 0 && !sh.gave_up { return false }
             push_frame_name(mut sh, 0)
         }
         V_BASH_SOURCE => {
@@ -587,15 +953,30 @@ pub fn arr_clone(mut sh: Sh, a: u32) -> u32 {
 }
 
 /// Makes a variable an array, its value element 0.
-pub fn to_array(mut sh: Sh, id: u32, assoc: bool) {
+pub fn to_array(mut sh: Sh, id: u32, assoc: bool) needs { Sys } { make_array(mut sh, id, assoc, false) }
+
+/// `quiet`: `declare` asks for it.
+pub fn make_array(mut sh: Sh, id: u32, assoc: bool, quiet: bool) needs { Sys } {
     let v = sh.vars[id.to_u64()]
     if v.arr != NONE { return }
     touch(mut sh, id, true)
+    if (v.flags & F_REF) != 0 && quiet {
+        // `local -n m; declare -A m` keeps both, outside of functions the reference goes.
+        if (v.flags & F_LOCAL) == 0 { sh.vars[id.to_u64()].flags &= ~F_REF }
+    } else if (v.flags & F_REF) != 0 {
+        let m = bytes_of(b"warning: ")
+        m.push_bytes(sh.c.name(id))
+        m.push_str(": removing nameref attribute")
+        complain(mut sh, m)
+        sh.vars[id.to_u64()].flags &= ~F_REF
+    }
     let a = arr_new(mut sh)
     let old = sh.vars[id.to_u64()].val
     sh.vars[id.to_u64()].arr = a
     sh.vars[id.to_u64()].val = UNSET
     sh.vars[id.to_u64()].flags |= if assoc { F_ASSOC } else { F_ARR }
+    // Programs don't get arrays, nor the value that it had.
+    if (v.flags & F_EXPORT) != 0 { sh.env_old = true }
     if old.tag != TAG_UNSET {
         if assoc {
             let k = sh.heap.make(b"0")
@@ -616,7 +997,7 @@ pub fn arr_find(r: Arr, i: i64) -> u64 {
 
 pub fn arr_get(sh: Sh, a: u32, i: i64) -> Val {
     let r = sh.arrs[a.to_u64()]
-    if i < 0 { return UNSET }
+    if i < 0 && !r.sparse { return UNSET }
     if r.sparse {
         let k = arr_find(r, i)
         return if k < r.idx.len() && r.idx[k] == i { r.vals[k] } else { UNSET }
@@ -624,7 +1005,8 @@ pub fn arr_get(sh: Sh, a: u32, i: i64) -> Val {
     if i.to_u64() < r.vals.len() { r.vals[i.to_u64()] } else { UNSET }
 }
 
-/// One more than the highest index in use.
+/// One more than the highest index in use. After the highest one there is, bash starts again at the lowest.
+@overflow(wrap)
 pub fn arr_top(sh: Sh, a: u32) -> i64 {
     let r = sh.arrs[a.to_u64()]
     if r.sparse { return if r.idx.len() > 0 { r.idx[r.idx.len() - 1] + 1 } else { 0 } }
@@ -632,17 +1014,18 @@ pub fn arr_top(sh: Sh, a: u32) -> i64 {
 }
 
 pub fn arr_set(mut sh: Sh, id: u32, i: i64, v: Val) {
+    if (sh.vars[id.to_u64()].flags & F_EXPORT) != 0 { sh.env_old = true }
     let a = sh.vars[id.to_u64()].arr.to_u64()
     if !sh.arrs[a].sparse {
         let n = sh.arrs[a].vals.len().to_i64()
-        if i < n {
+        if i >= 0 && i < n {
             let old = sh.arrs[a].vals[i.to_u64()]
             if old.tag == TAG_UNSET { sh.arrs[a].count += 1 }
             sh.heap.drop(old)
             sh.arrs[a].vals[i.to_u64()] = v
             return
         }
-        if i < n + 1024 || i < sh.arrs[a].count.to_i64() * 8 {
+        if i >= 0 && (i < n + 1024 || i < sh.arrs[a].count.to_i64() * 8) {
             while sh.arrs[a].vals.len().to_i64() < i { sh.arrs[a].vals.push(UNSET) }
             sh.arrs[a].vals.push(v)
             sh.arrs[a].count += 1
@@ -701,7 +1084,7 @@ pub fn arr_unset(mut sh: Sh, id: u32, i: i64) {
 }
 
 @overflow(wrap)
-priv fn key_hash(b: [u8]) -> u32 {
+pub fn key_hash(b: [u8]) -> u32 {
     let h: u32 = 2166136261
     for i in 0..b.len() { h = h * 16777619 ^ b[i].to_u32() }
     h
@@ -731,6 +1114,7 @@ pub fn assoc_get(sh: Sh, a: u32, key: [u8]) -> Val {
 
 /// Both `key` and `v` belong to the array afterwards.
 pub fn assoc_set(mut sh: Sh, id: u32, key: Val, v: Val) {
+    if (sh.vars[id.to_u64()].flags & F_EXPORT) != 0 { sh.env_old = true }
     let a = sh.vars[id.to_u64()].arr
     let kb = std.bytes.Bytes.new()
     push_val(mut kb, sh.heap, key)
@@ -836,7 +1220,7 @@ pub fn get_key(mut sh: Sh, id: u32, key: Val) -> Val needs { Sys } {
     let i = arith_text(mut sh, b)
     if sh.aerr { sh.far = true }
     if v.arr == NONE { return if i == 0 { v.val } else { UNSET } }
-    if i < 0 { i += arr_top(sh, v.arr) }
+    if i < 0 { i = i.wrapping_add(arr_top(sh, v.arr)) }
     arr_get(sh, v.arr, i)
 }
 
@@ -870,17 +1254,23 @@ pub fn arr_set_at(mut sh: Sh, id: u32, i: i64, v: Val, what: [u8]) -> bool needs
         deny(mut sh, id)
         return false
     }
-    if sh.vars[id.to_u64()].arr == NONE { to_array(mut sh, id, false) }
-    touch(mut sh, id, true)
     let k = i
-    if k < 0 { k += arr_top(sh, sh.vars[id.to_u64()].arr) }
     if k < 0 {
+        // A plain value is element 0. Without such an element the variable stays what it was.
+        let had = sh.vars[id.to_u64()]
+        k = k.wrapping_add(if had.arr != NONE { arr_top(sh, had.arr) } else if had.val.tag != TAG_UNSET { 1 } else { 0 })
+    }
+    if k >= 0 {
+        if sh.vars[id.to_u64()].arr == NONE { to_array(mut sh, id, false) }
+        touch(mut sh, id, true)
+    } else {
         sh.heap.drop(v)
         let m = bytes_of(sh.c.name(id))
         m.push_byte('[')
         m.push_bytes(what)
         m.push_str("]: bad array subscript")
         complain(mut sh, m)
+        end_if_strict(mut sh)
         return false
     }
     arr_set(mut sh, id, k, v)

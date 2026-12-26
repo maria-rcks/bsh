@@ -33,16 +33,16 @@ pub fn control_on(mut sh: Sh) needs { Sys } {
     if !sh.interactive {
         let t = open_at(b"/dev/tty", O_RDWR)
         if t < 0 { return }
-        if owner_of(t) == sh.pgrp { sh.tty = far(t) }
+        if owner_of(t) == sh.pgrp { sh.tty = own(mut sh, far(t)) }
         close_fd(t)
         if sh.tty >= 0 { let _ = Sys.g_signal(22, 1) }
         return
     }
-    sh.tty = far(0)
+    sh.tty = own(mut sh, far(0))
     if sh.tty < 0 { return }
     // Started in the background, a shell waits until it is brought to the front.
     for _ in 0..50 {
-        let g = owner_of(sh.tty)
+        let g = owner_of(num(sh, sh.tty))
         if g < 0 || g == sh.pgrp { break }
         let _ = Sys.sc2(SYS_KILL, 0, 21)
     }
@@ -67,15 +67,15 @@ priv fn owner_of(tty: i64) -> i64 needs { Sys } {
 priv fn give_terminal(sh: Sh, group: i64) needs { Sys } {
     if sh.tty < 0 { return }
     let g: [i32; 1] = [group.to_i32()]
-    let _ = Sys.sc_int_at(SYS_IOCTL, sh.tty, TIOCSPGRP, mut g)
+    let _ = Sys.sc_int_at(SYS_IOCTL, num(sh, sh.tty), TIOCSPGRP, mut g)
 }
 
 /// Takes the terminal back after a job, or after one that couldn't start.
 pub fn take_terminal(sh: Sh) needs { Sys } { give_terminal(sh, sh.pgrp) }
 
 /// Remembers how the terminal is set, for after a program that leaves it in disorder.
-priv fn keep_terminal(mut sh: Sh) needs { Sys } { if sh.tty >= 0 && sh.interactive { let _ = Sys.sc_ioctl(SYS_IOCTL, sh.tty, TCGETS, mut sh.term) } }
-priv fn reset_terminal(mut sh: Sh) needs { Sys } { if sh.tty >= 0 && sh.interactive { let _ = Sys.sc_ioctl(SYS_IOCTL, sh.tty, TCSETSW, mut sh.term) } }
+priv fn keep_terminal(mut sh: Sh) needs { Sys } { if sh.tty >= 0 && sh.interactive { let _ = Sys.sc_ioctl(SYS_IOCTL, num(sh, sh.tty), TCGETS, mut sh.term) } }
+priv fn reset_terminal(mut sh: Sh) needs { Sys } { if sh.tty >= 0 && sh.interactive { let _ = Sys.sc_ioctl(SYS_IOCTL, num(sh, sh.tty), TCSETSW, mut sh.term) } }
 
 /// At the end of the shell: stopped jobs end too, and the terminal goes back to whoever had it.
 pub fn control_off(sh: Sh) needs { Sys } {
@@ -152,6 +152,7 @@ priv fn wait_front(mut sh: Sh, mut pids: Vec<i64>, mut done: Vec<i32>) -> i32 ne
                 return (st[0] >> 8) & 0xff
             }
             done[i] = if r < 0 { 127 } else { status_of(st[0]) }
+            if r >= 0 { note_refusal(mut sh, st[0]) }
             raw = if r < 0 { 0 } else { st[0] }
             killed = pids[i]
             pids[i] = 0
@@ -165,7 +166,11 @@ priv fn wait_front(mut sh: Sh, mut pids: Vec<i64>, mut done: Vec<i32>) -> i32 ne
     }
     reset_terminal(mut sh)
     if sig == 2 {
-        if at_prompt(sh) {
+        if at_prompt(sh) && sh.traps.len() > 2 && sh.traps[2] != NONE {
+            // The terminal only told the job. As in bash the trap doesn't run for that, and the line goes on.
+            sh.status = 130
+            err_text(mut sh, b"\n")
+        } else if at_prompt(sh) {
             // Ctrl+C ended it, so what follows on the line doesn't run either.
             sh.status = 130
             sh.jump = J_LINE
@@ -237,7 +242,7 @@ priv fn put_away(mut sh: Sh, k: u64, pids: Vec<i64>, done: Vec<i32>, group: i64,
 }
 
 /// The text of a command that runs as a job.
-priv fn text_of(mut sh: Sh, node: u32) -> std.bytes.Bytes {
+pub fn text_of(mut sh: Sh, node: u32) -> std.bytes.Bytes {
     if node == NONE || (sh.c.at(node) & 0xff) == C_SIMPLE { return command_source(mut sh) }
     let i = sh.c.tracks.len()
     while i > 0 {

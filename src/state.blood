@@ -157,6 +157,8 @@ pub const F_LOCAL: u32 = 4096
 pub const F_TRACED: u32 = 0x4000_0000 // only between `declare -t` and the function
 pub const F_FILLED: u32 = 8192 // an array that was given elements, perhaps none
 pub const F_TEMP: u32 = 16384 // set before a command, or a local that began as such a variable
+pub const F_STAY: u32 = 32768 // `x=1 f`, and f says `export x`: when the function ends, the value goes to the variable that was there before, and so on outwards
+pub const F_KEPT: u32 = 65536 // a local that has outlived its function in that way: after `unset` its name still counts as declared
 pub const F_SLOW: u32 = 0x6fe // anything that a plain assignment must look at
 
 @derive(Copy)
@@ -166,13 +168,19 @@ pub const NO_VAR: Var = Var { flags: 0, arr: NONE, mark: 0, depth: 0, val: UNSET
 
 /// A variable or function as it was before a function's local or a subshell changed it.
 @derive(Copy)
-pub struct Save { kind: u32, id: u32, var: Var, at: u32 }
+/// `orig`: a subshell has changed the hidden variable in the entry, and the one of the shell around it is in `origs` there.
+pub struct Save { kind: u32, id: u32, var: Var, at: u32, was: u32 = 0, orig: u32 = NONE }
 pub const SV_LOCAL: u32 = 1
 pub const SV_VIRT: u32 = 2
 pub const SV_FUNC: u32 = 3
 pub const SV_TEMP: u32 = 4 // a variable before a command
+pub const STAYED: u32 = 0xffff_fffe // `at` of a SV_TEMP that a function called from here has left behind
 pub const SV_DEAD: u32 = 5 // nothing to put back: `unset` has uncovered the variable for good
-pub const SV_BACK: u32 = 6 // a subshell did that to the entry `at`, which comes back with it; its kind is above bit 8
+pub const SV_OPTIONS: u32 = 7 // `local -`: the options are in `kept_options` at `at`
+pub const SV_SELF: u32 = 8 // as SV_LOCAL or SV_TEMP (that is in `var.depth`), but the variable lives on under the number `at`: a reference with its own name leads there
+pub const SV_PATH: u32 = 9 // where a hashed program was, a place in `paths`
+pub const SV_FD: u32 = 10 // the descriptor `at`, which `{x}>file` has opened in a subshell
+pub const SV_BACK: u32 = 6 // a subshell has changed the entry `at`, which comes back with it; its kind is above bit 8, and `was` is its own `at`. With SECONDS, `was` is where the clock stood
 
 /// A piece of `Sh.tmp`, one argument of a command.
 @derive(Copy)
@@ -192,17 +200,22 @@ pub const KEY_BAD: u32 = 3 // its formula was wrong
 @derive(Copy)
 pub struct Frame { func: u32, line: u32, source: u32 }
 
+/// flags: 1 exported, 2 read-only, 4 traced, 8 its text is the script's own, 16, 32 and 64 how it was read (extglob, braces,
+/// POSIX mode), 128 its text is `sh.shelf[at]`.
 @derive(Copy)
 pub struct Func { from: u32, node: u32, at: u32, len: u32, line: u32, source: u32, flags: u32 }
 
 /// The open script or string.
 pub struct Input { buf: std.bytes.Bytes, p: Parse, fd: i64, ended: bool, bytewise: bool, start: u64 }
 
-/// A descriptor the shell moved away while a redirection lasts.
+/// A descriptor the shell moved away while a redirection lasts. `kept` is a ticket, or -1 when it wasn't open. It is hidden
+/// where bash would have a process of its own, in which nothing is put aside.
 @derive(Copy)
-pub struct Moved { fd: i64, kept: i64, ofd: i64, obase: u64, efd: i64 }
+pub struct Moved { fd: i64, kept: i64, hidden: bool, ofd: i64, obase: u64, efd: i64 }
 
 @derive(Copy)
+pub struct Sub { pid: i64, done: bool, status: i32 }
+
 pub struct Job {
     pid: i64 // of the last process
     pgid: i64 // the process group of its own, or 0
@@ -216,6 +229,7 @@ pub struct Job {
     seen: bool // the user knows that it is stopped
     told: bool // the user knows that it has ended, so it is off the list
     led: bool // the last process ended first: `pid` is another one and `status` is settled
+    gone: bool // `wait -n` has taken it off the list
 }
 
 /// Another process of a job.
@@ -246,7 +260,14 @@ pub struct Sh {
     arrs: Vec<Arr>
     arr_free: Vec<u32>
     saves: Vec<Save>
+    books: Vec<std.bytes.Bytes> // only in a build that watches subshells
+    origs: Vec<Var>
     funcs: Vec<Func>
+    func_free: Vec<u32>
+    shelf: Vec<std.bytes.Bytes> // the text of functions whose code has been given up
+    shelf_free: Vec<u64>
+    floor: (u64, u64) // what lies above in `c.ops` and `c.text` isn't running: functions there can be read again
+    grown: u64 // how much code functions have left behind since the last clean-up
     frames: Vec<Frame>
     tmp: std.bytes.Bytes
     mk: std.bytes.Bytes
@@ -260,6 +281,7 @@ pub struct Sh {
     lazy: u32 // 1: output may wait a little; 2: only when nobody looks at the status
     waited: u32
     moved: Vec<Moved>
+    own: Vec<i64> // the shell's own descriptors, see own.blood
     // Reading from a descriptor
     rfd: i64
     rbuf: std.bytes.Bytes
@@ -273,6 +295,7 @@ pub struct Sh {
     pos: Vec<Val>
     status: i32
     line: u32
+    lift: u32 // what the lines inside of a $( ) need on top: they count from the command that it stands in
     jump: u32
     jn: u32
     loops: u32
@@ -292,6 +315,7 @@ pub struct Sh {
     cwd: std.bytes.Bytes
     home_fd: i64
     o: Options
+    kept_options: Vec<Options>
     ifs: [u8; 256]
     ifs_first: u8
     ifs_none: bool
@@ -303,12 +327,37 @@ pub struct Sh {
     jobs: Vec<Job>
     traps: Vec<u32> // by signal: the text's place in `trap_text`, or NONE
     trap_text: Vec<std.bytes.Bytes>
+    trap_free: Vec<u32>
+    catches: bool // some signal has a trap that does something
+    asks_pid: bool // the script has names that only a process of its own can answer or change: BASHPID, BASH_ARGV0, BASH_XTRACEFD
+    waits: bool // the word `wait` is in it
+    subs: Vec<Sub> // the processes of <( ) and >( ), for `wait $!`
+    sig_trap: i32 // the signal whose trap runs, or 0
+    turns: u32 // of loops in a subshell without a process, while that is so
+    fifo: bool // a program's redirections are being opened, and it gets its process early if one is a named pipe
+    int_end: bool // the subshell without a process has ended as if by SIGINT
+    split: i64 // that process, seen from the shell
+    split_child: bool // and this is it
+    trace_late: u64 // `set -x` still has to show the words from this one on, plus 1, or 0
+    ran: u32 // how many commands with a name have run
+    logged_out: bool // ~/.bash_logout has been read
+    own_vars: u64 // how many of the last entries in `saves` are the variables before the program that starts now
+    split_to: (i64, bool, bool) // its process group, whether it gets the terminal, and whether it runs in the background
     in_trap: bool
+    fed: bool // background commands read the input they find, because a compound command or a pipeline around them has one
+    star: bool // the value of a variable is being worked out, where bash joins an unquoted $* if IFS is empty
+    whole: bool // the function that is called next is all of a pipeline's stage or of a background job
+    drops: bool // the function that runs is the last thing in a $( ), and its last program takes the place of the process
+    no_exit_trap: bool // this subshell ends without its EXIT trap
+    ret_was: i32 // how the command before `return` ended
     in_return: bool // the RETURN trap runs, and functions that it calls don't run it again
     err_trap: bool
     paths: Vec<std.bytes.Bytes> // where hashed programs are
     hits: Vec<u32>
+    paths_from: u64 // what stands before that in `paths` is forgotten
+    paths_at: u64 // where those of the subshell at work begin
     aliases: Vec<std.bytes.Bytes>
+    alias_free: Vec<u32>
     dirs: Vec<std.bytes.Bytes>
     sources: Vec<std.bytes.Bytes>
     source: u32
@@ -316,6 +365,13 @@ pub struct Sh {
     amsg: bool
     adepth: u32
     seed: u32
+    hide: bool // what the next redirections put aside is hidden from the script
+    trace_fd: i64 // where `set -x` writes, or -1
+    level_x: u32 // how many substitutions, evals, sourced files and traps are at work, for the + of `set -x`
+    cmd_node: u32 // the compound command that $BASH_COMMAND shows, or NONE
+    cmd_part: u32 // which part of it
+    joins: bool // the text that is being expanded is a value, where the results of `${a[@]#x}` are joined as in "$*"
+    seed_of: u32 // the subshell that $RANDOM was seeded in: any other one starts anew
     seconds: i64
     started: i64
     opt_at: u64
@@ -332,7 +388,6 @@ pub struct Sh {
     ps4_deep: bool
     procs: Vec<i64> // descriptors of process substitutions, to be closed after the command
     lineno_base: u32
-    cmd_node: u32
     subst_status: bool
     trap_line: u32
     last_dyn: Val
@@ -346,8 +401,11 @@ pub struct Sh {
     argptr: Vec<u64>
     out_name: u32
     out_line: u32
-    parse_line: u32
+    re: Regex // the last expression of `=~`
+    parse_line: u32 // where the command that was read last ends
+    ends_at: u32 // the line that is named when `stands` is killed
     no_exec: bool
+    refused: bool // something bsh can't do yet: the whole script ends, not only the subshell that it was in
     dollar_line: u32
     exiting: bool
     devnull: i64
@@ -373,26 +431,44 @@ pub struct Sh {
     exit_code: i32
     in_exit: bool
     dup_name: std.bytes.Bytes // the file of `>& name`
+    by_builtin: bool // behind the word `builtin`, where `set -e` counts mistakes even if they are tested
+    mild: bool // `command eval` runs this text: wrong assignments, eval and sourced files don't end a POSIX script in it
     tame: bool // `command` runs a special builtin, whose mistakes don't end the shell then
     lone: bool // the subshell right below the shell is a single command: with -c its errors end it like the shell
+    kills: bool // the script has `kill` and `$$` in it
+    sole: u32 // the command that is all of a ( ): a program there takes the place of the subshell, and nobody is left to run the ERR trap
     solo: u32 // the command that is all of a pipeline's stage or of a background job: no ERR trap in there for it
+    text_quiet: u32 // `quiet` when the text of `eval` or a sourced file began that is at work
+    err_quiet: u32 // up to this `quiet` the ERR trap still runs: it was set by a function that such a text has called
+    in_debug: bool // the DEBUG trap runs
+    inside: u32 // how many texts of `eval` and sourced files are at work in this process
+    within: bool // this subshell began inside of such a text or of a $( )
+    gathers: bool // it is a $( ) or <( ) itself
+    top: (u64, u64, bool) // the script's own parameters while a function runs, and their values
+    top_pos: Vec<Val>
+    gave_up: bool // an error has ended a function together with the script: $FUNCNAME still shows `main`
     text_moved: u64 // how much was redirected when the outermost `eval` or sourced file began, or NO_TEXT
     text_ends: (i64, u64, i64, i64)
     debugged: u32 // the stage of a pipeline that the DEBUG trap has seen already
     trap_status: i32 // how the last trap's command ended
     final: u32 // the last command of this process, or NONE: a program there takes its place
     lower: bool // that command runs
+    stands: u32 // the ( ) that a program in its last place stands for, or NONE
+    shows: u32 // such a program runs: `stands`, or NONE
+    int_off: bool // a background command, which has yet to note that SIGINT is ignored
     level_at: u64 // where SHLVL stands in the environment
     level: std.bytes.Bytes
     felled: i32 // the signal that the shell ends by, once its EXIT trap has run
     redirected: u32 // how many of the running functions have redirections of their own
     left: bool // this process is one background command: if that is a program, Ctrl+C doesn't reach it
-    flat: bool // this subshell is a $( ) or <( ), where `set -e` ends the functions before the EXIT trap runs
+    flat: bool // this subshell is a $( ) or <( ) or a stage of a pipeline that is a simple command, where `set -e` ends the functions before the EXIT trap runs
+    flat_at: u32 // how many functions were running when it began
     by_e: bool // `set -e` is what ends the shell
     skipdots: bool
     asked: bool
     hard: u64
     typed: u64 // lines at the prompt
+    eofs: u64 // how many times Ctrl+D has been ignored
     cut: bool // Ctrl+C ended a command
     norc: bool
     turned: bool // the next command comes after `!`
@@ -425,6 +501,7 @@ pub struct Sh {
     hung: bool // SIGHUP came: the prompt is over
     saved: u64 // how many lines of `past` are in the file
     mute: u32 // no word about programs that were killed: inside $( ), and while a pipeline is waited for
+    mute_around: u32 // the same for the ( ) that `stands` is
     raw: i32 // how the process ended that was last waited for, as the kernel says it
     words_of: u32 // a stage's own words are worked out before its subshell counts for BASH_SUBSHELL
     stage: bool // the next simple command is such a stage
@@ -449,5 +526,7 @@ pub struct Sh {
     rmw_key: std.bytes.Bytes
     rmw_sub: u32 // the subscript that isn't worked out again but stands for the remembered one, or NONE
     raw_tilde: bool // ~ stays: in a list for an associative array
+    swap_old: std.bytes.Bytes // of the last `:s/old/new/`, for `:&`
+    swap_new: std.bytes.Bytes
     past_from: u64 // how many older ones are gone
 }

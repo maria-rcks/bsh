@@ -235,7 +235,7 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
                 got = type_line(mut sh, mut text, bare)
             }
             if got != .Line { break }
-            if sh.o.histexpand {
+            if sh.o.histexpand && !in_document(mut sh, text) {
                 let .Some(t) = recall(mut sh, text.view_of()[from..]) else {
                     text.clear()
                     sh.jump = 0
@@ -264,6 +264,12 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
             continue
         }
         if sh.jump == J_EXIT { return }
+        if got == .End && text.len() == 0 && sh.o.ignoreeof && sh.eofs < eof_limit(mut sh) {
+            sh.eofs += 1
+            err_text(mut sh, b"\nUse \"exit\" to leave the shell.\n")
+            continue
+        }
+        sh.eofs = 0
         if got == .End && text.len() == 0 {
             err_text(mut sh, b"exit\n")
             sh.typed += 1
@@ -296,6 +302,35 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
             err_text(mut sh, b"\n")
         }
     }
+}
+
+/// How many times Ctrl+D is ignored in a row: $IGNOREEOF, or 10.
+priv fn eof_limit(mut sh: Sh) -> u64 {
+    let id = sh.c.find(b"IGNOREEOF")
+    if id == NONE || id.to_u64() >= sh.vars.len() || sh.vars[id.to_u64()].val.tag == TAG_UNSET { return 10 }
+    let v = var_int(sh, sh.vars[id.to_u64()].val)
+    if v > 0 { v.to_u64() } else { 10 }
+}
+
+/// Whether the last line of what has been typed belongs to a here-document, where `!` is nothing special.
+priv fn in_document(mut sh: Sh, text: std.bytes.Bytes) -> bool {
+    let n = text.len()
+    if n < 2 || std.bytes.find(text, 0, n, b"<<") >= n { return false }
+    let from = n - 1
+    while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+    if from == 0 { return false }
+    // Without that line: does the parser wait for the end of a document?
+    let t = bytes_of(text.view_of()[0..from])
+    let ops = sh.c.ops.len()
+    let lits = sh.c.text.len()
+    let p = Parse.new(0, t.len(), 1)
+    p.extglob = sh.o.extglob
+    p.posix = sh.o.posix
+    while p.err == 0 { if line_of(mut sh.c, mut p, t.view_of()) == NONE || p.pos >= t.len() { break } }
+    grow_vars(mut sh)
+    sh.c.back(ops, lits)
+    sh.c.kids.clear()
+    p.err == PE_MORE && p.waits_doc
 }
 
 /// Whether the text holds complete commands, or a mistake that more lines can't mend.

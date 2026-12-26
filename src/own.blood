@@ -1,0 +1,150 @@
+/// Descriptors that belong to the shell itself and not to its script: saved ones, pipes, the way back to a folder.
+///
+/// They have to have numbers, and a script may want any number for itself. So whoever holds one of them keeps a ticket,
+/// and only the table knows the number. When the script takes that number, the shell's own descriptor moves and every
+/// ticket stays good. To the script the number looks closed until then.
+namespace bsh
+
+/// Tickets begin here, far above any descriptor.
+pub const OWN: i64 = 1 << 30
+const FREE: i64 = -1
+/// The script has closed a saved descriptor by its number n, as it can in bash too: the table holds LOST - n.
+const LOST: i64 = -2
+
+/// Registers an open descriptor and answers its ticket. A negative number stays what it is.
+pub fn own(mut sh: Sh, n: i64) -> i64 needs { Sys } {
+    let fd = above(n)
+    if fd < 0 { return fd }
+    for i in 0..sh.own.len() {
+        if sh.own[i] == FREE {
+            sh.own[i] = fd
+            return OWN + i.to_i64()
+        }
+    }
+    sh.own.push(fd)
+    OWN + (sh.own.len() - 1).to_i64()
+}
+
+/// Moves a descriptor that opened as 0, 1 or 2, because the script had closed that one: nobody may take it for the
+/// script's own input or output.
+pub fn above(fd: i64) -> i64 needs { Sys } {
+    if fd < 0 || fd > 2 { return fd }
+    let to = far_copy(fd, 100)
+    close_fd(fd)
+    to
+}
+
+/// A copy of a descriptor from the number `low` on, or lower where the limit doesn't allow that.
+pub fn far_copy(fd: i64, low: i64) -> i64 needs { Sys } {
+    let to = Sys.sc3(SYS_FCNTL, fd, 1030, low)
+    if to == -22 && low > 10 { to = Sys.sc3(SYS_FCNTL, fd, 1030, 10) }
+    if to == -22 { to = Sys.sc3(SYS_FCNTL, fd, 1030, 3) }
+    to
+}
+
+/// A pipe that no program inherits: its reading and its writing end, or a negative number twice.
+pub fn new_pipe() -> (i64, i64) needs { Sys } {
+    let p: [i32; 2] = [0; 2]
+    let r = Sys.sc_ints(SYS_PIPE2, mut p, O_CLOEXEC)
+    if r < 0 { return (r, r) }
+    let a = above(p[0].to_i64())
+    let b = above(p[1].to_i64())
+    if a >= 0 && b >= 0 { return (a, b) }
+    if a >= 0 { close_fd(a) }
+    if b >= 0 { close_fd(b) }
+    (if a < 0 { a } else { b }, -1)
+}
+
+/// The descriptor behind a ticket. Everything else is a number already.
+@inline
+pub fn num(sh: Sh, t: i64) -> i64 { if t < OWN { t } else { sh.own[(t - OWN).to_u64()] } }
+
+/// A number that no descriptor has.
+pub const NO_FD: i64 = 0x7fff_ffff
+
+/// A descriptor by the number that a script has written. The large numbers are tickets, which are the shell's own.
+pub fn written_fd(n: i64) -> i64 { if n < 0 || n >= OWN { NO_FD } else { n } }
+
+/// Where a builtin reads that was told a number: 0 may lead to a file that only this command has.
+pub fn reading_fd(sh: Sh, n: i64) -> i64 { if n == 0 { sh.ifd } else { written_fd(n) } }
+
+/// Closes a descriptor, by ticket or by number.
+pub fn drop_fd(mut sh: Sh, t: i64) needs { Sys } {
+    let n = num(sh, t)
+    if n >= 0 { close_fd(n) }
+    if t >= OWN { sh.own[(t - OWN).to_u64()] = FREE }
+}
+
+/// The ticket of the shell's own descriptor with this number, or -1.
+pub fn owner(sh: Sh, n: i64) -> i64 {
+    for i in 0..sh.own.len() { if sh.own[i] == n { return OWN + i.to_i64() } }
+    -1
+}
+
+/// Whether the script may use this number: it is open, and it isn't one of the shell's own. What a redirection has saved
+/// can be reached by its number in bash, so it can here.
+pub fn script_fd(sh: Sh, n: i64) -> bool needs { Sys } {
+    if n >= OWN { return n - OWN < sh.own.len().to_i64() && num(sh, n) >= 0 }
+    if n < 0 { return false }
+    let t = owner(sh, n)
+    if t >= 0 && !is_saved(sh, t) { return false }
+    fd_open(n)
+}
+
+/// Whether it is the copy of a descriptor that a redirection of the script has put aside.
+pub fn is_saved(sh: Sh, t: i64) -> bool {
+    if t < OWN { return false }
+    for m in sh.moved { if m.kept == t && !m.hidden { return true } }
+    false
+}
+
+/// The number that a saved descriptor had when the script closed it, or -1.
+pub fn lost(sh: Sh, t: i64) -> i64 {
+    let n = num(sh, t)
+    if t >= OWN && n <= LOST { LOST - n } else { -1 }
+}
+
+/// The script opens something under this number: the shell's own descriptor goes elsewhere. False if there is no room.
+pub fn make_way(mut sh: Sh, n: i64) -> bool needs { Sys } {
+    let t = owner(sh, n)
+    if t < 0 { return true }
+    let to = far_copy(n, 100)
+    if to < 0 { return false }
+    close_fd(n)
+    sh.own[(t - OWN).to_u64()] = to
+    true
+}
+
+/// The script closes this number. True if there is nothing left to do: it was one of the shell's own.
+pub fn close_own(mut sh: Sh, n: i64) -> bool needs { Sys } {
+    let t = owner(sh, n)
+    if t < 0 { return false }
+    if is_saved(sh, t) {
+        close_fd(n)
+        sh.own[(t - OWN).to_u64()] = LOST - n
+    }
+    true
+}
+
+/// Turns the tickets among a program's descriptor changes into numbers. The pairs are (from, to), carried out in order, so
+/// none of them may land on a number that a later one still reads.
+pub fn settle_ops(mut sh: Sh, mut ops: Vec<i32>) -> bool needs { Sys } {
+    let top: i64 = 9
+    for i in 0..ops.len() / 2 { if ops[2 * i + 1].to_i64() > top { top = ops[2 * i + 1].to_i64() } }
+    for i in 0..ops.len() / 2 {
+        let from = ops[2 * i].to_i64()
+        if from < OWN { continue }
+        let n = num(sh, from)
+        let hit = false
+        for j in 0..i { if ops[2 * j + 1].to_i64() == n { hit = true } }
+        if hit {
+            let to = Sys.sc3(SYS_FCNTL, n, 1030, top + 1)
+            if to < 0 { return false }
+            close_fd(n)
+            sh.own[(from - OWN).to_u64()] = to
+            n = to
+        }
+        ops[2 * i] = n.to_i32()
+    }
+    true
+}

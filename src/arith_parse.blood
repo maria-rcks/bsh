@@ -39,8 +39,9 @@ pub const B_OR: u32 = 17
 pub const B_LAND: u32 = 18
 pub const B_LOR: u32 = 19
 
-/// Where the reader stands. `bad` is 0 or the kind of the first mistake, `tok` where its token began.
-pub struct Arith { pos: u64, end: u64, base: u64, bad: u32 = 0, tok: u64 = 0, dollars: Vec<u32>, dollar_ok: bool }
+/// Where the reader stands. `bad` is 0 or the kind of the first mistake, `tok` where its token began. bash counts while it
+/// reads: `done` is what it has worked out before it comes to the mistake.
+pub struct Arith { pos: u64, end: u64, base: u64, bad: u32 = 0, tok: u64 = 0, done: u32 = NONE, dollars: Vec<u32>, dollar_ok: bool }
 
 pub const AE_OPERAND: u32 = 1
 pub const AE_TOKEN: u32 = 2 // invalid arithmetic operator
@@ -71,6 +72,32 @@ priv fn a_skip(mut a: Arith, s: [u8]) {
 priv fn a_fail(mut a: Arith, why: u32) -> u32 {
     if a.bad == 0 { a.bad = why }
     NONE
+}
+
+/// After a mistake behind `l`, which was complete: that comes before what has been done since.
+priv fn a_before(mut c: Code, mut a: Arith, op: u32, l: u32) -> u32 {
+    a.done = if a.done == NONE { l } else { c.put3(op, l, a.done) }
+    NONE
+}
+
+/// Of `e` what is done when the token behind it can't be read: bash looks at that one before it uses the operand in front.
+priv fn a_pending(mut c: Code, e: u32) -> u32 {
+    let k = c.at(e) & 0xff
+    if k == E_SET { return a_pending(mut c, c.at(e + 2)) }
+    if k == E_VAR || k == E_ELEM { return a_number(mut c, 0) }
+    if k == E_COMMA || k == E_BIN {
+        let r = a_pending(mut c, c.at(e + 2))
+        return c.put3(E_COMMA, c.at(e + 1), r)
+    }
+    if k == E_AND || k == E_OR {
+        let r = a_pending(mut c, c.at(e + 2))
+        return c.put3(k, c.at(e + 1), r)
+    }
+    if k == E_COND {
+        let y = a_pending(mut c, c.at(e + 3))
+        return c.put4(E_COND, c.at(e + 1), c.at(e + 2), y)
+    }
+    e
 }
 
 /// Whether ++ or -- at the cursor belongs to the name behind it. In front of anything else it is two signs.
@@ -139,10 +166,22 @@ pub fn arith_parse(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
             if i < a.end && !is_digit(s[i]) && std.bytes.find_byte(b"=><+-*/%!()&|^~?:,[", 0, 19, s[i]) == 19 {
                 a.tok = i
                 let _ = a_fail(mut a, AE_TOKEN)
+                a.done = e
                 return NONE
             }
         }
         let _ = a_fail(mut a, if ch == '=' || a_setter(a, s).0 > 0 { AE_LVALUE } else if is_name_char(ch) || ch == ')' || ch == '(' || ch == '!' || ch == '~' || ch == '+' || ch == '-' || ch == ':' { AE_EXPR } else { AE_TOKEN })
+        // Behind a bracket everything in front has been worked out.
+        let i = a.tok
+        while i > 0 && (is_blank(s[i - 1]) || s[i - 1] == '\n') { i -= 1 }
+        a.done = if a.bad == AE_TOKEN && i > 0 && s[i - 1] != ')' { a_pending(mut c, e) } else { e }
+        if a.bad == AE_EXPR && is_name_start(ch) {
+            // That name has been looked up as well, unless a value for it follows.
+            let b = Arith { pos: a.pos, end: a.end, base: a.base, dollars: [], dollar_ok: false }
+            let z = a_primary(mut c, mut b, s)
+            a_skip(mut b, s)
+            if b.bad == 0 && !(b.pos < b.end && s[b.pos] == '=' && !(b.pos + 1 < b.end && s[b.pos + 1] == '=')) { a.done = c.put3(E_COMMA, a.done, z) }
+        }
         return NONE
     }
     e
@@ -158,6 +197,7 @@ priv fn a_comma(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
         if a.pos >= a.end || s[a.pos] != ',' { break l }
         a.pos += 1
         let r = a_assign(mut c, mut a, s)
+        if a.bad != 0 { return a_before(mut c, mut a, E_COMMA, l) }
         l = c.put3(E_COMMA, l, r)
         continue()
     }
@@ -170,11 +210,15 @@ priv fn a_assign(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
     let (n, op) = a_setter(a, s)
     if n == 0 { return l }
     let k = c.at(l) & 0xff
-    if k != E_VAR && k != E_ELEM { return a_fail(mut a, AE_LVALUE) }
+    if k != E_VAR && k != E_ELEM {
+        let _ = a_fail(mut a, AE_LVALUE)
+        return a_before(mut c, mut a, E_COMMA, l)
+    }
     a.pos += n
     a_skip(mut a, s)
     let off = a.pos - a.base
     let r = a_assign(mut c, mut a, s)
+    if a.bad != 0 { return NONE }
     c.put4(E_SET | op << 8, l, r, off.to_u32())
 }
 
@@ -185,15 +229,31 @@ priv fn a_cond(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
     if a.pos >= a.end || s[a.pos] != '?' { return q }
     a.pos += 1
     a_skip(mut a, s)
-    if a.pos >= a.end || s[a.pos] == ':' { return a_fail(mut a, AE_EXPR_EXPECTED) }
+    if a.pos >= a.end || s[a.pos] == ':' {
+        let _ = a_fail(mut a, AE_EXPR_EXPECTED)
+        return a_before(mut c, mut a, E_AND, q)
+    }
     let x = a_comma(mut c, mut a, s)
-    if a.bad != 0 { return NONE }
+    if a.bad != 0 { return a_before(mut c, mut a, E_AND, q) }
     a_skip(mut a, s)
-    if a.pos >= a.end || s[a.pos] != ':' { return a_fail(mut a, AE_COLON) }
+    if a.pos >= a.end || s[a.pos] != ':' {
+        let _ = a_fail(mut a, AE_COLON)
+        a.done = c.put3(E_AND, q, x)
+        return NONE
+    }
     a.pos += 1
     a_skip(mut a, s)
-    if a.pos >= a.end { return a_fail(mut a, AE_EXPR_EXPECTED) }
+    if a.pos >= a.end {
+        let _ = a_fail(mut a, AE_EXPR_EXPECTED)
+        a.done = c.put3(E_AND, q, x)
+        return NONE
+    }
     let y = a_cond(mut c, mut a, s)
+    if a.bad != 0 {
+        if a.done == NONE { a.done = a_number(mut c, 0) }
+        a.done = c.put4(E_COND, q, x, a.done)
+        return NONE
+    }
     c.put4(E_COND, q, x, y)
 }
 
@@ -209,7 +269,7 @@ priv fn a_climb(mut c: Code, mut a: Arith, s: [u8], min: u32) -> u32 {
         let off = a.pos - a.base
         // ** groups to the right, everything else to the left.
         let r = a_climb(mut c, mut a, s, if op == B_POW { power } else { power + 1 })
-        if a.bad != 0 { return NONE }
+        if a.bad != 0 { return a_before(mut c, mut a, if op == B_LAND { E_AND } else if op == B_LOR { E_OR } else { E_COMMA }, l) }
         l = if op == B_LAND { c.put3(E_AND, l, r) } else if op == B_LOR { c.put3(E_OR, l, r) } else { c.put4(E_BIN | op << 8, l, r, off.to_u32()) }
         continue()
     }
@@ -324,7 +384,11 @@ priv fn a_primary(mut c: Code, mut a: Arith, s: [u8]) -> u32 {
         let e = a_comma(mut c, mut a, s)
         if a.bad != 0 { return NONE }
         a_skip(mut a, s)
-        if a.pos >= a.end || s[a.pos] != ')' { return a_fail(mut a, AE_PAREN) }
+        if a.pos >= a.end || s[a.pos] != ')' {
+            let _ = a_fail(mut a, AE_PAREN)
+            a.done = e
+            return NONE
+        }
         a.pos += 1
         // `(x) = 1` assigns to nothing.
         let k = c.at(e) & 0xff
@@ -444,8 +508,13 @@ pub fn arith_node(mut c: Code, s: [u8], from: u64, to: u64) -> u32 {
             a.dollars.clear()
         }
         let p = Parse.new(from, to, 0)
+        let kids = c.kids.len()
         word = text_word(mut c, mut p, s, M_ARITH)
-        if p.err != 0 { return NONE }
+        if p.err == PE_MATCH && p.want == '}' {
+            // bash finds out when it gets there.
+            c.kids.truncate(kids)
+            word = broken_text(mut c, s[from..to])
+        } else if p.err != 0 { return NONE }
     }
     let at = c.keep(s[from..to])
     let node = c.put6(E_TOP, e, word, at, (to - from).to_u32(), a.dollars.len().to_u32())

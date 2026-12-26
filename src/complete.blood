@@ -607,7 +607,7 @@ pub fn generate(mut sh: Sh, t: Spec2, cmd: [u8], word: [u8], before: [u8]) -> Ve
         if (t.acts & (1u32 << x.to_u32())) != 0 { by_action(mut sh, x, word, mut out) }
     }
     if t.glob is .Some(g) {
-        let made = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, all: false, star: sh.o.globstar, buf: std.bytes.Bytes.new(), keys: [], spare: [] }
+        let made = Glob { out: std.bytes.Bytes.new(), at: [], utf8: sh.utf8, nocase: sh.o.nocaseglob, ext: sh.o.extglob, dots: sh.o.dotglob, all: false, star: sh.o.globstar, buf: std.bytes.Bytes.new(), keys: [], spare: [], held: [] }
         glob(mut made, g)
         glob_sort(mut made, false)
         for s in made.at { out.push(bytes_of(made.out.view_of()[s.at..s.at + s.len])) }

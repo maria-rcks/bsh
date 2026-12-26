@@ -16,7 +16,7 @@ pub const C_GROUP: u32 = 9 // body
 pub const C_IF: u32 = 10 // condition, then, else
 pub const C_WHILE: u32 = 11 // condition, body
 pub const C_UNTIL: u32 = 12
-pub const C_FOR: u32 = 13 // line, name, n or NONE, body, words
+pub const C_FOR: u32 = 13 // line, name, n or NONE, body, words, their text and its length
 pub const C_CFOR: u32 = 14 // line, start, condition, step, body
 pub const C_CASE: u32 = 15 // line, word, n, the word's text and length, clauses
 pub const C_SELECT: u32 = 16 // as C_FOR
@@ -32,6 +32,7 @@ pub const W_LIT: u32 = 1 // text, length
 pub const W_PARTS: u32 = 2 // n, parts
 pub const W_ASSIGN: u32 = 3 // an assignment as an argument of declare and its like
 pub const W_BROKEN: u32 = 4 // text, length: a here-document with a mistake in it, and what to say
+pub const W_RANGE: u32 = 5 // text, length: braces that are only looked at when the command runs. Flag 1: x=.. as an argument of declare, an assignment when braces are off
 pub const WF_QUOTED: u32 = 1
 pub const WF_GLOB: u32 = 2 // an unquoted glob character in the text itself
 pub const WF_EXP: u32 = 4 // an unquoted expansion
@@ -45,7 +46,7 @@ pub const P_VAR: u32 = 2 // name
 pub const P_POS: u32 = 3 // number
 pub const P_SPEC: u32 = 4 // character
 pub const P_PARAM: u32 = 5 // kind, which, subscript, operator, word, word, text, length
-pub const P_CMD: u32 = 6 // body
+pub const P_CMD: u32 = 6 // body, line, text, length, line of the text, `alias_turn`; flag 2: in backquotes, flag 4: an alias has been put in already, flag 8: it sets an alias
 pub const P_ARITH: u32 = 7 // expression
 pub const P_PROC: u32 = 8 // body; flag 2: >( )
 pub const P_TILDE: u32 = 9 // text, length of the user name
@@ -137,29 +138,46 @@ pub const TB_EF: u32 = 14
 pub struct Name { at: u32, len: u32, hash: u32, builtin: u32, func: u32, alias: u32, path: u32 }
 
 pub struct Code {
+    late_braces: bool // the script switches brace expansion on or off, so only the running command knows
     ops: Vec<u32>
     text: std.bytes.Bytes
     names: Vec<Name>
     ntext: std.bytes.Bytes
-    slots: Vec<u32>
+    slots: Vec<u64> // the hash above, the number and 1 below
     kids: Vec<u32>
+    words: Vec<u32> // of the commands that are being read
+    redirs: Vec<u32>
     track: bool // job control: keep the text of pipelines and subshells
+    track_all: bool // $BASH_COMMAND: that of loops, [[ ]] and the like too
     tracks: Vec<(u32, u32, u32)> // node, text, length
     low_ops: u64 // what lies below stays, whoever forgets the code of a line: a function was built there
     low_text: u64
     bad_sub: u8 // what a subscript lacks that was read just now, such as a quote; else 0
+    alias_turn: u32 // counts the changes to aliases
+    swaps: Vec<(u64, u64)> // where the text that is being read has the words of an alias in its place
     raw: Vec<(u32, u32, u32)> // node, from, to: only while a command is read to be printed
 }
 
 pub fn Code.new() -> Code {
-    Code { ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], track: false, tracks: [], low_ops: 0, low_text: 0, bad_sub: 0, raw: [] }
+    Code { late_braces: false, ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], words: [], redirs: [], track: false, track_all: false, tracks: [], low_ops: 0, low_text: 0, bad_sub: 0, alias_turn: 0, swaps: [], raw: [] }
 }
 
 @overflow(wrap)
 priv fn hash_of(b: [u8]) -> u32 {
-    let h: u32 = 2166136261
-    for i in 0..b.len() { h = (h ^ b[i].to_u32()) * 16777619 }
-    h
+    // Eight bytes at a time; the last ones may be read twice.
+    let n = b.len()
+    let h: u64 = n
+    if n >= 8 {
+        let i: u64 = 0
+        while i + 8 < n {
+            h = (h ^ std.bytes.load_u64_le(b, i)) * 0x9e37_79b9_7f4a_7c15
+            h ^= h >> 32
+            i += 8
+        }
+        h = h ^ std.bytes.load_u64_le(b, n - 8)
+    } else if n >= 4 { h = h ^ (std.bytes.load_u32_le(b, 0).to_u64() | std.bytes.load_u32_le(b, n - 4).to_u64() << 32) } else if n > 0 { h = h ^ (b[0].to_u64() << 8 | b[n / 2].to_u64() << 16 | b[n - 1].to_u64() << 24) }
+    h *= 0x9e37_79b9_7f4a_7c15
+    (h >> 32).to_u32()
 }
 
 /// The number of a name, or NONE when nobody has used it yet.
@@ -169,9 +187,13 @@ pub fn Code.find(c: Code, b: [u8]) -> u32 {
     let mask = c.slots.len() - 1
     let i = h.to_u64() & mask
     while c.slots[i] != 0 {
-        let id = c.slots[i] - 1
+        if c.slots[i] >> 32 != h.to_u64() {
+            i = (i + 1) & mask
+            continue
+        }
+        let id = (c.slots[i] & 0xffff_ffff).to_u32() - 1
         let n = c.names[id.to_u64()]
-        if n.hash == h && n.len.to_u64() == b.len() && std.bytes.eq(c.ntext.view_of()[n.at.to_u64()..(n.at + n.len).to_u64()], b) { return id }
+        if n.len.to_u64() == b.len() && std.bytes.eq(c.ntext.view_of()[n.at.to_u64()..(n.at + n.len).to_u64()], b) { return id }
         i = (i + 1) & mask
     }
     NONE
@@ -202,14 +224,14 @@ pub fn Code.place(mut c: Code, id: u32, h: u32) {
     let mask = c.slots.len() - 1
     let i = h.to_u64() & mask
     while c.slots[i] != 0 { i = (i + 1) & mask }
-    c.slots[i] = id + 1
+    c.slots[i] = h.to_u64() << 32 | (id + 1).to_u64()
 }
 
 /// The number of the name whose text is the piece `at..at+len` of the literal text.
 pub fn Code.intern_text(mut c: Code, at: u32, len: u32) -> u32 {
-    let b = std.bytes.Bytes.with_capacity(len.to_u64())
     let got = c.find(c.text.view_of()[at.to_u64()..(at + len).to_u64()])
     if got != NONE { return got }
+    let b = std.bytes.Bytes.with_capacity(len.to_u64())
     b.push_bytes(c.text.view_of()[at.to_u64()..(at + len).to_u64()])
     c.add_name(b)
 }

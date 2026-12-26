@@ -2,7 +2,9 @@
 namespace bsh
 
 @derive(Copy)
-pub struct Match { utf8: bool, nocase: bool, ext: bool, path: bool }
+/// `sure`: both texts are known to be whole characters. `part`: 1 when the text is a
+/// piece of a longer one, 2 within a list. `lead`: a dot at the very front has to stand in the pattern itself.
+pub struct Match { utf8: bool, nocase: bool, ext: bool, path: bool, sure: bool = false, part: i32 = 0, lead: bool = false }
 
 priv fn fold(ch: u8) -> u8 { if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch } }
 
@@ -23,7 +25,39 @@ pub fn char_at(s: [u8], i: u64, n: u64) -> u32 {
 }
 
 /// Whether all of `s` matches all of `p`.
-pub fn matches(p: [u8], s: [u8], m: Match) -> bool { match_from(p, 0, s, 0, m) }
+pub fn matches(p: [u8], s: [u8], m: Match) -> bool {
+    let how = m
+    if m.utf8 && !m.sure && (m.nocase || takes_any(p)) && !(whole_chars(s) && whole_chars(p)) { how.utf8 = false }
+    match_from(p, 0, s, 0, how)
+}
+
+/// Whether characters count in a pattern, not only bytes.
+priv fn takes_any(p: [u8]) -> bool {
+    for ch in p { if ch == '?' || ch == '[' || ch == '(' { return true } }
+    false
+}
+
+/// Whether all of this is UTF-8. If not, bash goes through both texts byte by byte.
+pub fn whole_chars(s: [u8]) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] < 0x80 {
+            i += 1
+            continue
+        }
+        let n = char_len(s, i, true)
+        if n == 1 { return false }
+        i += n
+    }
+    true
+}
+
+/// The matcher for all of `s` and its parts.
+pub fn made_sure(p: [u8], s: [u8], m: Match) -> Match {
+    let how = m
+    if m.utf8 && whole_chars(s) && whole_chars(p) { how.sure = true }
+    how
+}
 
 @inline
 priv fn magic(ch: u8) -> bool { ch == '*' || ch == '?' || ch == '[' || ch == '\\' || ch == '@' || ch == '+' || ch == '!' }
@@ -48,7 +82,7 @@ priv fn match_from(p: [u8], pi: u64, s: [u8], si: u64, m: Match) -> bool {
     let star = false
     while true {
         // Ordinary characters, which is most of them.
-        while i < p.len() && k < s.len() && p[i] == s[k] && !magic(p[i]) {
+        while i < p.len() && k < s.len() && p[i] == s[k] && !magic(p[i]) && (p[i] < 0x80 || !m.nocase) {
             i += 1
             k += 1
         }
@@ -56,13 +90,60 @@ priv fn match_from(p: [u8], pi: u64, s: [u8], si: u64, m: Match) -> bool {
         let ok = false
         if i >= p.len() { if k >= s.len() { return true } } else {
             let ch = p[i]
-            if m.ext && is_ext(p, i, m) {
+            if m.lead && k == 0 && s.len() > 0 && s[0] == '.' {
+                // Only ?( ), *( ), @( ) and +( ) may still have a dot of their own.
+                let list = is_ext(p, i, m)
+                if (list && ch == '!') || (!list && (ch == '*' || ch == '?' || ch == '[')) { return false }
+            }
+            if m.ext && i + 1 < p.len() && p[i + 1] == '(' && (ch == '@' || ch == '*' || ch == '?' || ch == '+' || ch == '!') && list_end(p, i + 1) == 0 {
+                // A list that never closes is only text.
+                if p[i..] == s[k..] { return true }
+            } else if m.ext && is_ext(p, i, m) {
                 // Lists need trying every way, so the rest is matched by recursion.
                 if match_list(p, i, s, k, m) { return true }
             } else if ch == '*' {
                 i += 1
-                while i < p.len() && p[i] == '*' && !is_ext(p, i, m) { i += 1 }
-                if i >= p.len() { return !m.path || std.bytes.find_byte(s, k, s.len(), '/') == s.len() }
+                let first = i
+                while i < p.len() && p[i] == '*' && !starts_list(p, i, m) { i += 1 }
+                if m.ext {
+                    // `?` behind it takes a character at once. ?( ) and *( ) are tried like the others,
+                    // ?( ) at the end too, and then passed over. One that never closes ends the pattern.
+                    let j = i
+                    let at = k
+                    while j < p.len() && (p[j] == '?' || p[j] == '*') {
+                        if starts_list(p, j, m) {
+                            let close = list_end(p, j + 1)
+                            if close > 0 && close + 1 < p.len() {
+                                let t = at
+                                while t < s.len() {
+                                    if match_from(p, j, s, t, m) { return true }
+                                    if m.path && s[t] == '/' { break }
+                                    t += char_len(s, t, m.utf8)
+                                }
+                                if at >= s.len() && p[j] == '?' && match_from(p, j, s, at, m) { return true }
+                            }
+                            j = if close == 0 { p.len() } else { close + 1 }
+                            i = j
+                            k = at
+                            continue
+                        }
+                        if p[j] == '?' {
+                            if at >= s.len() || (m.path && s[at] == '/') { return false }
+                            at += char_len(s, at, m.utf8)
+                        }
+                        j += 1
+                    }
+                    if j < p.len() && starts_list(p, j, m) { return star_list(p, j, s, at, m) }
+                }
+                if i >= p.len() { return !(m.path && i > first && k < s.len() && s[k] == '/') } // also past a slash, which GLOBIGNORE sees, but `**` doesn't begin at one
+                if m.path && all_any(p, i) {
+                    // `*?` the same, once each `?` has its character.
+                    for _ in i..p.len() {
+                        if k >= s.len() || s[k] == '/' { return false }
+                        k += char_len(s, k, m.utf8)
+                    }
+                    return true
+                }
                 if !m.nocase && all_plain(p, i) {
                     // `*.c`: only the end of the text counts.
                     let rest = p[i..]
@@ -99,7 +180,16 @@ priv fn match_from(p: [u8], pi: u64, s: [u8], si: u64, m: Match) -> bool {
                         lit = p[i + 1]
                         step = 2
                     }
-                    if lit == s[k] || (m.nocase && fold(lit) == fold(s[k])) {
+                    if m.nocase && m.utf8 && lit >= 0x80 {
+                        let at = i + step - 1
+                        let a = char_len(p, at, true)
+                        let b = char_len(s, k, true)
+                        if lower_of(char_at(p, at, a)) == lower_of(char_at(s, k, b)) {
+                            i = at + a
+                            k += b
+                            ok = true
+                        }
+                    } else if lit == s[k] || (m.nocase && fold(lit) == fold(s[k])) {
                         i += step
                         k += 1
                         ok = true
@@ -118,6 +208,35 @@ priv fn match_from(p: [u8], pi: u64, s: [u8], si: u64, m: Match) -> bool {
     false
 }
 
+@inline
+priv fn starts_list(p: [u8], i: u64, m: Match) -> bool { m.ext && i + 1 < p.len() && p[i + 1] == '(' && (p[i] == '@' || p[i] == '*' || p[i] == '?' || p[i] == '+' || p[i] == '!') }
+
+/// @( ), +( ) or !( ) at `i` with a star in front of it. bash tries it at every place where text is left, not at the end.
+/// For !( ) the end has rules of its own: it matches there, but not within another list.
+priv fn star_list(p: [u8], i: u64, s: [u8], from: u64, m: Match) -> bool {
+    if from >= s.len() && p[i] == '!' { return m.part == 0 || (m.part == 1 && match_from(p, i, s, from, m)) }
+    let k = from
+    loop {
+        if k >= s.len() { return false }
+        if match_from(p, i, s, k, m) { return true }
+        if m.path && s[k] == '/' { return false }
+        k += char_len(s, k, m.utf8)
+        continue()
+    }
+}
+
+/// Whether only question marks follow.
+priv fn all_any(p: [u8], from: u64) -> bool {
+    for i in from..p.len() { if p[i] != '?' { return false } }
+    true
+}
+
+/// Whether something in the list begins with a dot.
+priv fn has_dot(p: [u8], open: u64, close: u64) -> bool {
+    for i in open..close { if (p[i] == '(' || p[i] == '|') && (p[i + 1] == '.' || (p[i + 1] == '\\' && p[i + 2] == '.')) { return true } }
+    false
+}
+
 /// The parenthesis that closes a list opening at `at`, or 0.
 priv fn list_end(p: [u8], at: u64) -> u64 {
     let depth: u64 = 0
@@ -128,8 +247,16 @@ priv fn list_end(p: [u8], at: u64) -> u64 {
             let j = i + 1
             if j < p.len() && (p[j] == '!' || p[j] == '^') { j += 1 }
             if j < p.len() && p[j] == ']' { j += 1 }
-            while j < p.len() && p[j] != ']' { j += 1 }
-            if j < p.len() { i = j }
+            while j < p.len() && p[j] != ']' {
+                if p[j] == '[' && j + 1 < p.len() && (p[j + 1] == ':' || p[j + 1] == '.' || p[j + 1] == '=') {
+                    // [:alpha:] and its like have a bracket of their own.
+                    let e = std.bytes.find(p, j + 2, p.len(), [p[j + 1], ']'])
+                    if e < p.len() { j = e + 1 }
+                }
+                j += 1
+            }
+            if j >= p.len() { return 0 }
+            i = j
         } else if ch == '(' { depth += 1 } else if ch == ')' {
             depth -= 1
             if depth == 0 { return i }
@@ -145,13 +272,15 @@ priv fn alt_end(p: [u8], from: u64, close: u64) -> u64 {
     let depth: u64 = 0
     while i < close {
         let ch = p[i]
-        if ch == '\\' { i += 1 } else if ch == '(' { depth += 1 } else if ch == ')' { depth -= 1 } else if ch == '|' && depth == 0 { return i }
+        if ch == '\\' { i += 1 } else if ch == '(' { depth += 1 } else if ch == ')' { if depth > 0 { depth -= 1 } } else if ch == '|' && depth == 0 { return i }
         i += 1
     }
     close
 }
 
-priv fn any_alt(p: [u8], open: u64, close: u64, s: [u8], m: Match) -> bool {
+priv fn any_alt(p: [u8], open: u64, close: u64, s: [u8], around: Match) -> bool {
+    let m = around
+    m.part = 2
     let from = open + 1
     while true {
         let to = alt_end(p, from, close)
@@ -162,7 +291,12 @@ priv fn any_alt(p: [u8], open: u64, close: u64, s: [u8], m: Match) -> bool {
     false
 }
 
+@inline
+priv fn inside(s: [u8], e: u64, m: Match) -> bool { m.utf8 && e < s.len() && (s[e] & 0xc0) == 0x80 }
+
 priv fn match_list(p: [u8], at: u64, s: [u8], si: u64, m: Match) -> bool {
+    let within = m
+    within.lead = m.lead && si == 0
     let kind = p[at]
     let open = at + 1
     let close = list_end(p, open)
@@ -170,7 +304,7 @@ priv fn match_list(p: [u8], at: u64, s: [u8], si: u64, m: Match) -> bool {
     if kind == '!' {
         let e = s.len()
         loop {
-            if !any_alt(p, open, close, s[si..e], m) && match_from(p, rest, s, e, m) { return true }
+            if !inside(s, e, m) && !any_alt(p, open, close, s[si..e], within) && match_from(p, rest, s, e, m) { return true }
             if e == si { return false }
             e -= 1
             continue()
@@ -179,7 +313,9 @@ priv fn match_list(p: [u8], at: u64, s: [u8], si: u64, m: Match) -> bool {
     if (kind == '*' || kind == '?') && match_from(p, rest, s, si, m) { return true }
     let e = si
     while e <= s.len() {
-        if any_alt(p, open, close, s[si..e], m) {
+        // A dot at the very front is out of reach for what follows @( ) or +( ) that took nothing, unless the list knows dots.
+        let past = e == si && within.lead && s.len() > 0 && s[0] == '.' && kind != '*' && kind != '?' && !has_dot(p, open, close)
+        if !past && !inside(s, e, m) && any_alt(p, open, close, s[si..e], within) {
             if match_from(p, rest, s, e, m) { return true }
             // One more round of the same list.
             if (kind == '*' || kind == '+') && e > si && match_list_again(p, at, s, e, m) { return true }
@@ -190,11 +326,13 @@ priv fn match_list(p: [u8], at: u64, s: [u8], si: u64, m: Match) -> bool {
 }
 
 priv fn match_list_again(p: [u8], at: u64, s: [u8], si: u64, m: Match) -> bool {
+    let within = m
+    within.lead = false
     let open = at + 1
     let close = list_end(p, open)
     let e = si + 1
     while e <= s.len() {
-        if any_alt(p, open, close, s[si..e], m) {
+        if !inside(s, e, m) && any_alt(p, open, close, s[si..e], within) {
             if match_from(p, close + 1, s, e, m) || match_list_again(p, at, s, e, m) { return true }
         }
         e += 1
@@ -202,11 +340,34 @@ priv fn match_list_again(p: [u8], at: u64, s: [u8], si: u64, m: Match) -> bool {
     false
 }
 
+const SYMBOLS: [(str, u32); 62] = [("space", 32), ("exclamation-mark", 33), ("quotation-mark", 34), ("number-sign", 35), ("dollar-sign", 36), ("percent-sign", 37), ("ampersand", 38), ("apostrophe", 39), ("left-parenthesis", 40), ("right-parenthesis", 41), ("asterisk", 42), ("plus-sign", 43), ("comma", 44), ("hyphen", 45), ("hyphen-minus", 45), ("minus", 45), ("dash", 45), ("period", 46), ("full-stop", 46), ("slash", 47), ("solidus", 47), ("zero", 48), ("one", 49), ("two", 50), ("three", 51), ("four", 52), ("five", 53), ("six", 54), ("seven", 55), ("eight", 56), ("nine", 57), ("colon", 58), ("semicolon", 59), ("less-than-sign", 60), ("equals-sign", 61), ("greater-than-sign", 62), ("question-mark", 63), ("commercial-at", 64), ("left-square-bracket", 91), ("backslash", 92), ("reverse-solidus", 92), ("right-square-bracket", 93), ("circumflex", 94), ("circumflex-accent", 94), ("underscore", 95), ("low-line", 95), ("grave-accent", 96), ("left-brace", 123), ("left-curly-bracket", 123), ("vertical-line", 124), ("right-brace", 125), ("right-curly-bracket", 125), ("tilde", 126), ("tab", 9), ("newline", 10), ("vertical-tab", 11), ("form-feed", 12), ("carriage-return", 13), ("alert", 7), ("backspace", 8), ("NUL", 0), ("DEL", 127)]
+
+priv fn same_text(a: str, b: [u8]) -> bool {
+    for i in 0..b.len() { if a.byte(i) != b[i] { return false } }
+    true
+}
+
+priv fn small(v: u32, m: Match) -> u32 { if v < 0x80 { fold(v.to_u8()).to_u32() } else if m.utf8 && v != NONE { lower_of(v) } else { v } }
+
+/// `[.x.]` at `i`: where it ends, 0 if it doesn't, and its character, by itself or by its name in POSIX. NONE for a name
+/// that isn't known, which matches nothing.
+priv fn symbol(p: [u8], i: u64, m: Match) -> (u64, u32) {
+    let e = std.bytes.find(p, i + 2, p.len(), b".]")
+    if e >= p.len() { return (0, NONE) }
+    let t = p[i + 2..e]
+    if t.len() == 0 { return (e + 2, NONE) }
+    if char_len(p, i + 2, m.utf8) == t.len() { return (e + 2, char_at(p, i + 2, t.len())) }
+    for n in SYMBOLS { if n.0.len() == t.len() && same_text(n.0, t) { return (e + 2, n.1) } }
+    (e + 2, NONE)
+}
+
 /// A bracket expression at `at` against the character at `k`: where it ends (0 if it isn't one), and the answer.
 priv fn bracket(p: [u8], at: u64, s: [u8], k: u64, m: Match) -> (u64, bool) {
     let n = char_len(s, k, m.utf8)
     let want = char_at(s, k, n)
-    if m.nocase && want < 0x80 { want = fold(want.to_u8()).to_u32() }
+    // Classes look at the character itself, everything else at its small letter.
+    let own = want
+    if m.nocase { want = small(want, m) }
     let i = at + 1
     let not = i < p.len() && (p[i] == '!' || p[i] == '^')
     if not { i += 1 }
@@ -220,20 +381,32 @@ priv fn bracket(p: [u8], at: u64, s: [u8], k: u64, m: Match) -> (u64, bool) {
         if ch == '[' && i + 1 < p.len() && p[i + 1] == ':' {
             let e = std.bytes.find(p, i + 2, p.len(), b":]")
             if e < p.len() {
-                if in_class(p[i + 2..e], want, m.nocase) { hit = true }
+                if (own < 0x80 || m.utf8) && in_class(p[i + 2..e], own, false) { hit = true }
+                i = e + 2
+                continue
+            }
+            // Without its end the bracket is no member, the rest is.
+            i += 1
+            continue
+        }
+        if ch == '[' && i + 2 < p.len() && p[i + 1] == '=' {
+            let l = char_len(p, i + 2, m.utf8)
+            let e = i + 2 + l
+            if e + 1 < p.len() && p[e] == '=' && p[e + 1] == ']' {
+                let c = char_at(p, i + 2, l)
+                if m.nocase { c = small(c, m) }
+                // When it is another character, bash takes whatever comes next as a member, the closing bracket too.
+                if c == want { hit = true } else if !hit { first = true }
                 i = e + 2
                 continue
             }
         }
         let lo: u32 = 0
-        if ch == '[' && i + 1 < p.len() && (p[i + 1] == '.' || p[i + 1] == '=') {
-            let mark = p[i + 1]
-            let e = i + 2
-            while e + 1 < p.len() && !(p[e] == mark && p[e + 1] == ']') { e += 1 }
-            if e + 1 >= p.len() { return (0, false) }
-            let l = char_len(p, i + 2, m.utf8)
-            lo = char_at(p, i + 2, l)
-            i = e + 2
+        if ch == '[' && i + 1 < p.len() && p[i + 1] == '.' {
+            let r = symbol(p, i, m)
+            if r.0 == 0 { return (0, false) }
+            lo = r.1
+            i = r.0
         } else {
             if ch == '\\' && i + 1 < p.len() { i += 1 }
             let l = char_len(p, i, m.utf8)
@@ -243,10 +416,11 @@ priv fn bracket(p: [u8], at: u64, s: [u8], k: u64, m: Match) -> (u64, bool) {
         let hi = lo
         if i + 1 < p.len() && p[i] == '-' && p[i + 1] != ']' {
             i += 1
-            if p[i] == '[' && i + 1 < p.len() && (p[i + 1] == '.' || p[i + 1] == '=') {
-                let l = char_len(p, i + 2, m.utf8)
-                hi = char_at(p, i + 2, l)
-                i += 4 + l
+            if p[i] == '[' && i + 1 < p.len() && p[i + 1] == '.' {
+                let r = symbol(p, i, m)
+                if r.0 == 0 { return (0, false) }
+                hi = r.1
+                i = r.0
             } else {
                 if p[i] == '\\' && i + 1 < p.len() { i += 1 }
                 let l = char_len(p, i, m.utf8)
@@ -254,30 +428,44 @@ priv fn bracket(p: [u8], at: u64, s: [u8], k: u64, m: Match) -> (u64, bool) {
                 i += l
             }
         }
-        if want >= lo && want <= hi { hit = true }
-        if m.nocase && want >= 'a' && want <= 'z' && want - 32 >= lo && want - 32 <= hi { hit = true }
+        if m.nocase {
+            lo = small(lo, m)
+            hi = small(hi, m)
+        }
+        if lo != NONE && want >= lo && want <= hi { hit = true }
     }
     (i + 1, hit != not)
 }
+
+/// The blanks beyond ASCII that glibc counts as space; those that forbid a line break aren't among them.
+priv fn is_gap(v: u32) -> bool { v == 0x1680 || (v >= 0x2000 && v <= 0x2006) || (v >= 0x2008 && v <= 0x200a) || v == 0x2028 || v == 0x2029 || v == 0x205f || v == 0x3000 }
+/// Digits of other scripts, which glibc takes for letters.
+priv fn is_far_digit(v: u32) -> bool {
+    for d in [0x660u32, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10] { if v >= d && v < d + 10 { return true } }
+    false
+}
+/// Small letters that have no capital one of their own.
+priv fn is_lone_lower(v: u32) -> bool { v == 0xaa || v == 0xba || v == 0xdf || v == 0x138 || v == 0x149 || (v >= 0xfb00 && v <= 0xfb06) || (v >= 0xfb13 && v <= 0xfb17) }
 
 pub fn in_class(name: [u8], v: u32, nocase: bool) -> bool {
     let c: u8 = if v < 0x80 { v.to_u8() } else { 0 }
     let lower = c >= 'a' && c <= 'z'
     let upper = c >= 'A' && c <= 'Z'
     let digit = is_digit(c)
-    let wide = v >= 0x80 && is_letter(v)
+    let gap = is_gap(v)
+    let wide = v >= 0x80 && !gap && (is_letter(v) || is_far_digit(v))
     if std.bytes.eq(name, b"alpha") { return lower || upper || wide }
     if std.bytes.eq(name, b"digit") { return digit }
     if std.bytes.eq(name, b"alnum") { return lower || upper || digit || wide }
     if std.bytes.eq(name, b"word") { return lower || upper || digit || c == '_' || wide }
-    if std.bytes.eq(name, b"lower") { return lower || (nocase && upper) || (wide && upper_of(v) != v) }
+    if std.bytes.eq(name, b"lower") { return lower || (nocase && upper) || (wide && (upper_of(v) != v || is_lone_lower(v))) }
     if std.bytes.eq(name, b"upper") { return upper || (nocase && lower) || (wide && lower_of(v) != v) }
-    if std.bytes.eq(name, b"space") { return v == 32 || (v >= 9 && v <= 13) }
-    if std.bytes.eq(name, b"blank") { return v == 32 || v == 9 }
+    if std.bytes.eq(name, b"space") { return v == 32 || (v >= 9 && v <= 13) || gap }
+    if std.bytes.eq(name, b"blank") { return v == 32 || v == 9 || (gap && v != 0x2028 && v != 0x2029) }
     if std.bytes.eq(name, b"cntrl") { return v < 32 || v == 127 }
     if std.bytes.eq(name, b"print") { return (v >= 32 && v < 127) || v >= 0xa0 }
-    if std.bytes.eq(name, b"graph") { return (v > 32 && v < 127) || v > 0xa0 }
-    if std.bytes.eq(name, b"punct") { return v > 32 && v < 127 && !lower && !upper && !digit }
+    if std.bytes.eq(name, b"graph") { return (v > 32 && v < 127) || (v > 0xa0 && !gap) }
+    if std.bytes.eq(name, b"punct") { return (v > 32 && v < 127 && !lower && !upper && !digit) || (v >= 0xa0 && !wide && !gap) }
     if std.bytes.eq(name, b"xdigit") { return digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
     if std.bytes.eq(name, b"ascii") { return v < 128 }
     false
@@ -286,9 +474,11 @@ pub fn in_class(name: [u8], v: u32, nocase: bool) -> bool {
 /// Whether a pattern holds anything but plain characters.
 pub fn has_glob(p: [u8], ext: bool) -> bool {
     let i: u64 = 0
+    // A bracket counts only when it closes before the next slash.
+    let open = false
     while i < p.len() {
         let ch = p[i]
-        if ch == '\\' { i += 1 } else if ch == '*' || ch == '?' || ch == '[' { return true } else if ext && ch == '(' && i > 0 && (p[i - 1] == '@' || p[i - 1] == '+' || p[i - 1] == '!') { return true }
+        if ch == '\\' { i += 1 } else if ch == '[' { open = true } else if ch == '/' { open = false } else if ch == '*' || ch == '?' || (ch == ']' && open) { return true } else if ext && ch == '(' && i > 0 && (p[i - 1] == '@' || p[i - 1] == '+' || p[i - 1] == '!') { return true }
         i += 1
     }
     false
@@ -328,19 +518,22 @@ pub fn cut_len(p: [u8], s: [u8], back: bool, longest: bool, m: Match) -> u64 {
             return if std.bytes.rfind(s, core) is .Some(at) { s.len() - at } else { 0 }
         }
     }
+    let m = made_sure(p, s, m)
+    // Where a byte is broken, any place between two bytes is one to cut.
+    let wide = m.sure
     let n = s.len()
     if back {
         if longest {
             let i: u64 = 0
             while i <= n {
                 if matches(p, s[i..], m) { return n - i }
-                i += if i < n { char_len(s, i, m.utf8) } else { 1 }
+                i += if i < n { char_len(s, i, wide) } else { 1 }
             }
             return 0
         }
         let i = n
         loop {
-            if (i == n || !m.utf8 || (s[i] & 0xc0) != 0x80) && matches(p, s[i..], m) { return n - i }
+            if (i == n || !wide || (s[i] & 0xc0) != 0x80) && matches(p, s[i..], m) { return n - i }
             if i == 0 { return 0 }
             i -= 1
             continue()
@@ -349,7 +542,7 @@ pub fn cut_len(p: [u8], s: [u8], back: bool, longest: bool, m: Match) -> u64 {
     if longest {
         let i = n
         loop {
-            if (i == n || !m.utf8 || (s[i] & 0xc0) != 0x80) && matches(p, s[0..i], m) { return i }
+            if (i == n || !wide || (s[i] & 0xc0) != 0x80) && matches(p, s[0..i], m) { return i }
             if i == 0 { return 0 }
             i -= 1
             continue()
@@ -358,7 +551,7 @@ pub fn cut_len(p: [u8], s: [u8], back: bool, longest: bool, m: Match) -> u64 {
     let i: u64 = 0
     while i <= n {
         if matches(p, s[0..i], m) { return i }
-        i += if i < n { char_len(s, i, m.utf8) } else { 1 }
+        i += if i < n { char_len(s, i, wide) } else { 1 }
     }
     0
 }
@@ -369,21 +562,54 @@ priv fn is_plain(p: [u8]) -> bool {
 }
 
 /// The first place at or after `from` where `p` matches part of `s`, as start and end of the longest such part.
-pub fn find_match(p: [u8], s: [u8], from: u64, m: Match) -> Option<(u64, u64)> {
+pub fn find_match(p: [u8], s: [u8], from: u64, how: Match) -> Option<(u64, u64)> {
+    let m = how
     if !m.nocase && is_plain(p) {
         let at = std.bytes.find(s, from, s.len(), p)
         return if at + p.len() <= s.len() && at < s.len() { .Some((at, at + p.len())) } else { .None }
     }
+    if m.utf8 && !m.sure && !(whole_chars(s[from..]) && whole_chars(p)) { m.utf8 = false }
     let i = from
     while i < s.len() {
         let e = s.len()
         while e > i {
-            if (e == s.len() || !m.utf8 || (s[e] & 0xc0) != 0x80) && matches(p, s[i..e], m) { return .Some((i, e)) }
+            if (e == s.len() || !m.utf8 || (s[e] & 0xc0) != 0x80) && match_from(p[0..], 0, s[i..e], 0, m) { return .Some((i, e)) }
             e -= 1
         }
         i += char_len(s, i, m.utf8)
     }
     .None
+}
+
+/// Whether `${x/p/..}` puts something into an empty text: bash does so only when the pattern begins with a star and has no
+/// @( ) or +( ) behind it.
+pub fn fills_nothing(p: [u8]) -> bool { p.len() > 0 && p[0] == '*' && !lists_any(p, b"@+") }
+
+/// Whether the pattern has a list of one of these kinds, not only within another.
+pub fn lists_any(p: [u8], kinds: [u8]) -> bool {
+    let i: u64 = 0
+    let depth: u64 = 0
+    while i < p.len() {
+        if p[i] == '\\' { i += 1 } else if p[i] == '(' {
+            if depth == 0 && i > 0 { for k in kinds { if p[i - 1] == k { return true } } }
+            depth += 1
+        } else if p[i] == ')' && depth > 0 { depth -= 1 }
+        i += 1
+    }
+    false
+}
+
+/// The end of the longest text at `i` that `p` matches, `i` itself for nothing at all. None when it matches nothing there.
+pub fn longest_at(p: [u8], s: [u8], i: u64, how: Match) -> Option<u64> {
+    let m = how
+    if m.utf8 && !m.sure && !(whole_chars(s[i..]) && whole_chars(p)) { m.utf8 = false }
+    let e = s.len()
+    loop {
+        if (e == s.len() || !m.utf8 || (s[e] & 0xc0) != 0x80) && match_from(p, 0, s[i..e], 0, m) { return .Some(e) }
+        if e == i { return .None }
+        e -= 1
+        continue()
+    }
 }
 
 pub fn upper_of(v: u32) -> u32 { if std.text.Char.check(v) is .Some(c) { std.text.upper_char(c) } else { v } }

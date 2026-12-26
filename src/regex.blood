@@ -1,0 +1,467 @@
+/// Regular expressions for `=~`: POSIX extended ones with what glibc adds. The match is the one that begins first and of those the
+/// longest. An expression becomes a small program, all of whose places are followed at once, so the time grows with the length of the
+/// text and never explodes. Only expressions that refer back to a group (`\1`) go to the C library.
+namespace bsh
+
+const RN_EMPTY: u32 = 0
+const RN_CHAR: u32 = 1 // the character
+const RN_ANY: u32 = 2
+const RN_SET: u32 = 3 // which set
+const RN_EDGE: u32 = 4 // the letter: ^ $ b B < >
+const RN_CAT: u32 = 5 // the two parts
+const RN_ALT: u32 = 6 // the two branches
+const RN_REP: u32 = 7 // part, least, most (NONE: no end)
+const RN_GROUP: u32 = 8 // part, number
+
+@derive(Copy)
+struct ReNode { kind: u32, a: u32, b: u32, c: u32 }
+
+struct ReSet { not: bool, spans: Vec<(u32, u32)>, classes: Vec<std.bytes.Bytes>, low: [bool; 128] }
+
+const RO_CHAR: u32 = 0
+const RO_ANY: u32 = 1
+const RO_SET: u32 = 2
+const RO_EDGE: u32 = 3
+const RO_SPLIT: u32 = 4 // first here, then there
+const RO_JUMP: u32 = 5
+const RO_SAVE: u32 = 6 // where a group begins or ends
+const RO_DONE: u32 = 7
+
+@derive(Copy)
+struct ReOp { kind: u32, a: u32, b: u32 }
+
+/// An expression while it is read, and what comes of it. `refs`: it refers back to a group.
+pub struct Regex { p: std.bytes.Bytes, at: u64, utf8: bool, fold: bool, nodes: Vec<ReNode>, sets: Vec<ReSet>, ops: Vec<ReOp>, groups: u32, deep: u32, bad: bool, pub refs: bool }
+
+/// More places than this, or `{32768}`, are too many for glibc as well.
+const RE_ROOM: u64 = 2000000
+const RE_MOST: u32 = 32767
+
+pub fn regex_new(p: [u8], utf8: bool, fold: bool) -> Regex {
+    let x = Regex { p: bytes_of(p), at: 0, utf8, fold, nodes: [], sets: [], ops: [], groups: 0, deep: 0, bad: false, refs: false }
+    let top = re_alt(mut x)
+    if x.at < x.p.len() { x.bad = true }
+    if !x.bad && !x.refs {
+        re_emit(mut x, top)
+        x.ops.push(ReOp { kind: RO_DONE, a: 0, b: 0 })
+    }
+    x
+}
+
+pub fn regex_bad(x: Regex) -> bool { x.bad }
+
+/// Whether `x` was made from this.
+pub fn regex_is(x: Regex, p: [u8], utf8: bool, fold: bool) -> bool { x.utf8 == utf8 && x.fold == fold && std.bytes.eq(x.p, p) }
+
+priv fn re_node(mut x: Regex, kind: u32, a: u32, b: u32, c: u32) -> u32 {
+    x.nodes.push(ReNode { kind, a, b, c })
+    (x.nodes.len() - 1).to_u32()
+}
+
+priv fn re_fail(mut x: Regex) -> u32 {
+    x.bad = true
+    x.at = x.p.len()
+    0
+}
+
+priv fn re_alt(mut x: Regex) -> u32 {
+    let parts: Vec<u32> = [re_seq(mut x)]
+    while x.at < x.p.len() && x.p.byte(x.at) == '|' {
+        x.at += 1
+        parts.push(re_seq(mut x))
+    }
+    re_fold(mut x, RN_ALT, parts)
+}
+
+/// The parts one behind the other, or as branches.
+priv fn re_fold(mut x: Regex, kind: u32, parts: Vec<u32>) -> u32 {
+    if parts.len() == 0 { return re_node(mut x, RN_EMPTY, 0, 0, 0) }
+    let k = parts.len() - 1
+    let n = parts[k]
+    while k > 0 {
+        k -= 1
+        n = re_node(mut x, kind, parts[k], n, 0)
+    }
+    n
+}
+
+priv fn re_seq(mut x: Regex) -> u32 {
+    let parts: Vec<u32> = []
+    while x.at < x.p.len() && !x.bad {
+        let ch = x.p.byte(x.at)
+        if ch == '|' || (ch == ')' && x.deep > 0) { break }
+        let n = re_atom(mut x)
+        // Nothing repeats a ^; the other edges, and what repeats already, may have a sign behind them.
+        while x.at < x.p.len() && !x.bad {
+            let c = x.p.byte(x.at)
+            if c != '*' && c != '+' && c != '?' && c != '{' { break }
+            if x.nodes[n.to_u64()].kind == RN_EDGE && x.nodes[n.to_u64()].a == '^' {
+                let _ = re_fail(mut x)
+                break
+            }
+            x.at += 1
+            if c == '{' {
+                let (least, most) = re_count(mut x)
+                if x.bad { break }
+                n = re_node(mut x, RN_REP, n, least, most)
+            } else { n = re_node(mut x, RN_REP, n, if c == '+' { 1 } else { 0 }, if c == '?' { 1 } else { NONE }) }
+        }
+        parts.push(n)
+    }
+    re_fold(mut x, RN_CAT, parts)
+}
+
+/// Behind a `{`.
+priv fn re_count(mut x: Regex) -> (u32, u32) {
+    let least = re_digits(mut x)
+    let most = least
+    if x.at < x.p.len() && x.p.byte(x.at) == ',' {
+        x.at += 1
+        most = re_digits(mut x)
+        if least == NONE { least = 0 }
+    }
+    if x.at >= x.p.len() || x.p.byte(x.at) != '}' || least == NONE || least > RE_MOST || (most != NONE && (most > RE_MOST || most < least)) {
+        let _ = re_fail(mut x)
+        return (0, 0)
+    }
+    x.at += 1
+    (least, most)
+}
+
+priv fn re_digits(mut x: Regex) -> u32 {
+    let v = NONE
+    while x.at < x.p.len() && is_digit(x.p.byte(x.at)) {
+        v = (if v == NONE { 0 } else { v }) * 10 + (x.p.byte(x.at) - '0').to_u32()
+        if v > RE_MOST { v = RE_MOST + 1 }
+        x.at += 1
+    }
+    v
+}
+
+priv fn re_atom(mut x: Regex) -> u32 {
+    let ch = x.p.byte(x.at)
+    if ch == '*' || ch == '+' || ch == '?' || ch == '{' { return re_fail(mut x) }
+    if ch == '[' { return re_set(mut x) }
+    x.at += 1
+    if ch == '.' { return re_node(mut x, RN_ANY, 0, 0, 0) }
+    if ch == '^' || ch == '$' { return re_node(mut x, RN_EDGE, ch.to_u32(), 0, 0) }
+    if ch == '(' {
+        x.groups += 1
+        let g = x.groups
+        if x.deep > 1000 { return re_fail(mut x) }
+        x.deep += 1
+        let n = re_alt(mut x)
+        x.deep -= 1
+        if x.bad || x.at >= x.p.len() { return re_fail(mut x) }
+        x.at += 1
+        return re_node(mut x, RN_GROUP, n, g, 0)
+    }
+    if ch == '\\' {
+        if x.at >= x.p.len() { return re_fail(mut x) }
+        let e = x.p.byte(x.at)
+        if e < 0x80 {
+            x.at += 1
+            if e >= '1' && e <= '9' {
+                x.refs = true
+                if (e - '0').to_u32() > x.groups { return re_fail(mut x) }
+                return re_node(mut x, RN_EMPTY, 0, 0, 0)
+            }
+            if e == 'b' || e == 'B' || e == '<' || e == '>' { return re_node(mut x, RN_EDGE, e.to_u32(), 0, 0) }
+            if e == '`' { return re_node(mut x, RN_EDGE, '`', 0, 0) }
+            if e == '\'' { return re_node(mut x, RN_EDGE, '$', 0, 0) }
+            if e == 'w' || e == 'W' || e == 's' || e == 'S' {
+                let s = ReSet { not: e == 'W' || e == 'S', spans: [], classes: [], low: [false; 128] }
+                s.classes.push(bytes_of(if e == 's' || e == 'S' { b"space" } else { b"alnum" }))
+                if e == 'w' || e == 'W' { s.spans.push(('_', '_')) }
+                return re_keep(mut x, move s)
+            }
+            return re_node(mut x, RN_CHAR, re_folded(x, e.to_u32()), 0, 0)
+        }
+        ch = e
+    } else { x.at -= 1 }
+    let n = char_len(x.p, x.at, x.utf8)
+    let v = if n == 1 { ch.to_u32() } else { char_at(x.p, x.at, n) }
+    x.at += n
+    re_node(mut x, RN_CHAR, re_folded(x, v), 0, 0)
+}
+
+priv fn re_folded(x: Regex, v: u32) -> u32 { if !x.fold { v } else if v < 0x80 { fold(v.to_u8()).to_u32() } else if x.utf8 { lower_of(v) } else { v } }
+
+const RE_CLASSES: [u8] = b":alpha:digit:alnum:upper:lower:space:blank:punct:print:graph:cntrl:xdigit:"
+
+priv fn re_set(mut x: Regex) -> u32 {
+    let s = ReSet { not: false, spans: [], classes: [], low: [false; 128] }
+    x.at += 1
+    if x.at < x.p.len() && x.p.byte(x.at) == '^' {
+        s.not = true
+        x.at += 1
+    }
+    let first = true
+    loop {
+        if x.at >= x.p.len() { return re_fail(mut x) }
+        let ch = x.p.byte(x.at)
+        if ch == ']' && !first { break }
+        first = false
+        if ch == '[' && x.at + 1 < x.p.len() && x.p.byte(x.at + 1) == ':' {
+            let e = std.bytes.find(x.p, x.at + 2, x.p.len(), b":]")
+            if e < x.p.len() {
+                let name = bytes_of(x.p.view_of()[x.at + 2..e])
+                if name.len() == 0 || std.bytes.find(RE_CLASSES, 0, RE_CLASSES.len(), x.p.view_of()[x.at + 1..e + 1]) == RE_CLASSES.len() { return re_fail(mut x) }
+                s.classes.push(move name)
+                x.at = e + 2
+                // A class is no beginning of a range.
+                if x.at + 1 < x.p.len() && x.p.byte(x.at) == '-' && x.p.byte(x.at + 1) != ']' { return re_fail(mut x) }
+                continue
+            }
+        }
+        let from = re_member(mut x)
+        if x.bad { return 0 }
+        let to = from
+        if x.at + 1 < x.p.len() && x.p.byte(x.at) == '-' && x.p.byte(x.at + 1) != ']' {
+            x.at += 1
+            if x.p.byte(x.at) == '[' && x.at + 1 < x.p.len() && x.p.byte(x.at + 1) == ':' { return re_fail(mut x) }
+            to = re_member(mut x)
+            if x.bad { return 0 }
+            if to < from { return re_fail(mut x) }
+        }
+        s.spans.push((from, to))
+    }
+    x.at += 1
+    re_keep(mut x, move s)
+}
+
+/// One character of a [ ], also as `[.a.]` or `[=a=]`. Without an order of its own a locale knows only single bytes there.
+priv fn re_member(mut x: Regex) -> u32 {
+    let ch = x.p.byte(x.at)
+    if ch == '[' && x.at + 1 < x.p.len() && (x.p.byte(x.at + 1) == '.' || x.p.byte(x.at + 1) == '=') {
+        let e = std.bytes.find(x.p, x.at + 3, x.p.len(), [x.p.byte(x.at + 1), ']'])
+        if e != x.at + 3 || e >= x.p.len() { return re_fail(mut x) }
+        let v = x.p.byte(x.at + 2).to_u32()
+        x.at = e + 2
+        return v
+    }
+    let n = char_len(x.p, x.at, x.utf8)
+    let v = if n == 1 { ch.to_u32() } else { char_at(x.p, x.at, n) }
+    x.at += n
+    v
+}
+
+/// Puts a set away, with its answers for ASCII worked out.
+priv fn re_keep(mut x: Regex, move s: ReSet) -> u32 {
+    for i in 0..128 { s.low[i] = re_in(x, s, i.to_u32()) }
+    x.sets.push(move s)
+    re_node(mut x, RN_SET, (x.sets.len() - 1).to_u32(), 0, 0)
+}
+
+priv fn re_in(x: Regex, s: ReSet, v: u32) -> bool {
+    let yes = re_listed(x, s, v)
+    if x.fold && !yes {
+        if v < 0x80 {
+            let c = v.to_u8()
+            if c >= 'a' && c <= 'z' { yes = re_listed(x, s, v - 32) } else if c >= 'A' && c <= 'Z' { yes = re_listed(x, s, v + 32) }
+        } else if x.utf8 { yes = re_listed(x, s, lower_of(v)) || re_listed(x, s, upper_of(v)) }
+    }
+    yes != s.not
+}
+
+priv fn re_listed(x: Regex, s: ReSet, v: u32) -> bool {
+    for r in s.spans { if v >= r.0 && v <= r.1 { return true } }
+    if v >= 0x80 && !x.utf8 { return false }
+    for c in s.classes { if in_class(c, v, false) { return true } }
+    false
+}
+
+priv fn re_op(mut x: Regex, kind: u32, a: u32, b: u32) -> u64 {
+    x.ops.push(ReOp { kind, a, b })
+    x.ops.len() - 1
+}
+
+/// Writes the program. What is counted stands in it as often as that.
+priv fn re_emit(mut x: Regex, node: u32) {
+    let n = x.nodes[node.to_u64()]
+    while n.kind == RN_CAT {
+        re_emit(mut x, n.a)
+        n = x.nodes[n.b.to_u64()]
+    }
+    if x.ops.len() > RE_ROOM { x.bad = true }
+    if x.bad { return }
+    match n.kind {
+        RN_CHAR => { let _ = re_op(mut x, RO_CHAR, n.a, 0) }
+        RN_ANY => { let _ = re_op(mut x, RO_ANY, 0, 0) }
+        RN_SET => { let _ = re_op(mut x, RO_SET, n.a, 0) }
+        RN_EDGE => { let _ = re_op(mut x, RO_EDGE, n.a, 0) }
+        RN_ALT => {
+            let ends: Vec<u64> = []
+            while n.kind == RN_ALT {
+                let k = re_op(mut x, RO_SPLIT, 0, 0)
+                x.ops[k].a = (k + 1).to_u32()
+                re_emit(mut x, n.a)
+                ends.push(re_op(mut x, RO_JUMP, 0, 0))
+                x.ops[k].b = x.ops.len().to_u32()
+                let next = n.b
+                n = x.nodes[next.to_u64()]
+                if n.kind != RN_ALT { re_emit(mut x, next) }
+            }
+            for k in ends { x.ops[k].a = x.ops.len().to_u32() }
+        }
+        RN_REP => {
+            for _ in 0..n.b { if !x.bad { re_emit(mut x, n.a) } }
+            if n.c == NONE {
+                let k = re_op(mut x, RO_SPLIT, 0, 0)
+                x.ops[k].a = (k + 1).to_u32()
+                re_emit(mut x, n.a)
+                let _ = re_op(mut x, RO_JUMP, k.to_u32(), 0)
+                x.ops[k].b = x.ops.len().to_u32()
+            } else {
+                let ends: Vec<u64> = []
+                for _ in n.b..n.c {
+                    if x.bad { break }
+                    let k = re_op(mut x, RO_SPLIT, 0, 0)
+                    x.ops[k].a = (k + 1).to_u32()
+                    ends.push(k)
+                    re_emit(mut x, n.a)
+                }
+                for k in ends { x.ops[k].b = x.ops.len().to_u32() }
+            }
+        }
+        RN_GROUP => {
+            let _ = re_op(mut x, RO_SAVE, 2 * n.b, 0)
+            re_emit(mut x, n.a)
+            let _ = re_op(mut x, RO_SAVE, 2 * n.b + 1, 0)
+        }
+        _ => {}
+    }
+}
+
+/// The character at `i` and its length. A byte that isn't part of one is NONE, which nothing matches.
+priv fn re_char(x: Regex, s: [u8], i: u64) -> (u32, u64) {
+    let c = s[i]
+    if c < 0x80 || !x.utf8 { return (c.to_u32(), 1) }
+    let n = char_len(s, i, true)
+    if n == 1 { (NONE, 1) } else { (char_at(s, i, n), n) }
+}
+
+priv fn re_takes(x: Regex, o: ReOp, v: u32) -> bool {
+    if v == NONE { return false }
+    if o.kind == RO_CHAR { return o.a == (if x.fold { re_folded(x, v) } else { v }) }
+    if o.kind == RO_ANY { return true }
+    if o.kind != RO_SET { return false }
+    if v < 0x80 { x.sets[o.a.to_u64()].low[v.to_u64()] } else { re_in(x, x.sets[o.a.to_u64()], v) }
+}
+
+priv fn re_word(x: Regex, v: u32) -> bool {
+    if v == NONE { return false }
+    if v < 0x80 { return is_name_char(v.to_u8()) }
+    x.utf8 && in_class(b"alnum", v, false)
+}
+
+/// Whether an edge is at `i`.
+priv fn re_edge(x: Regex, s: [u8], kind: u32, i: u64) -> bool {
+    if kind == '^' || kind == '`' { return i == 0 }
+    if kind == '$' { return i == s.len() }
+    let behind = false
+    if i > 0 {
+        let k = i - 1
+        if x.utf8 { while k > 0 && i - k < 4 && (s[k] & 0xc0) == 0x80 { k -= 1 } }
+        let (v, n) = re_char(x, s, k)
+        behind = k + n == i && re_word(x, v)
+    }
+    let ahead = i < s.len() && re_word(x, re_char(x, s, i).0)
+    match kind { 'b' => behind != ahead, 'B' => behind == ahead, '<' => !behind && ahead, _ => behind && !ahead }
+}
+
+/// Finds the match. The answer holds where it and every group begin and end, -1 for a group that took no part; it is empty if there is
+/// none.
+pub fn regex_find(x: Regex, s: [u8]) -> Vec<i64> {
+    let now: Vec<(u32, u64)> = []
+    let next: Vec<(u32, u64)> = []
+    let seen: Vec<u64> = Vec.filled(x.ops.len(), 0)
+    let todo: Vec<u32> = []
+    let found = false
+    let from: u64 = 0
+    let to: u64 = 0
+    let i: u64 = 0
+    loop {
+        // Those that began earlier stand in front, so that a place always belongs to the earliest.
+        if !found { next.push((0, i)) }
+        now.clear()
+        for t in next {
+            if found && t.1 > from { continue }
+            todo.push(t.0)
+            while todo.len() > 0 {
+                let pc = todo.pop() ?? 0
+                if seen[pc.to_u64()] == i + 1 { continue }
+                seen[pc.to_u64()] = i + 1
+                let o = x.ops[pc.to_u64()]
+                if o.kind == RO_SPLIT {
+                    todo.push(o.b)
+                    todo.push(o.a)
+                } else if o.kind == RO_JUMP { todo.push(o.a) } else if o.kind == RO_SAVE { todo.push(pc + 1) } else if o.kind == RO_EDGE {
+                    if re_edge(x, s, o.a, i) { todo.push(pc + 1) }
+                } else if o.kind == RO_DONE {
+                    if !found || t.1 < from || (t.1 == from && i > to) {
+                        found = true
+                        from = t.1
+                        to = i
+                    }
+                } else { now.push((pc, t.1)) }
+            }
+        }
+        next.clear()
+        if i >= s.len() || (found && now.len() == 0) { break }
+        let (v, n) = re_char(x, s, i)
+        for t in now { if !(found && t.1 > from) && re_takes(x, x.ops[t.0.to_u64()], v) { next.push((t.0 + 1, t.1)) } }
+        i += n
+    }
+    if !found { return [] }
+    let hits: Vec<i64> = Vec.filled(2 * x.groups.to_u64() + 2, -1)
+    hits[0] = from.to_i64()
+    hits[1] = to.to_i64()
+    if x.groups > 0 { re_groups(x, s, mut hits) }
+    hits
+}
+
+/// What the groups hold, now that the ends are known: of the ways from one to the other the first, where a part takes what it can get and
+/// a branch in front comes before those behind it. No place is tried twice.
+priv fn re_groups(x: Regex, s: [u8], mut hits: Vec<i64>) {
+    let from = hits[0].to_u64()
+    let to = hits[1].to_u64()
+    let wide = to - from + 1
+    let tried: Vec<u64> = Vec.filled((x.ops.len() * wide + 63) / 64, 0)
+    // A place and a position, or a group's old value: then the place is NONE.
+    let todo: Vec<(u32, u64, i64)> = [(0, from, 0)]
+    while todo.len() > 0 {
+        let (pc, i, old) = todo.pop() ?? (0, 0, 0)
+        if pc == NONE {
+            hits[i] = old
+            continue
+        }
+        loop {
+            let bit = pc.to_u64() * wide + (i - from)
+            if (tried[bit / 64] & (1u64 << (bit % 64))) != 0 { break }
+            tried[bit / 64] |= 1u64 << (bit % 64)
+            let o = x.ops[pc.to_u64()]
+            if o.kind == RO_DONE {
+                if i == to { return }
+                break
+            }
+            if o.kind == RO_SPLIT {
+                todo.push((o.b, i, 0))
+                pc = o.a
+            } else if o.kind == RO_JUMP { pc = o.a } else if o.kind == RO_SAVE {
+                todo.push((NONE, o.a.to_u64(), hits[o.a.to_u64()]))
+                hits[o.a.to_u64()] = i.to_i64()
+                pc += 1
+            } else if o.kind == RO_EDGE {
+                if !re_edge(x, s, o.a, i) { break }
+                pc += 1
+            } else {
+                if i >= to { break }
+                let (v, n) = re_char(x, s, i)
+                if !re_takes(x, o, v) { break }
+                pc += 1
+                i += n
+            }
+        }
+    }
+}

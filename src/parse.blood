@@ -86,6 +86,8 @@ pub struct Parse {
     line: u32
     tok: u32 = 0
     word: u32 = 0
+    rword: u32 = NONE // the reserved word that `word` is; ASK until somebody has looked
+    found: u32 = NONE // the number of the name that `word` is, if somebody has looked
     from: u64 = 0
     tline: u32 = 0
     err: u32 = 0
@@ -95,6 +97,7 @@ pub struct Parse {
     last: bool = false // nothing follows this text
     assign: bool = false
     in_list: bool = false // name=( )
+    doc: bool = false // in the text of a here-document, where $'..' inside ${ } stays as it is
     printed: bool = false // inside $( ), whose text bash writes out again before it runs it
     soft: bool = false // the mistake was in such a list: only its line is lost
     in_sub: bool = false // it was a wrong token inside $( ) or <( )
@@ -117,7 +120,9 @@ pub struct Parse {
     posix: bool = false
     why: str = ""
     cwhy: u32 = 0 // what [[ ]] expected
+    target: bool = false // what stands behind >& is read, where a number is a word
     stays: bool = false // the text outlives what is read from it
+    waits_doc: bool = false // the text ended inside of a here-document
     fresh: bool = false // the text ended before another command began
     keep: bool = false // note in Code.raw where words came from
     other: bool = false // the text is not the script's own, so commands can't be found in it later
@@ -171,11 +176,21 @@ priv fn make_cls() -> [u8; 256] {
     for ch in b"\\'\"`$*?[]{},~=:!@+/^-" { t[ch.to_u64()] = 2 }
     t
 }
-// The characters that mean something inside double quotes
+// What a word outside of quotes simply keeps, whatever stands around it
+const KEEPS: [u8; 256] = make_keeps()
+priv fn make_keeps() -> [u8; 256] {
+    let t: [u8; 256] = [1; 256]
+    for ch in b" \t\n;&|<>()\\'\"`$*?[{~" { t[ch.to_u64()] = 0 }
+    t
+}
+// Inside quotes: 1 means something in double ones, 2 is a character that patterns know, 4 a single quote, 8 may open <( )
 const DQ: [u8; 256] = make_dq()
 priv fn make_dq() -> [u8; 256] {
     let t: [u8; 256] = [0; 256]
     for ch in b"\\\"`$\n}" { t[ch.to_u64()] = 1 }
+    for ch in b"*?[]\\!^-()|@+:" { t[ch.to_u64()] |= 2 }
+    for ch in b"'" { t[ch.to_u64()] = 4 }
+    for ch in b"<>" { t[ch.to_u64()] = 8 }
     t
 }
 
@@ -212,6 +227,20 @@ priv fn lit_byte(mut c: Code, mut p: Parse, mut l: Lit, quoted: bool, ch: u8) {
     c.text.push_byte(ch)
 }
 
+/// In POSIX mode `time -x` is a command of that name, not the shell's word.
+priv fn dash_follows(s: [u8], at: u64, end: u64) -> bool {
+    let i = at
+    while i < end && is_blank(s[i]) { i += 1 }
+    i < end && s[i] == '-'
+}
+
+/// Whether an odd number of backslashes stands in front of `at`.
+priv fn quoted_at(s: [u8], from: u64, at: u64) -> bool {
+    let i = at
+    while i > from && s[i - 1] == '\\' { i -= 1 }
+    (at - i) % 2 == 1
+}
+
 /// Reads the pieces of a word into `c.kids`, up to where `mode` says it ends.
 priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
     let l = Lit { at: 0, quoted: false, open: false, special: false }
@@ -240,16 +269,35 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
                 p.pos += 1
                 continue
             }
-            if DQ[ch.to_u64()] == 0 {
+            if mode == M_BRACEQ && opens_proc(s, p.pos, p.end) {
+                // It's only text in here, but bash wants its end nevertheless.
+                let close = skip_nested(s, p.pos + 1, p.end)
+                if close == 0 {
+                    let _ = ran_out(mut p, '"', line)
+                    return
+                }
+                while p.pos <= close {
+                    if s[p.pos] == '\n' { p.line += 1 }
+                    lit_byte(mut c, mut p, mut l, true, s[p.pos])
+                    p.pos += 1
+                }
+                continue
+            }
+            let first = DQ[ch.to_u64()]
+            if (first & 1) == 0 {
                 let from = p.pos
+                let end = p.end
                 let j = from + 1
-                let special = is_glob_byte(ch)
-                while j < p.end && DQ[s[j].to_u64()] == 0 && !(pairs && s[j] == '\'') {
-                    special = special || is_glob_byte(s[j])
+                let seen = first
+                let stop: u8 = 1 | (if pairs { 4 } else { 0 }) | (if mode == M_BRACEQ { 8 } else { 0 })
+                while j < end {
+                    let t = DQ[s[j].to_u64()]
+                    if (t & stop) != 0 && ((t & 13) != 8 || opens_proc(s, j, end)) { break }
+                    seen |= t
                     j += 1
                 }
                 lit_open(mut c, mut l, mode != M_ARITH)
-                if special {
+                if (seen & 2) != 0 {
                     l.special = true
                     p.wf |= WF_SPECIAL
                 }
@@ -281,6 +329,12 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
                 }
                 continue
             }
+            if ch == '\\' && single && p.pos + 1 < p.end && s[p.pos + 1] == '\'' {
+                // Between single quotes it doesn't keep the second one from closing.
+                lit_byte(mut c, mut p, mut l, true, ch)
+                p.pos += 1
+                continue
+            }
             if ch == '\\' {
                 if p.pos + 1 >= p.end {
                     if mode == M_DQ || mode == M_BRACEQ {
@@ -305,10 +359,21 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             }
         } else {
             let cls = CLS[ch.to_u64()]
+            if mode == M_WORD && KEEPS[ch.to_u64()] != 0 {
+                let from = p.pos
+                let end = p.end
+                let j = from + 1
+                while j < end && KEEPS[s[j].to_u64()] != 0 { j += 1 }
+                lit_open(mut c, mut l, false)
+                c.text.push_bytes(s[from..j])
+                p.pos = j
+                continue
+            }
             if cls == 0 {
                 let from = p.pos
+                let end = p.end
                 let j = from + 1
-                while j < p.end && CLS[s[j].to_u64()] == 0 { j += 1 }
+                while j < end && CLS[s[j].to_u64()] == 0 { j += 1 }
                 lit_open(mut c, mut l, false)
                 c.text.push_bytes(s[from..j])
                 p.pos = j
@@ -317,7 +382,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             if cls == 1 {
                 if mode == M_WORD {
                     // A pattern list such as @(a|b) belongs to the word.
-                    if ch == '(' && p.pos > start && p.extglob && (s[p.pos - 1] == '@' || s[p.pos - 1] == '*' || s[p.pos - 1] == '?' || s[p.pos - 1] == '+' || s[p.pos - 1] == '!') && !(p.pos > start + 1 && s[p.pos - 2] == '\\') {
+                    if ch == '(' && p.pos > start && p.extglob && (s[p.pos - 1] == '@' || s[p.pos - 1] == '*' || s[p.pos - 1] == '?' || s[p.pos - 1] == '+' || s[p.pos - 1] == '!') && !quoted_at(s, start, p.pos - 1) {
                         p.wf |= WF_GLOB
                         ext_list(mut c, mut p, s, mut l)
                         continue
@@ -327,6 +392,10 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
                         continue
                     }
                     break
+                }
+                if (mode == M_BRACE || mode == M_SLASH || mode == M_SLASH0) && opens_proc(s, p.pos, p.end) {
+                    proc_sub(mut c, mut p, s, mut l)
+                    continue
                 }
                 if mode == M_REGEX {
                     if ch == '(' { parens += 1 } else if ch == ')' {
@@ -365,19 +434,20 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
                 let from = p.pos + 1
                 let j = from
                 let at_line = p.line
-                let special = false
-                while j < p.end && s[j] != '\'' {
+                let seen: u8 = 0
+                let end = p.end
+                while j < end && s[j] != '\'' {
                     if s[j] == '\n' { p.line += 1 }
-                    special = special || is_glob_byte(s[j])
+                    seen |= DQ[s[j].to_u64()]
                     j += 1
                 }
-                if j >= p.end {
+                if j >= end {
                     let _ = ran_out(mut p, '\'', at_line)
                     return
                 }
                 p.wf |= WF_QUOTED
                 lit_open(mut c, mut l, true)
-                if special {
+                if (seen & 2) != 0 {
                     l.special = true
                     p.wf |= WF_SPECIAL
                 }
@@ -447,7 +517,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             let _ = fail_at(mut p, PE_MORE)
             return
         }
-        if d == '\'' && !quoted {
+        if d == '\'' && (!quoted || (mode == M_BRACEQ && pairs && !single && !p.doc)) {
             p.pos += 2
             p.wf |= WF_QUOTED
             lit_open(mut c, mut l, true)
@@ -465,7 +535,7 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
             p.pos = to + 1
             continue
         }
-        if d == '"' && (!quoted || mode == M_ARITH) {
+        if d == '"' && (!quoted || mode == M_ARITH || (mode == M_BRACEQ && !single && !p.doc)) {
             p.pos += 1
             continue
         }
@@ -480,6 +550,16 @@ priv fn parts(mut c: Code, mut p: Parse, s: [u8], mode: u32, inq: bool) {
     }
     lit_close(mut c, mut l)
 }
+
+/// The flag for a $( ) that sets an alias and has more lines, which may use it: they are read one after the other then.
+priv fn sets_alias(t: [u8]) -> u32 {
+    let at = std.bytes.find(t, 0, t.len(), b"alias ")
+    if at < t.len() && std.bytes.find_byte(t, at, t.len(), '\n') < t.len() { 0x800 } else { 0 }
+}
+
+/// Whether <( or >( stands here.
+@inline
+priv fn opens_proc(s: [u8], i: u64, end: u64) -> bool { (s[i] == '<' || s[i] == '>') && i + 1 < end && s[i + 1] == '(' }
 
 /// Whether a tilde follows `name=` or a colon after it.
 priv fn tilde_after(s: [u8], from: u64, at: u64) -> bool {
@@ -511,9 +591,20 @@ priv fn proc_sub(mut c: Code, mut p: Parse, s: [u8], mut l: Lit) {
     lit_close(mut c, mut l)
     let out: u32 = if s[p.pos] == '>' { 0x200 } else { 0 }
     p.pos += 2
+    let first = p.line
+    let start = p.pos
+    if start < p.end && s[start] == '(' && skip_nested(s, start - 1, p.end) == 0 {
+        // Of `<((` bash looks for the end first, and for mistakes later.
+        let _ = ran_out(mut p, ')', first)
+        return
+    }
     let body = nested(mut c, mut p, s)
     if p.err != 0 { return }
-    c.kids.push(c.put2(P_PROC | Q | out, body))
+    first += lead_lines(s, start, p.pos)
+    // `<()` is nothing at all, not even an empty word.
+    let empty = (c.at(body) & 0xff) == C_LIST && c.at(body + 1) == 0
+    if empty { p.wf |= WF_EXP }
+    c.kids.push(c.put3(P_PROC | (if empty { 0 } else { Q }) | out, body, first))
 }
 
 /// The commands of `$( )` or `<( )`, up to and with the closing parenthesis.
@@ -523,6 +614,8 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let in_list = p.in_list
     let whole = p.whole
     let printed = p.printed
+    let doc = p.doc
+    p.doc = false
     p.in_list = false
     p.whole = false
     p.printed = true
@@ -555,6 +648,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.in_list = in_list
     if in_list && p.open_sub { p.open_list = true }
     p.whole = whole
+    p.doc = doc
     p.printed = printed
     // `$(cat <<E)`: the text comes after the line, like that of a here-document outside.
     let inner = std.mem.replace(mut p.docs, move docs)
@@ -611,7 +705,10 @@ priv fn backquote(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool,
         p.have = false
         return
     }
-    c.kids.push(c.put2(P_CMD | (if quoted { Q } else { 0 }), body))
+    let at = c.keep(b)
+    let node = c.put6(P_CMD | 0x200 | sets_alias(b.view_of()) | (if quoted { Q } else { 0 }), body, line, at, b.len().to_u32(), if doc { 0 } else { p.line })
+    c.ops.push(c.alias_turn)
+    c.kids.push(node)
 }
 
 /// $'..' and echo -e: backslash escapes. Answers where the closing quote is, or 0. Without a quote it reads to the end.
@@ -705,7 +802,19 @@ priv fn dollar(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool) {
         let from = p.pos + 1
         let j = from + 1
         while j < p.end && is_name_char(s[j]) { j += 1 }
-        let id = c.intern(s[from..j])
+        let id = NONE
+        let go = past_joins(s, j, p.end)
+        if go > j && go < p.end && is_name_char(s[go]) {
+            let b = bytes_of(s[from..j])
+            while go > j && go < p.end && is_name_char(s[go]) {
+                j = go
+                while j < p.end && is_name_char(s[j]) { j += 1 }
+                b.push_bytes(s[go..j])
+                go = past_joins(s, j, p.end)
+            }
+            p.line += count_lines(s, from, j)
+            id = c.intern(b)
+        } else { id = c.intern(s[from..j]) }
         c.kids.push(c.put2(P_VAR | q, id))
         p.pos = j
         return
@@ -758,7 +867,15 @@ priv fn dollar(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool) {
                 return
             }
         }
-        if p.err == 0 { c.kids.push(c.put2(P_CMD | q, body)) }
+        if p.err == 0 {
+            let end = p.pos - 1
+            let at = c.keep(s[start..end])
+            let filled = false
+            for x in c.swaps { if x.0 < end && x.1 > start { filled = true } }
+            let node = c.put6(P_CMD | (if filled { 0x400 } else { sets_alias(s[start..end]) }) | q, body, first + lead_lines(s, start, p.pos), at, (end - start).to_u32(), first)
+            c.ops.push(c.alias_turn)
+            c.kids.push(node)
+        }
         return
     }
     if d == '[' {
@@ -769,6 +886,7 @@ priv fn dollar(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool) {
         }
         let e = arith_node(mut c, s, p.pos + 2, close)
         if e != NONE { c.kids.push(c.put2(P_ARITH | q, e)) }
+        p.line += count_lines(s, p.pos, close)
         p.pos = close + 1
         return
     }
@@ -783,10 +901,30 @@ priv fn dollar(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool) {
 /// Whether the parenthesis that opens at `at` closes right before `close`, as `(( ))` needs.
 priv fn arith_closes(s: [u8], at: u64, close: u64) -> bool { skip_nested(s, at, close) == close - 1 }
 
+/// Lines without a command at the beginning of $( ), which don't count in there.
+priv fn lead_lines(s: [u8], from: u64, to: u64) -> u32 {
+    let n: u32 = 0
+    let i = from
+    while i < to && (is_blank(s[i]) || s[i] == '\n' || s[i] == '#') {
+        if s[i] == '#' { while i < to && s[i] != '\n' { i += 1 } } else {
+            if s[i] == '\n' { n += 1 }
+            i += 1
+        }
+    }
+    n
+}
+
 priv fn count_lines(s: [u8], from: u64, to: u64) -> u32 {
     let n: u32 = 0
     for i in from..to { if s[i] == '\n' { n += 1 } }
     n
+}
+
+/// Whether the name at the beginning of ${ } goes on in another line.
+priv fn name_is_split(s: [u8], at: u64, end: u64) -> bool {
+    let i = at
+    while i < end && (is_name_char(s[i]) || s[i] == '#' || s[i] == '!' || s[i] == '@' || s[i] == '*') { i += 1 }
+    past_joins(s, i, end) > i
 }
 
 /// ${ ... }
@@ -794,6 +932,14 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
     let start = p.pos
     let line = p.line
     let i = p.pos + 2
+    if i + 1 < p.end && s[i] == '$' && s[i + 1] == '(' && !(i + 2 < p.end && s[i + 2] == '(') {
+        // `${$(..)}` is a bad substitution when it runs. A mistake between the brackets is one before that.
+        p.pos = i + 2
+        let _ = nested(mut c, mut p, s)
+        if p.err != 0 { return }
+        p.pos = start
+        p.line = line
+    }
     let flags: u32 = 0
     let kind = K_VAR
     let which: u32 = 0
@@ -805,6 +951,21 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
     if i >= p.end {
         let _ = ran_out(mut p, '}', line)
         return
+    }
+    if name_is_split(s, i, p.end) {
+        let close = skip_nested(s, start + 1, p.end)
+        if close > 0 {
+            // A line that ends within the name: read it again in one piece.
+            let t = in_one_line(s[start..close + 1])
+            let end = p.end
+            p.pos = 0
+            p.end = t.len()
+            param(mut c, mut p, t.view_of(), q, in_dq)
+            p.end = end
+            p.line = line + count_lines(s, start, close)
+            p.pos = close + 1
+            return
+        }
     }
     if s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '|' {
         // A later bash runs these; 5.2 calls them a bad substitution when they are reached.
@@ -831,7 +992,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         flags |= PF_IND
         i += 1
     }
-    if s[i] == '!' && (next == '#' || next == '?') { bad = true }
+    if i < p.end && s[i] == '!' && (next == '#' || next == '?') { bad = true }
     if i < p.end && is_name_start(s[i]) {
         let from = i
         while i < p.end && is_name_char(s[i]) { i += 1 }
@@ -852,7 +1013,9 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
                 let _ = sub_ran_out(mut c, mut p)
                 return
             }
-            i = close + 1
+            p.line += count_lines(s, i, close)
+            i = past_joins(s, close + 1, p.end)
+            p.line += count_lines(s, close + 1, i)
         }
     } else if i < p.end && is_digit(s[i]) {
         kind = K_POS
@@ -1012,7 +1175,7 @@ priv fn wrong_end(s: [u8], from: u64, end: u64) -> u64 {
         } else if ch == '$' && i + 1 < end && s[i + 1] == '{' {
             i = wrong_end(s, i + 2, end)
             if i == 0 { return 0 }
-        } else if ch == '$' && i + 1 < end && s[i + 1] == '(' {
+        } else if (ch == '$' || ch == '<' || ch == '>') && i + 1 < end && s[i + 1] == '(' {
             i = skip_nested(s, i + 1, end)
             if i == 0 { return 0 }
         }
@@ -1040,6 +1203,18 @@ priv fn cut_colon(s: [u8], from: u64, to: u64) -> u64 {
 }
 
 /// Turns the pieces since `mark` into one word.
+/// A word whose text turns out to be a bad substitution when it is expanded.
+pub fn broken_text(mut c: Code, t: [u8]) -> u32 {
+    let mark = c.kids.len()
+    let at = c.keep(t)
+    let n = c.put6(P_PARAM | Q, K_VAR, 0, NONE, O_BAD, NONE)
+    c.ops.push(NONE)
+    c.ops.push(at)
+    c.ops.push(t.len().to_u32())
+    c.kids.push(n)
+    finish(mut c, mark, 0)
+}
+
 priv fn finish(mut c: Code, mark: u64, wf: u32) -> u32 {
     let n = c.kids.len() - mark
     if n == 0 { return c.put3(W_LIT | (wf & 0xff) << 8, 0, 0) }
@@ -1077,6 +1252,7 @@ pub fn text_word(mut c: Code, mut p: Parse, s: [u8], mode: u32) -> u32 {
     let mark = c.kids.len()
     p.last = true
     p.wf = 0
+    if mode == M_DOC { p.doc = true }
     parts(mut c, mut p, s, mode, false)
     if p.err != 0 {
         c.kids.truncate(mark)
@@ -1085,20 +1261,70 @@ pub fn text_word(mut c: Code, mut p: Parse, s: [u8], mode: u32) -> u32 {
     finish(mut c, mark, p.wf)
 }
 
+/// Whether a word that has come this far, and not to a pattern, ends here.
+@inline
+priv fn word_ends(s: [u8], at: u64, end: u64) -> bool { at >= end || (CLS[s[at].to_u64()] == 1 && s[at] != '(' && !opens_proc(s, at, end)) }
+
+/// The words that are most of a script, plain text, `$name` and `"$name"`, without the machinery for all the others: NONE
+/// if it is one of those. The code is the same.
+priv fn quick_word(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
+    let from = p.pos
+    let end = p.end
+    // After a mistake nothing more is read: the message names what stands at the cursor.
+    if from >= end || p.err != 0 { return NONE }
+    let j = from
+    while j < end && KEEPS[s[j].to_u64()] != 0 { j += 1 }
+    if j > from {
+        if !word_ends(s, j, end) { return NONE }
+        p.pos = j
+        p.wf = 0
+        let at = c.keep(s[from..j])
+        return c.put3(W_LIT, at, (j - from).to_u32())
+    }
+    let quoted = s[j] == '"'
+    if quoted { j += 1 }
+    if j + 1 >= end || s[j] != '$' || !is_name_start(s[j + 1]) { return NONE }
+    let name = j + 1
+    j += 2
+    while j < end && is_name_char(s[j]) { j += 1 }
+    let to = j
+    if quoted {
+        if j >= end || s[j] != '"' { return NONE }
+        j += 1
+    }
+    if !word_ends(s, j, end) { return NONE }
+    p.pos = j
+    p.wf = if quoted { WF_QUOTED } else { WF_EXP }
+    let id = c.intern(s[name..to])
+    let part = c.put2(P_VAR | (if quoted { Q } else { 0 }), id)
+    c.put3(W_PARTS | p.wf << 8, 1, part)
+}
+
 /// One word at the cursor.
 priv fn read_word(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
+    let quick = quick_word(mut c, mut p, s)
+    if quick != NONE { return quick }
     let mark = c.kids.len()
     let from = p.pos
     let line = p.line
     p.wf = 0
     parts(mut c, mut p, s, M_WORD, false)
     if p.err != 0 { return NONE }
-    if (p.wf & WF_BRACE) != 0 && p.brace && !p.whole && !p.assign {
+    if (p.wf & WF_BRACE) != 0 && (p.brace || c.late_braces) && !p.whole && !p.assign {
         let list: Vec<std.bytes.Bytes> = []
-        if brace_words(s[from..p.pos], mut list) {
+        let made = brace_late(c, s[from..p.pos], mut list)
+        if made < 0 {
+            c.kids.truncate(mark)
+            let t = bytes_of(s[from..p.pos])
+            let at = c.keep(t)
+            return c.put3(W_RANGE, at, t.len().to_u32())
+        }
+        if made > 0 {
             c.kids.truncate(mark)
             let first = NONE
             for w in list {
+                // Without quotes nothing is no word.
+                if w.len() == 0 { continue }
                 let q = Parse.new(0, w.len(), line)
                 q.last = true
                 q.brace = p.brace
@@ -1115,6 +1341,11 @@ priv fn read_word(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
                 let node = finish(mut c, m, q.wf)
                 if first == NONE { first = node } else { p.extra.push(node) }
             }
+            if first == NONE {
+                let t = bytes_of(s[from..p.pos])
+                let at = c.keep(t)
+                first = c.put3(W_RANGE, at, t.len().to_u32())
+            }
             return first
         }
     }
@@ -1122,11 +1353,17 @@ priv fn read_word(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
 }
 
 /// Reads the next token unless one is waiting. Its kind is also in `p.tok`.
-pub fn peek(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
-    if p.have { return p.tok }
+@inline
+pub fn peek(mut c: Code, mut p: Parse, s: [u8]) -> u32 { if p.have { p.tok } else { next_token(mut c, mut p, s) } }
+
+@inline(never)
+priv fn next_token(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.have = true
     loop {
-        while p.pos < p.end && is_blank(s[p.pos]) { p.pos += 1 }
+        let i = p.pos
+        let end = p.end
+        while i < end && is_blank(s[i]) { i += 1 }
+        p.pos = i
         if p.pos + 1 < p.end && s[p.pos] == '\\' && s[p.pos + 1] == '\n' {
             p.pos += 2
             p.line += 1
@@ -1146,8 +1383,11 @@ pub fn peek(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         return K_EOF
     }
     let ch = s[p.pos]
-    let d: u8 = if p.pos + 1 < p.end { s[p.pos + 1] } else { 0 }
-    let e: u8 = if p.pos + 2 < p.end { s[p.pos + 2] } else { 0 }
+    let second = p.pos + 1
+    if ch == '&' || ch == '|' || ch == ';' { second = past_joins(s, second, p.end) }
+    let d: u8 = if second < p.end { s[second] } else { 0 }
+    let third = past_joins(s, second + 1, p.end)
+    let e: u8 = if third < p.end { s[third] } else { 0 }
     let k: u32 = 0
     let n: u64 = 1
     match ch {
@@ -1196,7 +1436,9 @@ pub fn peek(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         _ => {}
     }
     if k != 0 {
-        p.pos += n
+        let to = if n == 1 { p.pos + 1 } else if n == 2 { second + 1 } else { third + 1 }
+        p.line += count_lines(s, p.pos, to)
+        p.pos = to
         p.tok = k
         return k
     }
@@ -1207,7 +1449,12 @@ pub fn peek(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
             v = v * 10 + (s[j] - '0').to_u32()
             j += 1
         }
-        if j < p.end && (s[j] == '<' || s[j] == '>') && !(j + 1 < p.end && s[j + 1] == '(') {
+        let go = past_joins(s, j, p.end)
+        if go < p.end && (s[go] == '<' || s[go] == '>') {
+            p.line += count_lines(s, j, go)
+            j = go
+        }
+        if j < p.end && (s[j] == '<' || s[j] == '>') && !p.target && !(j + 1 < p.end && s[j + 1] == '(') {
             p.pos = j
             p.rfd = v
             redir_token(mut p, s)
@@ -1259,6 +1506,8 @@ pub fn peek(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
             if name != NONE && c.names[name.to_u64()].alias != NONE { return ask_alias(mut p, name) }
         }
     }
+    p.rword = ASK
+    p.found = NONE
     p.tok = K_WORD
     K_WORD
 }
@@ -1283,10 +1532,37 @@ priv fn ask_alias(mut p: Parse, name: u32) -> u32 {
     K_WORD
 }
 
+/// Past backslashes with a newline: they join what stands on both sides, an operator or a name too.
+@inline
+priv fn past_joins(s: [u8], at: u64, end: u64) -> u64 {
+    let i = at
+    while i + 1 < end && s[i] == '\\' && s[i + 1] == '\n' { i += 2 }
+    i
+}
+
+/// The same text without them, as long as no quote stands in front.
+priv fn in_one_line(s: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let plain = true
+    while i < s.len() {
+        if plain && s[i] == '\\' && i + 1 < s.len() && s[i + 1] == '\n' {
+            i += 2
+            continue
+        }
+        if s[i] == '\'' { plain = false }
+        o.push_byte(s[i])
+        i += 1
+    }
+    o
+}
+
 priv fn redir_token(mut p: Parse, s: [u8]) {
     let ch = s[p.pos]
-    let d: u8 = if p.pos + 1 < p.end { s[p.pos + 1] } else { 0 }
-    let e: u8 = if p.pos + 2 < p.end { s[p.pos + 2] } else { 0 }
+    let second = past_joins(s, p.pos + 1, p.end)
+    let third = past_joins(s, second + 1, p.end)
+    let d: u8 = if second < p.end { s[second] } else { 0 }
+    let e: u8 = if third < p.end { s[third] } else { 0 }
     let n: u64 = 2
     p.tok = K_REDIR
     p.strip = false
@@ -1312,7 +1588,9 @@ priv fn redir_token(mut p: Parse, s: [u8]) {
         }
         if p.rfd == NONE { p.rfd = 1 }
     }
-    p.pos += n
+    let to = if n == 1 { p.pos + 1 } else if n == 2 { second + 1 } else { third + 1 }
+    p.line += count_lines(s, p.pos, to)
+    p.pos = to
 }
 
 /// name=value, name+=value, name[sub]=value or name=( ): an assignment node, or 0 if the text is something else.
@@ -1350,6 +1628,7 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
             return 0
         }
     }
+    if sub_to > 0 { p.line += count_lines(s, sub_from, sub_to) }
     p.pos = i + 1
     if p.pos < p.end && s[p.pos] == '(' && (sub != NONE || (flags & AF_EMPTY) != 0) {
         // a[1]=(2): bash says so when it gets there.
@@ -1364,6 +1643,11 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     }
     let mark = c.kids.len()
     let wf = p.wf
+    let quick = quick_word(mut c, mut p, s)
+    if quick != NONE {
+        p.wf = wf
+        return c.put4(A_SET | flags, id, sub, quick)
+    }
     p.wf = 0
     parts(mut c, mut p, s, M_WORD, false)
     if p.err != 0 { return NONE }
@@ -1388,7 +1672,9 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
             p.pos += 1
         }
         if p.pos < p.end && s[p.pos] == '[' {
-            let close = match_bracket(s, p.pos, p.end)
+            // `[]=x` has no key at all, which is a mistake when it runs.
+            let empty = p.pos + 2 < p.end && s[p.pos + 1] == ']' && (s[p.pos + 2] == '=' || (s[p.pos + 2] == '+' && p.pos + 3 < p.end && s[p.pos + 3] == '='))
+            let close = if empty { p.pos + 1 } else { match_bracket(s, p.pos, p.end) }
             if close == 0 {
                 p.open_list = true
                 return ran_out(mut p, ']', p.line)
@@ -1396,12 +1682,13 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
             let j = close + 1
             let add = close > 0 && j + 1 < p.end && s[j] == '+' && s[j + 1] == '='
             if add { j += 1 }
-            if close > p.pos + 1 && j < p.end && s[j] == '=' {
-                let sub = subscript(mut c, s, p.pos + 1, close)
+            if (empty || close > p.pos + 1) && j < p.end && s[j] == '=' {
+                let sub = if empty { SUB_JOIN } else { subscript(mut c, s, p.pos + 1, close) }
                 if c.bad_sub != 0 {
                     p.open_list = true
                     return sub_ran_out(mut c, mut p)
                 }
+                p.line += count_lines(s, p.pos, close)
                 p.pos = j + 1
                 let m = c.kids.len()
                 p.wf = 0
@@ -1483,6 +1770,7 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
         while p.pos < p.end {
             let nl = std.bytes.find_byte(s, p.pos, p.end, '\n')
             if nl == p.end && !p.last {
+                p.waits_doc = true
                 let _ = fail_at(mut p, PE_MORE)
                 return
             }
@@ -1497,10 +1785,10 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
                 break
             }
             if p.printed && s[a..nl].starts_with(d.delim) {
-                // `$(cat <<E .. E)`: inside $( ) the parenthesis may follow the delimiter.
+                // `$(cat <<E .. E)`: inside $( ) such a line ends the document if there is a parenthesis on it, whatever
+                // stands between the two. All of that belongs to the commands again.
                 let z = a + d.delim.len()
-                while z < nl && is_blank(s[z]) { z += 1 }
-                if z < nl && s[z] == ')' {
+                if std.bytes.find_byte(s, z, nl, ')') < nl {
                     p.open_docs.push((d.delim.clone(), first - 1, p.line))
                     done = true
                     whole = p.pos
@@ -1525,6 +1813,7 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
             p.pos = if b < p.end { b + 1 } else { b }
         }
         if !done && !p.last {
+            p.waits_doc = true
             let _ = fail_at(mut p, PE_MORE)
             return
         }
@@ -1590,9 +1879,17 @@ priv fn plain_name(mut c: Code, w: u32) -> u32 {
 /// The reserved word that waits at the cursor, or NONE.
 priv fn reserved(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if peek(mut c, mut p, s) != K_WORD || p.err != 0 { return NONE }
+    if p.rword == ASK { p.rword = which_reserved(c, mut p) }
+    p.rword
+}
+
+const ASK: u32 = 0xffff_fffe
+
+priv fn which_reserved(c: Code, mut p: Parse) -> u32 {
     // Braces alone don't count as a brace expansion.
     if (c.at(p.word) & 0xff) != W_LIT || (c.at(p.word) >> 8 & WF_QUOTED) != 0 || c.at(p.word + 2) == 0 || c.at(p.word + 2) > 8 { return NONE }
     let id = c.find(c.lit(c.at(p.word + 1), c.at(p.word + 2)))
+    p.found = if c.at(p.word) == W_LIT { id } else { NONE }
     if id < RW_COUNT { id } else { NONE }
 }
 
@@ -1721,16 +2018,19 @@ priv fn and_or(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
 }
 
 priv fn pipeline(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
-    if !c.track { return stages(mut c, mut p, s) }
-    let _ = peek_first(mut c, mut p, s)
-    let from = p.from
+    if c.track { let _ = peek_first(mut c, mut p, s) }
+    let from = if p.have { p.from } else { p.pos }
     let n = stages(mut c, mut p, s)
-    if p.err != 0 { return NONE }
+    if p.err != 0 { return if c.track { NONE } else { n } }
     let k = c.at(n) & 0xff
-    let node = if k == C_REDIR { c.at(n + 2) } else { n }
-    if k == C_PIPE || (c.at(node) & 0xff) == C_SUB {
+    let node = if k == C_REDIR { c.at(n + 2) } else if k == C_NOT { c.at(n + 1) } else { n }
+    // What a ( ) is made of is asked for when a signal ends it.
+    if !c.track && (c.at(node) & 0xff) != C_SUB { return n }
+    let inner = c.at(node) & 0xff
+    if k == C_PIPE || inner == C_SUB || (c.track_all && (inner == C_FOR || inner == C_CFOR || inner == C_CASE || inner == C_SELECT || inner == C_COND || inner == C_ARITH)) {
         let to = if p.have { p.from } else { p.pos }
         while to > from && is_blank(s[to - 1]) { to -= 1 }
+        while from < to && (is_blank(s[from]) || s[from] == '\n') { from += 1 }
         while c.tracks.len() > 0 && c.tracks[c.tracks.len() - 1].0 >= node { c.tracks.truncate(c.tracks.len() - 1) }
         if to > from {
             let at = c.keep(s[from..to])
@@ -1766,10 +2066,15 @@ priv fn stages(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         if (c.at(a) & 0xff) == C_NOT { return c.at(a + 1) }
         return c.put2(C_NOT, a)
     }
-    if r == RW_TIME {
+    if r == RW_TIME && !(p.posix && dash_follows(s, p.pos, p.end)) {
         p.have = false
         let flags: u32 = 0
         if peek(mut c, mut p, s) == K_WORD && p.err == 0 && c.at(p.word) == W_LIT && std.bytes.eq(c.lit(c.at(p.word + 1), c.at(p.word + 2)), b"-p") {
+            flags = 0x100
+            p.have = false
+        }
+        if peek(mut c, mut p, s) == K_WORD && p.err == 0 && c.at(p.word) == W_LIT && std.bytes.eq(c.lit(c.at(p.word + 1), c.at(p.word + 2)), b"--") {
+            // bash takes this for -p too.
             flags = 0x100
             p.have = false
         }
@@ -1777,7 +2082,7 @@ priv fn stages(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         let k = peek(mut c, mut p, s)
         if p.err != 0 { return NONE }
         p.assign = false
-        if k == K_NL || k == K_SEMI || k == K_EOF || k == K_RP { return c.put2(C_TIME | flags, NONE) }
+        if k == K_NL || k == K_SEMI || k == K_EOF || k == K_RP { return c.put2(C_TIME | flags | (if p.posix { 0x200 } else { 0 }), NONE) }
         let a = pipeline(mut c, mut p, s)
         if p.err != 0 { return NONE }
         return c.put2(C_TIME | flags, a)
@@ -1843,7 +2148,9 @@ priv fn redirection(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if op == R_HERE {
         while p.pos < p.end && is_blank(s[p.pos]) { p.pos += 1 }
         let from = p.pos
-        if peek(mut c, mut p, s) != K_WORD || p.err != 0 { return unexpected(mut p) }
+        let k = peek(mut c, mut p, s)
+        if k == K_EOF && p.last && p.err == 0 { return fail_at(mut p, PE_TOKEN) }
+        if k != K_WORD || p.err != 0 { return unexpected(mut p) }
         p.have = false
         p.assign = assign
         let (delim, quoted) = delimiter(s[from..p.pos])
@@ -1855,7 +2162,10 @@ priv fn redirection(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     }
     let brace = p.whole
     if op == R_HERESTR { p.whole = true }
+    // In `2>&1>file` the 1 belongs to the first of the two.
+    p.target = (op & 0xff) == R_DUPIN || (op & 0xff) == R_DUPOUT
     let _ = peek(mut c, mut p, s)
+    p.target = false
     p.whole = brace
     if p.tok == K_EOF && p.last && p.err == 0 { return fail_at(mut p, PE_TOKEN) }
     if p.tok != K_WORD || p.err != 0 { return unexpected(mut p) }
@@ -1868,7 +2178,7 @@ priv fn redirection(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         at = c.keep(s[p.from..p.pos])
         len = (p.pos - p.from).to_u32()
     }
-    let several = p.extra.len() > 0
+    let several = p.extra.len() > 0 || ((c.at(p.word) & 0xff) == W_RANGE && !c.late_braces)
     p.extra.clear()
     c.put5(op, fd, if several { NONE } else { p.word }, at, len)
 }
@@ -1912,7 +2222,7 @@ priv fn command(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
                 p.line += count_lines(s, p.pos, close)
                 p.pos = close + 1
                 p.have = false
-                node = c.put3(C_ARITH, line, e)
+                node = c.put3(C_ARITH, p.line, e)
                 return redirected(mut c, mut p, s, node, line)
             }
         }
@@ -1936,7 +2246,7 @@ priv fn command(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
                 if p.err != 0 { return NONE }
                 if reserved(mut c, mut p, s) != RW_RCOND { return cond_wrong(mut p, 4) }
                 p.have = false
-                node = c.put3(C_COND, line, e)
+                node = c.put3(C_COND, p.line, e)
                 return redirected(mut c, mut p, s, node, line)
             }
             node = compound(mut c, mut p, s, r, line)
@@ -1964,9 +2274,10 @@ priv fn cond_error(mut p: Parse) -> u32 {
 priv fn redirected(mut c: Code, mut p: Parse, s: [u8], cmd: u32, line: u32) -> u32 {
     if p.err != 0 { return NONE }
     let mark = c.kids.len()
-    let last = p.line
+    let ends = p.line
     while p.err == 0 && peek(mut c, mut p, s) == K_REDIR {
         let r = redirection(mut c, mut p, s)
+        ends = p.line
         c.kids.push(r)
     }
     if p.err != 0 { return NONE }
@@ -1978,7 +2289,7 @@ priv fn redirected(mut c: Code, mut p: Parse, s: [u8], cmd: u32, line: u32) -> u
     let n = c.kids.len() - mark
     if n == 0 { return cmd }
     let _ = line
-    let node = c.put4(C_REDIR, last, cmd, n.to_u32())
+    let node = c.put4(C_REDIR, ends, cmd, n.to_u32())
     c.take_kids(mark)
     node
 }
@@ -2123,6 +2434,7 @@ priv fn for_rest(mut c: Code, mut p: Parse, s: [u8], line: u32, select: bool) ->
     if p.extra.len() > 0 { p.extra.clear() }
     let mark = c.kids.len()
     let n = NONE
+    let words = (0u64, 0u64)
     let k = peek(mut c, mut p, s)
     if p.err != 0 { return NONE }
     if k == K_SEMI {
@@ -2132,6 +2444,7 @@ priv fn for_rest(mut c: Code, mut p: Parse, s: [u8], line: u32, select: bool) ->
         skip_nl(mut c, mut p, s)
         if reserved(mut c, mut p, s) == RW_IN {
             p.have = false
+            words.0 = p.pos
             while p.err == 0 && peek(mut c, mut p, s) == K_WORD {
                 if p.err != 0 { return NONE }
                 c.kids.push(p.word)
@@ -2141,6 +2454,7 @@ priv fn for_rest(mut c: Code, mut p: Parse, s: [u8], line: u32, select: bool) ->
             }
             if p.err != 0 { return NONE }
             n = (c.kids.len() - mark).to_u32()
+            words.1 = p.from
             if p.tok != K_SEMI && p.tok != K_NL { return unexpected(mut p) }
             p.have = false
             skip_nl(mut c, mut p, s)
@@ -2150,6 +2464,8 @@ priv fn for_rest(mut c: Code, mut p: Parse, s: [u8], line: u32, select: bool) ->
     if p.err != 0 { return NONE }
     let node = c.put5(if select { C_SELECT } else { C_FOR }, line, id, n, body)
     c.take_kids(mark)
+    let at = c.keep(s[words.0..words.1])
+    let _ = c.put2(at, (words.1 - words.0).to_u32())
     node
 }
 
@@ -2179,9 +2495,12 @@ priv fn case_rest(mut c: Code, mut p: Parse, s: [u8], line: u32) -> u32 {
     node
 }
 
-priv fn case_parts(mut c: Code, mut p: Parse, s: [u8], line: u32, brace: bool) -> u32 {
+priv fn case_parts(mut c: Code, mut p: Parse, s: [u8], start: u32, brace: bool) -> u32 {
     if peek(mut c, mut p, s) != K_WORD || p.err != 0 { return unexpected(mut p) }
+    let line = start
     let w = p.word
+    // The line where the word ends.
+    line = p.line
     let wat = c.keep(s[p.from..p.pos])
     let wlen = (p.pos - p.from).to_u32()
     p.extra.clear()
@@ -2269,38 +2588,83 @@ priv fn blank_subscript(s: [u8], from: u64, to: u64) -> bool {
     false
 }
 
+/// The list of `s`, which is `x=( .. )` and nothing else.
+pub fn list_alone(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
+    p.assign = true
+    let k = peek(mut c, mut p, s)
+    if p.err != 0 { return NONE }
+    if k != K_ASSIGN { return unexpected(mut p) }
+    let node = p.word
+    p.have = false
+    p.assign = false
+    if peek(mut c, mut p, s) != K_EOF || p.err != 0 { return unexpected(mut p) }
+    c.at(node + 3)
+}
+
+/// Whether an assignment gives a list.
+priv fn is_list(w: [u8]) -> bool {
+    let i = std.bytes.find_byte(w, 0, w.len(), '=')
+    i + 1 < w.len() && w[i + 1] == '('
+}
+
 /// Assignments, words and redirections in any order bash allows.
 priv fn simple(mut c: Code, mut p: Parse, s: [u8], line: u32) -> u32 {
+    // Whatever becomes of it, a mistake or a function, nothing stays behind for the command around it.
+    let words = c.words.len()
+    let redirs = c.redirs.len()
+    let node = simple_since(mut c, mut p, s, line, words, redirs)
+    c.words.truncate(words)
+    c.redirs.truncate(redirs)
+    node
+}
+
+priv fn simple_since(mut c: Code, mut p: Parse, s: [u8], line: u32, words: u64, redirs: u64) -> u32 {
     let sets = c.kids.len()
-    let words: Vec<u32> = []
-    let redirs: Vec<u32> = []
     let name = NONE
     let from = p.from
+    // As in bash its line is the one where its second word ends, or the first if that is an assignment.
+    let at = line
+    let count: u32 = 0
+    let sets_first = false
+    let late: u64 = 0
     p.assign = true
     loop {
         let k = peek(mut c, mut p, s)
         if p.err != 0 { return NONE }
+        if k == K_ASSIGN || k == K_REDIR || k == K_WORD {
+            if count == 0 || (count == 1 && !sets_first) { at = p.line }
+            sets_first = sets_first || (count == 0 && k == K_ASSIGN)
+            count += 1
+        }
         if k == K_ASSIGN {
-            if words.len() > 0 && blank_subscript(s, p.from, p.pos) {
+            if c.words.len() > words && c.redirs.len() > late && is_list(s[p.from..p.pos]) {
+                // Behind a redirection `declare` takes no list any more.
+                p.tok = K_LP
+                return unexpected(mut p)
+            }
+            if c.words.len() > words && blank_subscript(s, p.from, p.pos) {
                 // Before a command it is a subscript, behind one bash ends the word there.
                 p.why = "a subscript with blanks in an argument"
                 return fail_at(mut p, PE_REFUSE)
             }
-            if words.len() == 0 { c.kids.push(p.word) } else { words.push(c.put2(W_ASSIGN, p.word)) }
+            if c.words.len() == words { c.kids.push(p.word) } else if (p.brace || c.late_braces) && splits(s[p.from..p.pos]) {
+                let at = c.keep(s[p.from..p.pos])
+                c.words.push(c.put3(W_RANGE | 0x100, at, (p.pos - p.from).to_u32()))
+            } else { c.words.push(c.put2(W_ASSIGN, p.word)) }
             p.have = false
             continue()
         }
         if k == K_REDIR {
             let r = redirection(mut c, mut p, s)
             if p.err != 0 { return NONE }
-            redirs.push(r)
+            c.redirs.push(r)
             continue()
         }
         if k != K_WORD { break }
-        words.push(p.word)
+        c.words.push(p.word)
         p.have = false
-        if words.len() == 1 {
-            name = plain_name(mut c, p.word)
+        if c.words.len() == words + 1 {
+            name = if p.found != NONE { p.found } else { plain_name(mut c, p.word) }
             if name != NONE && p.aliases && !p.from_alias && c.names[name.to_u64()].alias != NONE {
                 let _ = ask_alias(mut p, name)
                 return NONE
@@ -2308,7 +2672,7 @@ priv fn simple(mut c: Code, mut p: Parse, s: [u8], line: u32) -> u32 {
             if p.pos < p.end && p.extra.len() == 0 {
                 let j = p.pos
                 while j < p.end && is_blank(s[j]) { j += 1 }
-                if j < p.end && s[j] == '(' && c.kids.len() == sets && redirs.len() == 0 {
+                if j < p.end && s[j] == '(' && c.kids.len() == sets && c.redirs.len() == redirs {
                     p.pos = j + 1
                     if peek(mut c, mut p, s) != K_RP || p.err != 0 { return unexpected(mut p) }
                     p.have = false
@@ -2321,24 +2685,29 @@ priv fn simple(mut c: Code, mut p: Parse, s: [u8], line: u32) -> u32 {
                 }
             }
             p.assign = name >= NM_DECLARE && name <= NM_READONLY
+            late = c.redirs.len()
         }
-        for i in 0..p.extra.len() { words.push(p.extra[i]) }
+        for i in 0..p.extra.len() { c.words.push(p.extra[i]) }
         p.extra.clear()
         continue()
     }
     p.assign = false
     if p.tok == K_LP { return unexpected(mut p) }
     // The name is known now unless the word needs expanding, or a quoted reserved word.
-    if words.len() > 0 && name == NONE && (c.at(words[0]) & 0xff) == W_LIT && c.at(words[0] + 2) > 0 { name = c.intern_text(c.at(words[0] + 1), c.at(words[0] + 2)) }
+    let nwords = c.words.len() - words
+    if nwords > 0 && name == NONE {
+        let w = c.words[words]
+        if (c.at(w) & 0xff) == W_LIT && c.at(w + 2) > 0 { name = c.intern_text(c.at(w + 1), c.at(w + 2)) }
+    }
     let nsets = (c.kids.len() - sets).to_u32()
-    let node = c.put6(C_SIMPLE, line, name, nsets, words.len().to_u32(), redirs.len().to_u32())
+    let node = c.put6(C_SIMPLE, at, name, nsets, nwords.to_u32(), (c.redirs.len() - redirs).to_u32())
     let to = p.from
     while to > from && (is_blank(s[to - 1]) || s[to - 1] == '\n') { to -= 1 }
     c.ops.push(if p.other { NONE } else { from.to_u32() })
     c.ops.push((to - from).to_u32())
     c.take_kids(sets)
-    for w in words { c.ops.push(w) }
-    for r in redirs { c.ops.push(r) }
+    for i in words..c.words.len() { c.ops.push(c.words[i]) }
+    for i in redirs..c.redirs.len() { c.ops.push(c.redirs[i]) }
     node
 }
 
@@ -2456,6 +2825,107 @@ pub fn cond_op(t: [u8]) -> u32 {
 }
 
 // Brace expansion works on the text, before anything else does.
+
+/// 1 when braces make several words of `w`, which are in `out` then, 0 when they don't, and -1 when that has to wait until
+/// the command runs.
+priv fn brace_late(c: Code, w: [u8], mut out: Vec<std.bytes.Bytes>) -> i32 {
+    if many_words(w) { return -1 }
+    if !brace_words(w, mut out) { return 0 }
+    if c.late_braces { -1 } else { 1 }
+}
+
+/// Whether braces make several arguments of `x=..`, a list in ( ) aside.
+priv fn splits(w: [u8]) -> bool {
+    let brace = std.bytes.find_byte(w, 0, w.len(), '{')
+    if brace == w.len() || std.bytes.find(w, 0, brace, b"=(") < brace { return false }
+    let list: Vec<std.bytes.Bytes> = []
+    many_words(w) || brace_words(w, mut list)
+}
+
+/// Whether the ranges in `w` could make thousands of words. The command may never run, and what stands in front of it on
+/// the line mustn't wait for them.
+priv fn many_words(w: [u8]) -> bool {
+    let all: i64 = 1
+    let i: u64 = 0
+    while i < w.len() {
+        let open = std.bytes.find_byte(w, i, w.len(), '{')
+        let close = std.bytes.find_byte(w, open, w.len(), '}')
+        if close >= w.len() { break }
+        let from = open
+        while from + 1 < close && std.bytes.find_byte(w, from + 1, close, '{') < close { from = std.bytes.find_byte(w, from + 1, close, '{') }
+        let t = w[from + 1..close]
+        let dots = std.bytes.find(t, 0, t.len(), b"..")
+        if dots < t.len() {
+            let rest = t[dots + 2..]
+            let second = std.bytes.find(rest, 0, rest.len(), b"..")
+            if whole_number(t[0..dots]) is .Some(x) {
+                if whole_number(rest[0..second]) is .Some(y) {
+                    let step: i64 = 1
+                    if second < rest.len() { if whole_number(rest[second + 2..]) is .Some(v) { step = if v < 0 { -v } else { v } } }
+                    let far = if x < y { y - x } else { x - y }
+                    all *= (if step > 1 { far / step } else { far }) + 1
+                    if all > 4096 { return true }
+                }
+            }
+        }
+        i = close + 1
+    }
+    false
+}
+
+/// Whether nothing in this text means more than itself.
+priv fn means_itself(w: [u8]) -> bool {
+    for ch in w { if !(is_name_char(ch) || ch == '.' || ch == '-' || ch == '/' || ch == ',' || ch == '+' || ch == '%' || ch == ':' || ch == '@' || ch == '_') { return false } }
+    true
+}
+
+/// The words of a W_RANGE, as arguments. False after a mistake.
+pub fn range_fields(mut sh: Sh, at: u32, len: u32, assign: bool) -> bool needs { Sys } {
+    let w = bytes_of(sh.c.lit(at, len))
+    let list: Vec<std.bytes.Bytes> = []
+    if !sh.o.braces || !brace_words(w, mut list) { list.push(w.clone()) }
+    for t in list {
+        if t.len() == 0 { continue }
+        if means_itself(t) {
+            let a = sh.tmp.len()
+            sh.tmp.push_bytes(t)
+            sh.args.push(Span { at: a, len: t.len() })
+            continue
+        }
+        let ops = sh.c.ops.len()
+        let lits = sh.c.text.len()
+        let q = Parse.new(0, t.len(), sh.line)
+        q.last = true
+        q.whole = true
+        q.other = true
+        q.extglob = sh.o.extglob
+        q.posix = sh.o.posix
+        let m = sh.c.kids.len()
+        if assign && !sh.o.braces {
+            q.whole = false
+            q.assign = true
+            if peek(mut sh.c, mut q, t.view_of()) == K_ASSIGN && q.err == 0 {
+                let node = sh.c.put2(W_ASSIGN, q.word)
+                grow_vars(mut sh)
+                fields(mut sh, node)
+                // The code stays: the argument is only looked at when the command runs.
+                if sh.jump != 0 { return false }
+                continue
+            }
+        } else { parts(mut sh.c, mut q, t.view_of(), M_WORD, false) }
+        if q.err != 0 {
+            sh.c.kids.truncate(m)
+            let _ = refuse(mut sh, "a range of letters with a backquote in it")
+            return false
+        }
+        let node = finish(mut sh.c, m, q.wf)
+        grow_vars(mut sh)
+        fields(mut sh, node)
+        sh.c.back(ops, lits)
+        if sh.jump != 0 { return false }
+    }
+    true
+}
 
 /// Fills `out` with the words `w` stands for. False when it holds no brace expansion.
 pub fn brace_words(w: [u8], mut out: Vec<std.bytes.Bytes>) -> bool {

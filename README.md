@@ -5,7 +5,7 @@
 
 A shell that runs bash scripts, written in [Blood](https://blood-lang.org). The goal is to run every script that bash runs, with the same output, and to beat every other shell at it. Early work: do not rely on it.
 
-## How much faster
+## Performance on the earlier build
 
 <!-- numbers -->
 <picture>
@@ -20,7 +20,7 @@ Best of twelve shells in 52 of 69 tests, tied in 6, behind in 11. bsh is behind 
 
 ## How close to bash
 
-339 of 339 everyday one-liners, 2,760 of 2,849 of [Oils](https://oils.pub)' test cases give the same output, errors, exit code and files as bash 5.2. An independent check found ordinary scripts where bsh hangs or deletes the wrong files, so don't use it as `/bin/sh` or for work you care about. [STATUS.md](STATUS.md#known-faults) lists them.
+The [shell checks](STATUS.md#how-close-to-bash) compare output, diagnostics, exit status and files left behind. All 2,748 scripts matched Bash 5.2.21. The [file safety checks](STATUS.md#known-faults) also cover no-execution mode, cleanup after a directory change and read-only variables in functions.
 
 ## Build
 

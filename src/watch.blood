@@ -1,0 +1,502 @@
+/// For a build that watches subshells (BOOKS=1 ./build.sh OUT). Most subshells have no process of their own: what they change is put
+/// aside and comes back. This build writes down everything that a script can see before each one and compares it afterwards. A
+/// difference is a fault of bsh: it goes into /tmp/bsh-books, and the shell ends with 125.
+/// Every field of `Sh` stands in this file, or it doesn't build. Not watched, because they are buffers, caches, results, or set anew where
+/// they are used: alias_free, argbuf, argptr, args, arr_free, asked, asks_pid, away, books, born, cmd, console, cut, debugged, devnull, dollar_base, dollars, dup_name, ends_at, envat, eofs, errline, floor, fork_ok, func_free, globs, grown, heap, hits, how, hung, int_off, jn, job_texts, jump, killed, killring, kills, last_dyn, lazy, level, level_at, linebuf, locale, locale_new, lone, match_at, mates, mk, once, once_amp, once_len, once_n, once_op, out, out_line, out_name, parse_line, pat, pbuf, peek_r, peek_w, ps4_deep, ran, raw, rbuf, re, read_err, ready, ret_was, rfd, rkind, rmw_key, rpos, shelf, shelf_free, sig_trap, sole, split_to, started_pid, status, stops, subst_status, term, text_ends, tmp, trap_free, tty, turns, virt_at, virts, waited, waits, warned, where.
+namespace bsh
+
+pub const WATCHED: bool = false
+
+priv fn word(mut o: std.bytes.Bytes, k: str) {
+    o.push_str(k)
+    o.push_byte(' ')
+}
+
+priv fn number(mut o: std.bytes.Bytes, k: str, v: i64) {
+    word(mut o, k)
+    o.push_i64(v)
+    o.push_byte('\n')
+}
+
+priv fn flag(mut o: std.bytes.Bytes, k: str, v: bool) { number(mut o, k, if v { 1 } else { 0 }) }
+
+/// A text on one line.
+priv fn on_line(mut o: std.bytes.Bytes, t: [u8]) {
+    for ch in t { if ch == '\n' { o.push_str("\\n") } else { o.push_byte(ch) } }
+    o.push_byte('|')
+}
+
+priv fn lines(mut o: std.bytes.Bytes, k: str, v: Vec<std.bytes.Bytes>) {
+    word(mut o, k)
+    for t in v { on_line(mut o, t) }
+    o.push_byte('\n')
+}
+
+priv fn a_value(mut o: std.bytes.Bytes, sh: Sh, v: Val) {
+    if v.tag == TAG_UNSET {
+        o.push_str("unset|")
+        return
+    }
+    let t = std.bytes.Bytes.new()
+    push_val(mut t, sh.heap, v)
+    on_line(mut o, t)
+}
+
+priv fn a_variable(mut o: std.bytes.Bytes, sh: Sh, id: u32, v: Var) {
+    on_line(mut o, sh.c.name(id))
+    for x in [v.flags, v.mark, v.depth] {
+        o.push_i64(x.to_i64())
+        o.push_byte(' ')
+    }
+    a_value(mut o, sh, v.val)
+    if v.arr != NONE {
+        o.push_str(" (")
+        let n = sh.arrs[v.arr.to_u64()].vals.len()
+        for i in 0..n {
+            if i < sh.arrs[v.arr.to_u64()].idx.len() { o.push_i64(sh.arrs[v.arr.to_u64()].idx[i]) }
+            if i < sh.arrs[v.arr.to_u64()].keys.len() { a_value(mut o, sh, sh.arrs[v.arr.to_u64()].keys[i]) }
+            a_value(mut o, sh, sh.arrs[v.arr.to_u64()].vals[i])
+        }
+        o.push_byte(')')
+    }
+    o.push_byte('\n')
+}
+
+priv fn a_function(mut o: std.bytes.Bytes, sh: Sh, k: u32) {
+    let f = sh.funcs[k.to_u64()]
+    for x in [f.at, f.len, f.line, f.source, f.flags] {
+        o.push_i64(x.to_i64())
+        o.push_byte(' ')
+    }
+    o.push_byte('\n')
+}
+
+priv fn begins(t: [u8], w: str) -> bool {
+    let b = std.bytes.Bytes.new()
+    b.push_str(w)
+    t.starts_with(b.view_of())
+}
+
+/// The lines of a file of the kernel's that begin with one of these words.
+priv fn from_kernel(mut o: std.bytes.Bytes, path: [u8], words: [str]) needs { Sys } {
+    let f = open_at(path, 0)
+    if f < 0 { return }
+    let b = std.bytes.Bytes.new()
+    while read_more(f, mut b, 8192) > 0 {}
+    close_fd(f)
+    let i: u64 = 0
+    while i < b.len() {
+        let e = std.bytes.find_byte(b, i, b.len(), '\n')
+        for w in words { if begins(b.view_of()[i..e], w) {
+            o.push_bytes(b.view_of()[i..e])
+            o.push_byte('\n')
+        } }
+        i = e + 1
+    }
+}
+
+/// The environment with a line for each variable.
+priv fn one_each(b: std.bytes.Bytes) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    for i in 0..b.len() { o.push_byte(if b.byte(i) == 0 { '\n' } else { b.byte(i) }) }
+    o
+}
+
+/// Everything that has to be the same after a subshell. `around`: also what only holds still outside of it.
+pub fn books(mut sh: Sh, around: bool) -> std.bytes.Bytes needs { Sys } {
+    let o = std.bytes.Bytes.new()
+    for i in 0..sh.vars.len() {
+        let v = sh.vars[i]
+        if v.flags == 0 && v.val.tag == TAG_UNSET && v.arr == NONE { continue }
+        word(mut o, "variable")
+        a_variable(mut o, sh, i.to_u32(), v)
+    }
+    for i in 0..sh.saves.len() {
+        let s = sh.saves[i]
+        number(mut o, "aside", i.to_i64())
+        for x in [s.kind, s.at, s.was] {
+            o.push_i64(x.to_i64())
+            o.push_byte(' ')
+        }
+        if s.kind == SV_FUNC || s.kind == SV_OPTIONS || s.id.to_u64() >= sh.vars.len() { o.push_i64(s.var.flags.to_i64()) } else { a_variable(mut o, sh, s.id, s.var) }
+        if s.orig != NONE { a_variable(mut o, sh, s.id, sh.origs[s.orig.to_u64()]) }
+        o.push_byte('\n')
+    }
+    for i in 0..sh.c.names.len() {
+        let n = sh.c.names[i]
+        if n.func != NONE {
+            word(mut o, "function")
+            on_line(mut o, sh.c.name(i.to_u32()))
+            a_function(mut o, sh, n.func)
+        }
+        if n.alias != NONE && n.alias.to_u64() < sh.aliases.len() {
+            word(mut o, "alias")
+            on_line(mut o, sh.c.name(i.to_u32()))
+            on_line(mut o, sh.aliases[n.alias.to_u64()])
+            o.push_byte('\n')
+        }
+        // A name must not keep the place of a program that only the subshell knew: another gets that place later.
+        if sh.c.names[i].path != NONE { number(mut o, "place of a program", sh.c.names[i].path.to_i64()) }
+        if known_path(sh, i.to_u32()) != NONE {
+            word(mut o, "hashed")
+            on_line(mut o, sh.c.name(i.to_u32()))
+            on_line(mut o, sh.paths[n.path.to_u64()])
+            o.push_i64(sh.hits[n.path.to_u64()].to_i64())
+            o.push_byte('\n')
+        }
+    }
+    all_options(mut o, sh)
+    number(mut o, "kept_options", sh.kept_options.len().to_i64())
+    word(mut o, "ifs")
+    for x in sh.ifs { o.push_i64(x.to_i64()) }
+    o.push_byte('\n')
+    word(mut o, "zero")
+    on_line(mut o, sh.zero)
+    number(mut o, "\npos_at", sh.pos_at.to_i64())
+    number(mut o, "pos_n", sh.pos_n.to_i64())
+    word(mut o, "parameters")
+    if sh.pos_own {
+        for i in 0..sh.pos.len() { a_value(mut o, sh, sh.pos[i]) }
+    } else { for i in sh.pos_at..sh.pos_at + sh.pos_n { if i < sh.args.len() && sh.args[i].len != ASSIGN_LEN && sh.args[i].at + sh.args[i].len <= sh.tmp.len() { on_line(mut o, sh.tmp.view_of()[sh.args[i].at..sh.args[i].at + sh.args[i].len]) } } }
+    word(mut o, "\ncwd")
+    on_line(mut o, sh.cwd)
+    on_line(mut o, sh.away_cwd)
+    word(mut o, "\nunder")
+    on_line(mut o, sh.under)
+    let here = stat_path(b".", true)
+    number(mut o, "\nfolder", here.ino)
+    for i in 0..sh.traps.len() {
+        if sh.traps[i] == NONE { continue }
+        number(mut o, "trap", i.to_i64())
+        on_line(mut o, sh.trap_text[sh.traps[i].to_u64()])
+        o.push_byte('\n')
+    }
+    word(mut o, "shown")
+    for x in sh.shown { o.push_i64(x.to_i64()) }
+    o.push_byte('\n')
+    lines(mut o, "shown_text", sh.shown_text)
+    for j in sh.jobs {
+        word(mut o, "job")
+        for x in [j.pid, j.num.to_i64(), if j.told { 1i64 } else { 0i64 }] {
+            o.push_i64(x)
+            o.push_byte(' ')
+        }
+        o.push_byte('\n')
+    }
+    number(mut o, "old_jobs", sh.old_jobs.len().to_i64())
+    number(mut o, "subs", sh.subs.len().to_i64())
+    lines(mut o, "dirs", sh.dirs)
+    lines(mut o, "sources", sh.sources)
+    word(mut o, "last_arg")
+    a_value(mut o, sh, sh.last_arg)
+    word(mut o, "\npipestatus")
+    for x in sh.pipestatus {
+        o.push_i64(x.to_i64())
+        o.push_byte(' ')
+    }
+    number(mut o, "\ncomps", sh.comps.len().to_i64())
+    lines(mut o, "past", sh.past)
+    word(mut o, "swap")
+    on_line(mut o, sh.swap_old)
+    on_line(mut o, sh.swap_new)
+    // The words and redirections of commands that are being read: none is left over from one that failed.
+    number(mut o, "\nwords", sh.c.words.len().to_i64())
+    number(mut o, "redirs", sh.c.redirs.len().to_i64())
+    number(mut o, "frames", sh.frames.len().to_i64())
+    number(mut o, "texts", sh.texts.len().to_i64())
+    state(mut o, sh)
+    if around { outside(mut o, sh) }
+    from_kernel(mut o, b"/proc/self/status", ["Umask", "SigBlk", "SigIgn"])
+    from_kernel(mut o, b"/proc/self/limits", ["Max"])
+    for n in 0..256 {
+        let fd = n.to_i64()
+        if !script_fd(sh, fd) { continue }
+        let s = stat_fd(fd)
+        number(mut o, "descriptor", fd)
+        for x in [s.dev, s.ino, s.rdev, Sys.sc3(SYS_FCNTL, fd, 3, 0), Sys.sc3(SYS_FCNTL, fd, 1, 0)] {
+            o.push_i64(x)
+            o.push_byte(' ')
+        }
+        o.push_byte('\n')
+    }
+    // What programs get has to be what the variables say.
+    if !sh.env_old {
+        let had = sh.envp.clone()
+        sh.env_old = true
+        make_env(mut sh)
+        if !(had.view_of() == sh.envp.view_of()) {
+            let a = one_each(had)
+            let b = one_each(sh.envp)
+            judge(mut sh, a, b, "the environment for programs", ["SECONDS", "RANDOM", "SRANDOM", "EPOCH", "BASHPID"])
+        }
+    }
+    o
+}
+
+/// Stops the shell when something isn't as it was.
+pub fn compare_books(mut sh: Sh, had: [u8], what: str, but: [str]) needs { Sys } {
+    let now = books(mut sh, false)
+    judge(mut sh, had, now, what, but)
+}
+
+pub fn judge(mut sh: Sh, had: [u8], now: [u8], what: str, but: [str]) needs { Sys } {
+    if had == now { return }
+    let o = std.bytes.Bytes.new()
+    only_in(mut o, had, now, '-', but)
+    only_in(mut o, now, had, '+', but)
+    if o.len() == 0 { return }
+    let m = std.bytes.Bytes.new()
+    m.push_str("BOOKS ")
+    m.push_str(what)
+    m.push_str(" line ")
+    m.push_i64(sh.line.to_i64())
+    m.push_byte(' ')
+    if sh.sources.len() > 0 { on_line(mut m, sh.sources[0]) }
+    let t = open_at(b"/proc/self/cmdline", 0)
+    if t >= 0 {
+        let c = std.bytes.Bytes.new()
+        let _ = read_more(t, mut c, 3000)
+        close_fd(t)
+        for i in 0..c.len() { if c.byte(i) == 0 { m.push_byte(' ') } else if c.byte(i) == '\n' { m.push_byte(';') } else { m.push_byte(c.byte(i)) } }
+    }
+    m.push_byte('\n')
+    m.push_bytes(o)
+    if sh.sources.len() > 0 {
+        let s = open_at(sh.sources[0], 0)
+        if s >= 0 {
+            let c = std.bytes.Bytes.new()
+            let _ = read_more(s, mut c, 1500)
+            close_fd(s)
+            m.push_str("  script: ")
+            on_line(mut m, c)
+            m.push_byte('\n')
+        }
+    }
+    let f = open_at(b"/tmp/bsh-books", O_WRONLY | O_APPEND | O_CREAT)
+    if f >= 0 {
+        let _ = write_all(f, m)
+        close_fd(f)
+    }
+    // With this file there it only takes notes.
+    if stat_path(b"/tmp/bsh-books-all", true).ok { return }
+    let _ = write_all(2, m)
+    exit_now(125)
+}
+
+/// The lines of `a` that `b` hasn't, but for those that begin with a word in `but`.
+priv fn only_in(mut o: std.bytes.Bytes, a: [u8], b: [u8], sign: u8, but: [str]) {
+    let i: u64 = 0
+    while i < a.len() {
+        let e = std.bytes.find_byte(a, i, a.len(), '\n')
+        let t = bytes_of(a[i..e])
+        t.push_byte('\n')
+        let skip = t.len() == 1
+        for w in but { if begins(t, w) { skip = true } }
+        if !skip {
+            let at = std.bytes.find(b, 0, b.len(), t)
+            while at < b.len() && at > 0 && b[at - 1] != '\n' { at = std.bytes.find(b, at + 1, b.len(), t) }
+            if at >= b.len() {
+                o.push_byte(sign)
+                o.push_bytes(t)
+            }
+        }
+        i = e + 1
+    }
+}
+
+priv fn state(mut o: std.bytes.Bytes, sh: Sh) {
+    number(mut o, "ifs_first", sh.ifs_first.to_i64())
+    flag(mut o, "ifs_none", sh.ifs_none)
+    flag(mut o, "utf8", sh.utf8)
+    flag(mut o, "pos_own", sh.pos_own)
+    number(mut o, "pid", sh.pid)
+    number(mut o, "ppid", sh.ppid)
+    number(mut o, "depth", sh.depth.to_i64())
+    number(mut o, "sourced", sh.sourced.to_i64())
+    number(mut o, "virt", sh.virt.to_i64())
+    number(mut o, "sub", sh.sub.to_i64())
+    number(mut o, "quiet", sh.quiet.to_i64())
+    number(mut o, "loops", sh.loops.to_i64())
+    number(mut o, "last_bg", sh.last_bg)
+    flag(mut o, "real", sh.real)
+    number(mut o, "opt_at", sh.opt_at.to_i64())
+    number(mut o, "seed", sh.seed.to_i64())
+    number(mut o, "seed_of", sh.seed_of.to_i64())
+    number(mut o, "seconds", sh.seconds)
+    number(mut o, "started", sh.started)
+    flag(mut o, "in_trap", sh.in_trap)
+    flag(mut o, "err_trap", sh.err_trap)
+    flag(mut o, "debug", sh.debug)
+    number(mut o, "err_at", sh.err_at.to_i64())
+    number(mut o, "debug_at", sh.debug_at.to_i64())
+    number(mut o, "return_at", sh.return_at.to_i64())
+    flag(mut o, "in_return", sh.in_return)
+    flag(mut o, "in_exit", sh.in_exit)
+    number(mut o, "exit_code", sh.exit_code.to_i64())
+    flag(mut o, "exiting", sh.exiting)
+    number(mut o, "trace_fd", sh.trace_fd)
+    flag(mut o, "skipdots", sh.skipdots)
+    flag(mut o, "execfail", sh.execfail)
+    flag(mut o, "interactive", sh.interactive)
+    flag(mut o, "login", sh.login)
+    number(mut o, "redirected", sh.redirected.to_i64())
+    flag(mut o, "flat", sh.flat)
+    number(mut o, "flat_at", sh.flat_at.to_i64())
+    flag(mut o, "by_e", sh.by_e)
+    flag(mut o, "drops", sh.drops)
+    flag(mut o, "fed", sh.fed)
+    flag(mut o, "no_exit_trap", sh.no_exit_trap)
+    number(mut o, "unit", sh.unit.to_i64())
+    flag(mut o, "tame", sh.tame)
+    flag(mut o, "mild", sh.mild)
+    flag(mut o, "by_builtin", sh.by_builtin)
+    number(mut o, "unbound", sh.unbound.to_i64())
+    flag(mut o, "far", sh.far)
+    flag(mut o, "strict", sh.strict)
+    flag(mut o, "refused", sh.refused)
+    number(mut o, "hard", sh.hard.to_i64())
+    number(mut o, "typed", sh.typed.to_i64())
+    flag(mut o, "jc", sh.jc)
+    number(mut o, "pgrp", sh.pgrp)
+    number(mut o, "home_pgrp", sh.home_pgrp)
+    flag(mut o, "catches", sh.catches)
+    number(mut o, "trap_line", sh.trap_line.to_i64())
+    flag(mut o, "completing", sh.completing)
+    number(mut o, "comp_opts", sh.comp_opts.to_i64())
+    number(mut o, "saved", sh.saved.to_i64())
+    number(mut o, "past_from", sh.past_from.to_i64())
+    number(mut o, "trap_status", sh.trap_status.to_i64())
+    flag(mut o, "left", sh.left)
+    number(mut o, "solo", sh.solo.to_i64())
+    number(mut o, "own_vars", sh.own_vars.to_i64())
+    flag(mut o, "keep_code", sh.keep_code)
+    flag(mut o, "no_exec", sh.no_exec)
+    number(mut o, "home_fd", sh.home_fd)
+    number(mut o, "dollar_line", sh.dollar_line.to_i64())
+    number(mut o, "lineno_base", sh.lineno_base.to_i64())
+    number(mut o, "source", sh.source.to_i64())
+    number(mut o, "line", sh.line.to_i64())
+    flag(mut o, "hold", sh.hold)
+    number(mut o, "text_moved", sh.text_moved.to_i64())
+    number(mut o, "inside", sh.inside.to_i64())
+    number(mut o, "text_quiet", sh.text_quiet.to_i64())
+    number(mut o, "err_quiet", sh.err_quiet.to_i64())
+    flag(mut o, "in_debug", sh.in_debug)
+    flag(mut o, "gave_up", sh.gave_up)
+    flag(mut o, "within", sh.within)
+    flag(mut o, "gathers", sh.gathers)
+    // Only while a function runs.
+    number(mut o, "top", if sh.depth > 0 { sh.top.0.to_i64() * 1000 + sh.top.1.to_i64() } else { 0 })
+    number(mut o, "top_pos", sh.top_pos.len().to_i64())
+    flag(mut o, "int_end", sh.int_end)
+    number(mut o, "split", sh.split)
+    flag(mut o, "split_child", sh.split_child)
+    flag(mut o, "fifo", sh.fifo)
+    flag(mut o, "turned", sh.turned)
+    flag(mut o, "spare", sh.spare)
+    flag(mut o, "norc", sh.norc)
+    flag(mut o, "plain", sh.plain)
+    flag(mut o, "logged_out", sh.logged_out)
+    number(mut o, "felled", sh.felled.to_i64())
+    flag(mut o, "aerr", sh.aerr)
+    flag(mut o, "amsg", sh.amsg)
+    number(mut o, "adepth", sh.adepth.to_i64())
+    flag(mut o, "cond_err", sh.cond_err)
+}
+
+priv fn outside(mut o: std.bytes.Bytes, sh: Sh) {
+    number(mut o, "ofd", sh.ofd)
+    number(mut o, "obase", sh.obase.to_i64())
+    number(mut o, "efd", sh.efd)
+    number(mut o, "ifd", sh.ifd)
+    number(mut o, "pipe_r", sh.pipe_r)
+    number(mut o, "pipe_w", sh.pipe_w)
+    number(mut o, "pin", sh.pin)
+    number(mut o, "pout", sh.pout)
+    flag(mut o, "nowait", sh.nowait)
+    flag(mut o, "background", sh.background)
+    number(mut o, "level_x", sh.level_x.to_i64())
+    number(mut o, "mute", sh.mute.to_i64())
+    number(mut o, "mute_around", sh.mute_around.to_i64())
+    number(mut o, "lift", sh.lift.to_i64())
+    number(mut o, "final", sh.final.to_i64())
+    number(mut o, "cmd_node", sh.cmd_node.to_i64())
+    number(mut o, "cmd_part", sh.cmd_part.to_i64())
+    number(mut o, "cmd_unit", sh.cmd_unit.to_i64())
+    number(mut o, "cmd_at", sh.cmd_at.to_i64())
+    number(mut o, "cmd_len", sh.cmd_len.to_i64())
+    flag(mut o, "joins", sh.joins)
+    flag(mut o, "star", sh.star)
+    flag(mut o, "whole", sh.whole)
+    flag(mut o, "hide", sh.hide)
+    flag(mut o, "stage", sh.stage)
+    number(mut o, "stands", sh.stands.to_i64())
+    number(mut o, "shows", sh.shows.to_i64())
+    number(mut o, "words_of", sh.words_of.to_i64())
+    number(mut o, "words_at", sh.words_at.to_i64())
+    flag(mut o, "anchor", sh.anchor)
+    flag(mut o, "rmw", sh.rmw)
+    number(mut o, "rmw_at", sh.rmw_at)
+    number(mut o, "rmw_sub", sh.rmw_sub.to_i64())
+    flag(mut o, "raw_tilde", sh.raw_tilde)
+    flag(mut o, "tail", sh.tail)
+    flag(mut o, "lower", sh.lower)
+    number(mut o, "grp", sh.grp)
+    number(mut o, "paths_from", sh.paths_from.to_i64())
+    number(mut o, "paths_at", sh.paths_at.to_i64())
+    flag(mut o, "front", sh.front)
+    number(mut o, "trace_late", sh.trace_late.to_i64())
+    for m in sh.moved { number(mut o, "moved", m.fd) }
+    number(mut o, "procs", sh.procs.len().to_i64())
+}
+
+priv fn all_options(mut o: std.bytes.Bytes, sh: Sh) {
+    flag(mut o, "option errexit", sh.o.errexit)
+    flag(mut o, "option nounset", sh.o.nounset)
+    flag(mut o, "option xtrace", sh.o.xtrace)
+    flag(mut o, "option noglob", sh.o.noglob)
+    flag(mut o, "option noexec", sh.o.noexec)
+    flag(mut o, "option verbose", sh.o.verbose)
+    flag(mut o, "option allexport", sh.o.allexport)
+    flag(mut o, "option noclobber", sh.o.noclobber)
+    flag(mut o, "option pipefail", sh.o.pipefail)
+    flag(mut o, "option posix", sh.o.posix)
+    flag(mut o, "option monitor", sh.o.monitor)
+    flag(mut o, "option notify", sh.o.notify)
+    flag(mut o, "option hashall", sh.o.hashall)
+    flag(mut o, "option braces", sh.o.braces)
+    flag(mut o, "option physical", sh.o.physical)
+    flag(mut o, "option functrace", sh.o.functrace)
+    flag(mut o, "option errtrace", sh.o.errtrace)
+    flag(mut o, "option ignoreeof", sh.o.ignoreeof)
+    flag(mut o, "option privileged", sh.o.privileged)
+    flag(mut o, "option keyword", sh.o.keyword)
+    flag(mut o, "option onecmd", sh.o.onecmd)
+    flag(mut o, "option vi", sh.o.vi)
+    flag(mut o, "option emacs", sh.o.emacs)
+    flag(mut o, "option history", sh.o.history)
+    flag(mut o, "option histexpand", sh.o.histexpand)
+    flag(mut o, "option nullglob", sh.o.nullglob)
+    flag(mut o, "option failglob", sh.o.failglob)
+    flag(mut o, "option dotglob", sh.o.dotglob)
+    flag(mut o, "option globstar", sh.o.globstar)
+    flag(mut o, "option extglob", sh.o.extglob)
+    flag(mut o, "option nocaseglob", sh.o.nocaseglob)
+    flag(mut o, "option nocasematch", sh.o.nocasematch)
+    flag(mut o, "option aliases", sh.o.aliases)
+    flag(mut o, "option lastpipe", sh.o.lastpipe)
+    flag(mut o, "option inherit", sh.o.inherit)
+    flag(mut o, "option xpg_echo", sh.o.xpg_echo)
+    flag(mut o, "option checkhash", sh.o.checkhash)
+    flag(mut o, "option cdable", sh.o.cdable)
+    flag(mut o, "option cdspell", sh.o.cdspell)
+    flag(mut o, "option fd_close", sh.o.fd_close)
+    flag(mut o, "option extdebug", sh.o.extdebug)
+    number(mut o, "option plain", sh.o.plain.to_i64())
+    flag(mut o, "option shift_verbose", sh.o.shift_verbose)
+    flag(mut o, "option sourcepath", sh.o.sourcepath)
+    flag(mut o, "option patsub", sh.o.patsub)
+    flag(mut o, "option globasciiranges", sh.o.globasciiranges)
+    flag(mut o, "option localvar_inherit", sh.o.localvar_inherit)
+    flag(mut o, "option localvar_unset", sh.o.localvar_unset)
+}

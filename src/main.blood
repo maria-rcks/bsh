@@ -9,19 +9,19 @@ priv fn new_shell() -> Sh {
     }
     let b = std.bytes.Bytes.new()
     Sh {
-        c: Code.new(), heap: Heap.new(), vars: [], arrs: [Arr.new()], arr_free: [], saves: [], funcs: [], frames: [], tmp: std.bytes.Bytes.with_capacity(4096), mk: b.clone(), args: [], pat: b.clone(), out: std.bytes.Bytes.with_capacity(4096)
-        ofd: 1, obase: 0, efd: 2, ifd: 0, lazy: LAZY_ASK, waited: 0, moved: [], rfd: -1, rbuf: b.clone(), rpos: 0, rkind: 0, zero: b.clone(), pos_at: 0, pos_n: 0, pos_own: true, pos: [], status: 0, line: 0, jump: 0, jn: 0, loops: 0, quiet: 0, depth: 0, sourced: 0
-        virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], in_trap: false, err_trap: false
-        paths: [], hits: [], aliases: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: 0, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
-        away_cwd: b.clone(), pin: -1, pout: -1, debugged: NONE, trap_status: 0, final: NONE, lower: false, level_at: NO_TEXT, level: b.clone(), felled: 0, dup_name: b.clone(), lone: false, tame: false, solo: NONE, text_moved: NO_TEXT, text_ends: (0, 0, 0, 0), redirected: 0, left: false, flat: false, in_return: false, by_e: false, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, cut: false, norc: false, turned: false, spare: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
-        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), comps: [], completing: false, comp_opts: 0, hung: false, saved: 0, past_from: 0, mute: 0, raw: 0, words_of: 0, stage: false, words_at: 0, ready: [], globs: new_glob(), unbound: 0, once_n: NONE, once: b.clone(), once_len: 0, once_amp: false, once_op: 0, anchor: false, virt_at: 0, far: false, strict: false, return_at: 0, err_at: 0, debug_at: 0, rmw: false, rmw_at: 0, rmw_key: b.clone(), rmw_sub: NONE, raw_tilde: false
+        c: Code.new(), heap: Heap.new(), vars: [], arrs: [Arr.new()], arr_free: [], saves: [], origs: [], books: [], sole: NONE, mild: false, by_builtin: false, kills: false, paths_from: 0, paths_at: 0, funcs: [], func_free: [], shelf: [], shelf_free: [], floor: (0, 0), grown: 0, frames: [], tmp: std.bytes.Bytes.with_capacity(4096), mk: b.clone(), args: [], pat: b.clone(), out: std.bytes.Bytes.with_capacity(4096)
+        ofd: 1, obase: 0, efd: 2, ifd: 0, lazy: LAZY_ASK, waited: 0, moved: [], own: [], hide: false, kept_options: [], rfd: -1, rbuf: b.clone(), rpos: 0, rkind: 0, zero: b.clone(), pos_at: 0, pos_n: 0, pos_own: true, pos: [], status: 0, line: 0, lift: 0, jump: 0, jn: 0, loops: 0, quiet: 0, depth: 0, sourced: 0
+        virt: 0, virts: 0, sub: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], traps: [], trap_text: [], trap_free: [], in_trap: false, no_exit_trap: false, fed: false, star: false, whole: false, drops: false, catches: false, asks_pid: false, waits: false, subs: [], sig_trap: 0, turns: 0, fifo: false, split: 0, split_child: false, int_end: false, own_vars: 0, trace_late: 0, ran: 0, logged_out: false, split_to: (-1, false, false), err_trap: false
+        paths: [], hits: [], aliases: [], alias_free: [], dirs: [], sources: [b.clone()], source: 0, aerr: false, amsg: false, adepth: 0, seed: 0, seed_of: 0, trace_fd: -1, level_x: 0, cmd_part: 0, joins: false, seconds: 0, started: 0, opt_at: 0, keep_code: false, interactive: false, login: false, how: 's', last_arg: UNSET, match_at: 0, cond_err: false, tail: false, execfail: false, errline: b.clone(), ps4_deep: false, procs: [], lineno_base: 0, cmd_node: NONE, subst_status: false, fork_ok: false, trap_line: 0, last_dyn: UNSET
+        away_cwd: b.clone(), pin: -1, pout: -1, debugged: NONE, trap_status: 0, final: NONE, lower: false, stands: NONE, shows: NONE, ends_at: 0, re: regex_new(b, false, false), int_off: false, level_at: NO_TEXT, level: b.clone(), felled: 0, dup_name: b.clone(), lone: false, tame: false, solo: NONE, text_quiet: 0, err_quiet: 0, in_debug: false, inside: 0, within: false, gathers: false, top: (0, 0, false), top_pos: [], gave_up: false, text_moved: NO_TEXT, text_ends: (0, 0, 0, 0), redirected: 0, left: false, flat: false, flat_at: 0, in_return: false, ret_was: 0, by_e: false, nowait: false, background: false, started_pid: 0, argbuf: b.clone(), argptr: [], out_name: 0, out_line: 0, parse_line: 0, no_exec: false, refused: false, dollar_line: 0, exiting: false, devnull: -1, killed: b.clone(), pbuf: b.clone(), born: 0, linebuf: b.clone(), peek_r: -1, peek_w: -1, read_err: 0, unit: 0, texts: [], cmd: b.clone(), cmd_unit: 0, cmd_at: NONE, cmd_len: 0, hold: false, where: NONE, shown: [], shown_text: [], old_jobs: [], debug: false, exit_code: 0, in_exit: false, skipdots: true, asked: false, hard: 0, typed: 1, eofs: 0, cut: false, norc: false, turned: false, spare: false, console: 0, job_texts: b.clone(), locale: 0, locale_new: true, dollars: [], dollar_base: 0, under: b.clone()
+        jc: false, tty: -1, term: [0; 8], pgrp: 0, home_pgrp: 0, grp: -1, front: false, mates: [], stops: 0, warned: 0, plain: false, past: [], killring: b.clone(), comps: [], completing: false, comp_opts: 0, hung: false, saved: 0, past_from: 0, swap_old: b.clone(), swap_new: b.clone(), mute: 0, mute_around: 0, raw: 0, words_of: 0, stage: false, words_at: 0, ready: [], globs: new_glob(), unbound: 0, once_n: NONE, once: b.clone(), once_len: 0, once_amp: false, once_op: 0, anchor: false, virt_at: 0, far: false, strict: false, return_at: 0, err_at: 0, debug_at: 0, rmw: false, rmw_at: 0, rmw_key: b.clone(), rmw_sub: NONE, raw_tilde: false
     }
 }
 
 /// Says what is wrong with a script's grammar. `prefix` is what stands before the line's number.
 priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
     let head = std.bytes.Bytes.new()
-    head.push_bytes(if sh.source == 0 { sh.zero.view_of() } else { sh.sources[sh.source.to_u64()].view_of() })
+    head.push_bytes(if sh.source == 0 && sh.how != 'f' { sh.zero.view_of() } else { sh.sources[sh.source.to_u64()].view_of() })
     head.push_str(": ")
     if what.len() > 0 {
         head.push_str(what)
@@ -76,6 +76,15 @@ priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
                 sh.status = 2
                 return
             }
+            if sh.o.errexit && sh.quiet == 0 && !sh.interactive {
+                // With `set -e` such a message ends the shell before it shows the line, wherever it is.
+                err_text(mut sh, m)
+                sh.status = 2
+                if ends_here(sh) { leave_shell(mut sh, 2) }
+                sh.unbound = 2
+                sh.jump = J_EXIT
+                return
+            }
             m.push_bytes(head)
             m.push_u64(p.eline.to_u64())
             m.push_str(": `")
@@ -88,8 +97,33 @@ priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
     err_text(mut sh, m)
     // At the end of the text inside quotes and the like, bash keeps the status of the command before.
     let kept = p.err == PE_MATCH && !p.open_sub && sh.status != 0 && what.len() == 0 && sh.source == 0
-    sh.status = if p.err == PE_REFUSE { 125 } else if p.open_list { 1 } else if kept { sh.status } else { 2 }
+    sh.status = if p.err == PE_REFUSE { 125 } else if p.open_list && !sh.o.errexit { 1 } else if kept { sh.status } else { 2 }
     if p.err == PE_REFUSE { sh.jump = J_EXIT }
+}
+
+/// `declare -a x="(a b)"`: the text between the brackets is read and worked out like a list that stands in the script.
+pub fn assign_quoted(mut sh: Sh, id: u32, inside: [u8], add: bool) -> bool needs { Sys } {
+    // Its lines are shown without the brackets when something in them is wrong.
+    let t = bytes_of(b"x=(\n")
+    t.push_bytes(inside)
+    t.push_str("\n)")
+    note_braces(mut sh, t)
+    let ops = sh.c.ops.len()
+    let lits = sh.c.text.len()
+    let p = fresh_parse(0, t.len(), if sh.line > 0 { sh.line - 1 } else { 0 })
+    ready_parse(sh, mut p)
+    let node = list_alone(mut sh.c, mut p, t)
+    grow_vars(mut sh)
+    if p.err != 0 {
+        syntax_error(mut sh, p, t, "array assign")
+        if sh.status != 125 { sh.status = 1 }
+        sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
+        sh.c.back(ops, lits)
+        return false
+    }
+    let ok = assign_list(mut sh, id, node, add)
+    sh.c.back(ops, lits)
+    ok
 }
 
 /// Says which here-documents ended only with the text. They run all the same.
@@ -112,7 +146,7 @@ priv fn token_text(mut m: std.bytes.Bytes, p: Parse, s: [u8]) {
     match p.tok {
         K_NL | K_EOF => m.push_str("newline"), K_AMP => m.push_byte('&'), K_ANDAND => m.push_str("&&"), K_SEMI => m.push_byte(';'), K_DSEMI => m.push_str(";;"), K_SEMIAMP => m.push_str(";&"), K_DSEMIAMP => m.push_str(";;&")
         K_BAR => m.push_byte('|'), K_BARBAR => m.push_str("||"), K_BARAMP => m.push_str("|&"), K_LP => m.push_byte('('), K_RP => m.push_byte(')')
-        _ => if s[p.from] == '\n' { m.push_str("newline") } else { m.push_bytes(s[p.from..p.pos]) }
+        _ => if p.from >= s.len() || s[p.from] == '\n' { m.push_str("newline") } else { m.push_bytes(s[p.from..p.pos]) }
     }
 }
 
@@ -122,20 +156,75 @@ const MANY: u64 = 32768
 /// here on only its place in the script is known, and the first call reads it again.
 priv fn put_off(mut sh: Sh, n: u32, ops: u64, lits: u64) {
     let k = sh.c.names[sh.c.at(n + 2).to_u64()].func
-    if k == NONE || sh.funcs[k.to_u64()].node != sh.c.at(n + 3) { return }
-    let f = sh.funcs[k.to_u64()]
-    if function_source(sh, f)[f.len.to_u64() - 1] != '}' { return }
-    if (f.flags & 8) == 0 {
-        // The text of a sourced file goes when it has run, so the function takes its own along.
-        let t = bytes_of(function_source(sh, f))
-        sh.c.back(ops, lits)
-        sh.funcs[k.to_u64()].at = sh.c.keep(t)
-        sh.funcs[k.to_u64()].from = NONE
-        sh.c.low_text = sh.c.text.len()
-    }
-    sh.funcs[k.to_u64()].node = NONE
-    sh.funcs[k.to_u64()].flags |= (if sh.o.extglob { 16 } else { 0 }) | (if sh.o.braces { 32 } else { 0 }) | (if sh.o.posix { 64 } else { 0 })
+    if k == NONE || sh.virt != 0 || sh.funcs[k.to_u64()].node != sh.c.at(n + 3) { return }
+    if !shelve(mut sh, k.to_u64()) { return }
+    sh.c.back(ops, lits)
     sh.keep_code = false
+}
+
+/// Gives up the code of a function and keeps its text. False if the text isn't all there is to it.
+priv fn shelve(mut sh: Sh, k: u64) -> bool {
+    let f = sh.funcs[k]
+    if f.node == NONE { return true }
+    if f.len == 0 || function_source(sh, f)[f.len.to_u64() - 1] != '}' { return false }
+    if (f.flags & 136) == 0 {
+        // The text of a sourced file or of `eval` goes when it has run, so the function takes its own along.
+        let t = bytes_of(function_source(sh, f))
+        let at = sh.shelf.len()
+        if sh.shelf_free.len() > 0 {
+            at = sh.shelf_free[sh.shelf_free.len() - 1]
+            sh.shelf_free.truncate(sh.shelf_free.len() - 1)
+            sh.shelf[at] = move t
+        } else { sh.shelf.push(move t) }
+        sh.funcs[k].at = at.to_u32()
+        sh.funcs[k].from = NONE
+        sh.funcs[k].flags |= 128
+    }
+    sh.funcs[k].node = NONE
+    true
+}
+
+const LITTER: u64 = 1 << 18
+
+/// A script can define the same function for ever. What the old ones have left behind goes from time to time: all functions
+/// above `floor` give up their code, and the ones that are still called are read again.
+priv fn clean_up(mut sh: Sh, floor: (u64, u64)) -> bool {
+    sh.grown = 0
+    for k in 0..sh.funcs.len() { if sh.funcs[k].node != NONE && sh.funcs[k].node.to_u64() >= floor.0 { if !shelve(mut sh, k) { return false } } }
+    sh.c.low_ops = if sh.c.low_ops < floor.0 { sh.c.low_ops } else { floor.0 }
+    sh.c.low_text = if sh.c.low_text < floor.1 { sh.c.low_text } else { floor.1 }
+    while sh.c.tracks.len() > 0 && sh.c.tracks[sh.c.tracks.len() - 1].0.to_u64() >= floor.0 { sh.c.tracks.truncate(sh.c.tracks.len() - 1) }
+    sh.c.back(floor.0, floor.1)
+    true
+}
+
+/// Whether the script has a `set +B` somewhere, or something that could be one.
+priv fn note_braces(mut sh: Sh, t: [u8]) {
+    if sh.c.late_braces { return }
+    if !sh.o.braces || std.bytes.find(t, 0, t.len(), b"braceexpand") < t.len() {
+        sh.c.late_braces = true
+        return
+    }
+    let i = std.bytes.find_byte(t, 0, t.len(), '+')
+    while i < t.len() {
+        let j = i + 1
+        while j < t.len() && is_name_start(t[j]) && t[j] != 'B' { j += 1 }
+        if j < t.len() && t[j] == 'B' {
+            sh.c.late_braces = true
+            return
+        }
+        i = std.bytes.find_byte(t, j, t.len(), '+')
+    }
+}
+
+/// Whether `kill` stands in the text, and not only as the end of a name like `pthread_kill`, which many a `configure` asks for.
+priv fn says_kill(t: [u8]) -> bool {
+    let at = std.bytes.find(t, 0, t.len(), b"kill")
+    while at < t.len() {
+        if at == 0 || t[at - 1] != '_' { return true }
+        at = std.bytes.find(t, at + 4, t.len(), b"kill")
+    }
+    false
 }
 
 /// Runs text from a script, `eval`, `source` or a trap, line by line: a mistake in a later line doesn't stop the earlier
@@ -150,6 +239,17 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
         sh.c.ops.reserve(size)
         sh.c.text.reserve(size)
     }
+    // $BASH_COMMAND shows compound commands too, whose text is kept only when somebody asks.
+    if !sh.c.track_all && std.bytes.find(text, 0, size, b"BASH_COMMAND") < size {
+        sh.c.track = true
+        sh.c.track_all = true
+    }
+    note_braces(mut sh, text)
+    if !sh.waits && std.bytes.find(text, 0, size, b"wait") < size { sh.waits = true }
+    if !sh.kills { sh.kills = says_kill(text) && std.bytes.find(text, 0, size, b"$$") < size }
+    if !sh.asks_pid && std.bytes.find(text, 0, size, b"BASH") < size {
+        sh.asks_pid = std.bytes.find(text, 0, size, b"BASHPID") < size || std.bytes.find(text, 0, size, b"BASH_ARGV0") < size || std.bytes.find(text, 0, size, b"BASH_XTRACEFD") < size
+    }
     sh.texts.push(move text)
     let own = sh.texts.len() - 1
     sh.unit = own.to_u32()
@@ -159,63 +259,33 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
     let top = what.len() == 0 && sh.source == 0 && sh.how != 's'
     // The script itself stays until the end, so its functions needn't keep their text.
     let stays = top && own == 0
-    let taken: Vec<(u32, u64, u64)> = [] // aliases that were put in, and where
+    let taken: Vec<(u32, u64, u64, u64)> = [] // aliases that were put in, and where
+    sh.c.swaps.clear()
     let quiet = sh.quiet
     let loops = sh.loops
+    let floor = sh.floor
+    let lift = sh.lift
+    sh.lift = 0
     let ends: Vec<u64> = []
+    let ran = sh.ran
     while sh.jump == 0 {
         let ops = sh.c.ops.len()
         let lits = sh.c.text.len()
         let marks = sh.mk.len()
         let tmp = sh.tmp.len()
         let args = sh.args.len()
-        p.aliases = sh.o.aliases
-        p.extglob = sh.o.extglob
-        p.brace = sh.o.braces
-        p.posix = sh.o.posix
+        ready_parse(sh, mut p)
         p.stays = stays
+        p.ends = ends.clone()
         let from = p.pos
         let at_line = p.line
         let n = line_of(mut sh.c, mut p, sh.texts[own].view_of())
         grow_vars(mut sh)
         if p.err == PE_ALIAS {
-            // Put the alias's text where its name stood and read the line again.
-            let id = p.alias
-            let a = p.afrom
-            let e = p.ato
-            let inside = false
-            for t in taken { if t.0 == id && a >= t.1 && a < t.2 { inside = true } }
             sh.c.back(ops, lits)
             sh.c.kids.clear()
-            if inside {
-                // Its own name inside an alias is an ordinary word: hide the alias for this line.
-                let was = sh.c.names[id.to_u64()].alias
-                sh.c.names[id.to_u64()].alias = NONE
+            if !put_alias(mut sh, own, mut p, from, at_line, mut n, mut taken, mut ends, true) {
                 p = fresh_parse(from, sh.texts[own].len(), at_line)
-                p.aliases = true
-                p.extglob = sh.o.extglob
-                p.stays = stays
-                n = line_of(mut sh.c, mut p, sh.texts[own].view_of())
-                grow_vars(mut sh)
-                sh.c.names[id.to_u64()].alias = was
-                if p.err == PE_ALIAS { p.err = PE_REFUSE }
-            } else {
-                let v = sh.aliases[sh.c.names[id.to_u64()].alias.to_u64()].clone()
-                let c = bytes_of(sh.texts[own].view_of()[0..a])
-                c.push_bytes(v)
-                c.push_bytes(sh.texts[own].view_of()[e..])
-                for k in 0..taken.len() {
-                    if taken[k].2 > a { taken[k] = (taken[k].0, taken[k].1, taken[k].2 + v.len() - (e - a)) }
-                }
-                taken.push((id, a, a + v.len()))
-                let blank = v.len() > 0 && is_blank(v.byte(v.len() - 1))
-                sh.texts[own] = move c
-                let moved: Vec<u64> = []
-                for x in ends { moved.push(if x > a { x + v.len() - (e - a) } else { x }) }
-                if blank { moved.push(a + v.len()) }
-                ends = move moved
-                p = fresh_parse(from, sh.texts[own].len(), at_line)
-                p.ends = ends.clone()
                 continue
             }
         }
@@ -223,8 +293,17 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             let all = sh.texts[own].clone()
             syntax_error(mut sh, p, all, what)
             if p.soft && p.err == PE_TOKEN && sh.jump == 0 {
-                // bash goes on after the line with the mistake.
+                // bash goes on after the line with the mistake, but not in a subshell, and in POSIX mode not at all.
                 sh.status = 1
+                if sh.o.posix && !sh.interactive {
+                    sh.status = dead_status(sh)
+                    sh.jump = J_EXIT
+                    break
+                }
+                if sh.sub > 0 && !top {
+                    sh.jump = J_LINE
+                    break
+                }
                 let to = std.bytes.find_byte(all, p.pos, all.len(), '\n')
                 let line = at_line
                 for i in from..to { if all.byte(i) == '\n' { line += 1 } }
@@ -237,11 +316,13 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             if top && sh.jump == 0 { sh.jump = J_EXIT }
             if !top && sh.jump == 0 && p.in_sub && p.err != PE_REFUSE {
                 // A wrong token inside $( ) ends the whole shell, even from a sourced file.
-                sh.status = 1
+                sh.status = dead_status(sh)
                 sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
             }
             if !top && p.open_list && sh.sub > 0 && sh.jump == 0 { sh.jump = J_LINE }
-            if !top && sh.o.posix && !sh.interactive && !sh.tame && sh.jump == 0 && sh.status == 2 && what != "trap" && what != "exit trap" { sh.jump = J_EXIT }
+            // Quotes that never close don't end the script, nor does a mistake behind a command that has run already.
+            if !top && sh.o.posix && (p.err != PE_MATCH || p.open_sub) && sh.ran == ran && !sh.interactive && !sh.tame && !sh.mild && sh.jump == 0 && sh.status == 2 && what != "trap" && what != "exit trap" { sh.jump = J_EXIT }
+            if !top && sh.by_builtin && sh.o.errexit && !sh.interactive && sh.jump == 0 { sh.jump = J_EXIT }
             break
         }
         if p.open_docs.len() > 0 { warn_docs(mut sh, mut p) }
@@ -250,12 +331,24 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             let t = bytes_of(sh.texts[own].view_of()[from..p.pos])
             err_text(mut sh, t)
         }
-        if !sh.o.noexec {
+        sh.floor = (sh.c.ops.len(), sh.c.text.len())
+        sh.parse_line = if p.pos > from && p.pos <= sh.texts[own].len() && sh.texts[own].byte(p.pos - 1) == '\n' { p.line - 1 } else { p.line }
+        if !sh.o.noexec || sh.interactive {
             if top && sh.how == 'c' && only_blank(sh.texts[own].view_of(), p.pos) {
                 sh.fork_ok = true
                 sh.final = last_simple(sh, n)
                 run(mut sh, n, true)
-            } else { run(mut sh, n, false) }
+            } else {
+                // `command eval ..` is lenient with eval, not with what eval runs.
+                let was = (sh.tame, sh.mild)
+                if sh.tame { sh.mild = true }
+                sh.tame = false
+                let by = std.mem.replace(mut sh.by_builtin, false)
+                run(mut sh, n, false)
+                sh.by_builtin = by
+                sh.tame = was.0
+                sh.mild = was.1
+            }
         }
         if what.len() == 0 && ops > MANY && sh.keep_code && taken.len() == 0 && (sh.c.at(n) & 0xff) == C_FUNC { put_off(mut sh, n, ops, lits) }
         if sh.jump == J_LINE {
@@ -265,7 +358,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             sh.args.truncate(args)
             sh.aerr = false
             one_status(mut sh)
-            if sh.o.errexit && sh.strict {
+            if sh.o.errexit && sh.strict && (top || quiet == 0) {
                 sh.jump = J_EXIT
                 break
             }
@@ -280,7 +373,8 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
                 break
             }
         }
-        if sh.jump == J_LINE && !top {
+        // Ctrl+C at a prompt ends all of it, everything else only the line.
+        if sh.jump == J_LINE && !top && !sh.cut {
             // An error that ends the line: eval's or a sourced file's text goes on with its next line. A subshell ends.
             if sh.sub > 0 { break }
             sh.jump = 0
@@ -293,18 +387,73 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             sh.quiet = 0
             sh.loops = 0
         }
+        sh.floor = floor
         if sh.keep_code {
-            any = true
             sh.keep_code = false
+            sh.grown += sh.c.ops.len() - (if ops < sh.c.ops.len() { ops } else { sh.c.ops.len() })
+            if !(sh.grown > LITTER && sh.virt == 0 && clean_up(mut sh, floor)) { any = true }
         } else {
             sh.c.back(ops, lits)
         }
-        if sh.o.onecmd { break }
+        if sh.o.onecmd && top && sh.how != 'c' { break }
     }
     sh.keep_code = kept || any
+    sh.lift = lift
     // The script itself stays: its functions are read there, by the EXIT trap too.
     if !stays { sh.texts.truncate(sh.texts.len() - 1) }
     sh.unit = unit
+}
+
+/// The parser has met an alias in the text `own`: puts the alias's text where its name stood, and the line has to be read
+/// again. True if it has been read already, with this one hidden because it stands in its own text. `taken` holds the
+/// aliases that were put in: the name, where their text is, and how long the word was that stood there.
+priv fn put_alias(mut sh: Sh, own: u64, mut p: Parse, from: u64, at_line: u32, mut n: u32, mut taken: Vec<(u32, u64, u64, u64)>, mut ends: Vec<u64>, last: bool) -> bool needs { Sys } {
+    let id = p.alias
+    let a = p.afrom
+    let e = p.ato
+    let stays = p.stays
+    let inside = false
+    for t in taken { if t.0 == id && a >= t.1 && a < t.2 { inside = true } }
+    if inside {
+        // Its own name inside an alias is an ordinary word: hide the alias for this line.
+        let was = sh.c.names[id.to_u64()].alias
+        sh.c.names[id.to_u64()].alias = NONE
+        p = fresh_parse(from, sh.texts[own].len(), at_line)
+        ready_parse(sh, mut p)
+        p.last = last
+        p.stays = stays
+        n = line_of(mut sh.c, mut p, sh.texts[own].view_of())
+        grow_vars(mut sh)
+        sh.c.names[id.to_u64()].alias = was
+        if p.err == PE_ALIAS { p.err = PE_REFUSE }
+        return true
+    }
+    let v = sh.aliases[sh.c.names[id.to_u64()].alias.to_u64()].clone()
+    let c = bytes_of(sh.texts[own].view_of()[0..a])
+    c.push_bytes(v)
+    c.push_bytes(sh.texts[own].view_of()[e..])
+    for k in 0..taken.len() {
+        let t = taken[k]
+        if t.2 > a { taken[k] = (t.0, if t.1 > a { t.1 + v.len() - (e - a) } else { t.1 }, t.2 + v.len() - (e - a), t.3) }
+    }
+    taken.push((id, a, a + v.len(), e - a))
+    sh.c.swaps.clear()
+    for t in taken { sh.c.swaps.push((t.1, t.2)) }
+    let blank = v.len() > 0 && is_blank(v.byte(v.len() - 1))
+    sh.texts[own] = move c
+    let moved: Vec<u64> = []
+    for x in ends { moved.push(if x > a { x + v.len() - (e - a) } else { x }) }
+    if blank { moved.push(a + v.len()) }
+    ends = move moved
+    false
+}
+
+/// The options that change how text is read.
+priv fn ready_parse(sh: Sh, mut p: Parse) {
+    p.aliases = sh.o.aliases
+    p.extglob = sh.o.extglob
+    p.brace = sh.o.braces
+    p.posix = sh.o.posix
 }
 
 pub fn only_blank(s: [u8], from: u64) -> bool {
@@ -322,73 +471,145 @@ priv fn fresh_parse(from: u64, to: u64, line: u32) -> Parse {
 priv fn run_stdin(mut sh: Sh) needs { Sys } {
     let seek = Sys.sc3(SYS_LSEEK, 0, 0, 1)
     let line: u32 = 1
-    let b = std.bytes.Bytes.new()
+    let rest = std.bytes.Bytes.new() // read, but not run yet; from a file only what an alias has left over
     let ended = false
+    let soft = false // a line with a mistake after which bash goes on
+    sh.unit = 0
     while sh.jump == 0 {
         let at = Sys.sc3(SYS_LSEEK, 0, 0, 1)
         let ops = sh.c.ops.len()
         let lits = sh.c.text.len()
+        let marks = sh.mk.len()
+        let tmp = sh.tmp.len()
+        let args = sh.args.len()
         let n = NONE
         let used: u64 = 0
         let want: u64 = 4096
+        let ahead = rest.len()
+        let taken: Vec<(u32, u64, u64, u64)> = []
+        sh.c.swaps.clear()
+        let ends: Vec<u64> = []
+        sh.texts.clear()
+        sh.texts.push(rest.clone())
+        let more = ahead == 0
         while true {
             // One more line, or one more block where the shell can go back.
-            if !ended {
+            if more && !ended {
+                let b = std.bytes.Bytes.new()
                 if seek >= 0 {
                     if read_more(0, mut b, want) <= 0 { ended = true }
                     want *= 4
                 } else {
                     while true {
-                        let one = std.bytes.Bytes.new()
-                        if read_more(0, mut one, 1) <= 0 {
+                        if read_more(0, mut b, 1) <= 0 {
                             ended = true
                             break
                         }
-                        b.push_bytes(one)
-                        if one.byte(0) == '\n' { break }
+                        if b.byte(b.len() - 1) == '\n' { break }
                     }
                 }
-            }
-            if ended {
-                // As in a file, a backslash as the very last character goes.
-                let k = b.len()
-                while k > 0 && b.byte(k - 1) == '\\' { k -= 1 }
-                if (b.len() - k) % 2 == 1 { b.truncate(b.len() - 1) }
+                sh.texts[0].push_bytes(b)
+                if ended {
+                    // As in a file, a backslash as the very last character goes.
+                    let k = sh.texts[0].len()
+                    while k > 0 && sh.texts[0].byte(k - 1) == '\\' { k -= 1 }
+                    if (sh.texts[0].len() - k) % 2 == 1 { sh.texts[0].truncate(sh.texts[0].len() - 1) }
+                }
             }
             sh.c.back(ops, lits)
             sh.c.kids.clear()
-            let p = Parse.new(0, b.len(), line)
+            let p = Parse.new(0, sh.texts[0].len(), line)
             p.last = ended
-            p.extglob = sh.o.extglob
-            p.brace = sh.o.braces
-            p.posix = sh.o.posix
-            n = line_of(mut sh.c, mut p, b.view_of())
+            ready_parse(sh, mut p)
+            p.ends = ends.clone()
+            if !sh.c.late_braces {
+                let all = sh.texts[0].clone()
+                note_braces(mut sh, all)
+            }
+            n = line_of(mut sh.c, mut p, sh.texts[0].view_of())
             grow_vars(mut sh)
-            if p.err == PE_MORE { continue }
+            more = false
+            if p.err == PE_ALIAS {
+                sh.c.back(ops, lits)
+                sh.c.kids.clear()
+                if !put_alias(mut sh, 0, mut p, 0, line, mut n, mut taken, mut ends, ended) { continue }
+            }
+            if p.err == PE_MORE {
+                more = true
+                continue
+            }
             if p.err != 0 {
-                syntax_error(mut sh, p, b.view_of(), "")
+                let all = sh.texts[0].clone()
+                syntax_error(mut sh, p, all, "")
+                if p.soft && p.err == PE_TOKEN && !sh.o.posix && sh.jump == 0 {
+                    // As in a file: the next line is as good as any.
+                    let to = std.bytes.find_byte(all, p.pos, all.len(), '\n')
+                    for i in 0..to { if all.byte(i) == '\n' { line += 1 } }
+                    used = if to < all.len() { to + 1 } else { to }
+                    line += 1
+                    soft = true
+                    break
+                }
+                if p.soft && p.err == PE_TOKEN { sh.status = 1 }
                 sh.jump = J_EXIT
                 return
             }
             used = p.pos
             line = p.line
-            sh.texts.clear()
-            sh.texts.push(b.clone())
-            sh.unit = 0
+            if p.open_docs.len() > 0 { warn_docs(mut sh, mut p) }
             break
         }
-        if n == NONE { return }
+        if n == NONE && !soft { return }
+        if sh.o.verbose {
+            let t = bytes_of(sh.texts[0].view_of()[0..used])
+            err_text(mut sh, t)
+        }
+        rest = bytes_of(sh.texts[0].view_of()[used..])
         if seek >= 0 {
-            let _ = Sys.sc3(SYS_LSEEK, 0, at + used.to_i64(), 0)
-            b.clear()
-            ended = false
-        } else { b.consume(used) }
-        if !sh.o.noexec { run(mut sh, n, false) }
+            // The file goes back to where this command ended. The text of an alias made it longer or shorter here, and if
+            // the command ended inside of one, the rest of that is kept.
+            let end = used
+            for t in taken { if t.1 < end && t.2 > end { end = t.2 } }
+            let place = end.to_i64()
+            for i in 0..taken.len() {
+                let t = taken[i]
+                let outer = t.2 <= end
+                for k in 0..taken.len() { if k != i && taken[k].1 <= t.1 && taken[k].2 >= t.2 && (k < i || taken[k].1 != t.1 || taken[k].2 != t.2) { outer = false } }
+                if outer { place += t.3.to_i64() - (t.2 - t.1).to_i64() }
+            }
+            if place >= ahead.to_i64() {
+                rest.truncate(end - used)
+                let _ = Sys.sc3(SYS_LSEEK, 0, at + place - ahead.to_i64(), 0)
+                ended = false
+            } else { let _ = Sys.sc3(SYS_LSEEK, 0, at, 0) }
+        }
+        if soft {
+            soft = false
+            sh.status = 1
+            sh.c.back(ops, lits)
+            sh.c.kids.clear()
+            continue
+        }
+        sh.floor = (sh.c.ops.len(), sh.c.text.len())
+        run(mut sh, n, false)
+        sh.floor = (0, 0)
         sync_in(mut sh)
-        if sh.jump == J_LINE { sh.jump = 0 }
+        if sh.jump == J_LINE {
+            sh.mk.truncate(marks)
+            sh.tmp.truncate(tmp)
+            sh.args.truncate(args)
+            sh.aerr = false
+            sh.far = false
+            sh.quiet = 0
+            sh.loops = 0
+            one_status(mut sh)
+            sh.jump = if sh.o.errexit && sh.strict { J_EXIT } else { 0 }
+        }
+        sh.strict = false
         if sh.keep_code { sh.keep_code = false } else {
             sh.c.back(ops, lits)
         }
+        if sh.o.onecmd { return }
     }
 }
 
@@ -444,7 +665,7 @@ priv fn put_int(mut sh: Sh, id: u32, v: i64, flags: u32) {
 
 priv fn prepare(mut sh: Sh) needs { Sys } {
     for id in [V_RANDOM, V_SRANDOM, V_SECONDS, V_LINENO, V_BASHPID, V_EPOCHSECONDS, V_EPOCHREALTIME, V_BASH_SUBSHELL, V_PIPESTATUS, V_FUNCNAME, V_BASH_SOURCE, V_BASH_LINENO, V_GROUPS, V_DIRSTACK, V_ARGV0, V_SHELLOPTS, V_BASHOPTS, V_UNDER, V_COMMAND] { sh.vars[id.to_u64()].flags = F_DYN }
-    for id in [V_IFS, V_PATH, V_LANG, V_LC_ALL, V_LC_CTYPE, V_COLLATE, V_OPTIND, V_POSIXLY, V_ARGV0] { sh.vars[id.to_u64()].flags = F_HOOK }
+    for id in [V_IFS, V_PATH, V_LANG, V_LC_ALL, V_LC_CTYPE, V_COLLATE, V_OPTIND, V_POSIXLY, V_ARGV0, V_GLOBIGNORE, V_XTRACE] { sh.vars[id.to_u64()].flags = F_HOOK }
     sh.vars[V_RANDOM.to_u64()].flags |= F_HOOK | F_INT
     sh.vars[V_SECONDS.to_u64()].flags |= F_HOOK | F_INT
     import(mut sh)
@@ -546,7 +767,10 @@ pub fn main() -> u8 needs { std.os.Libc } {
         }
         prepare(mut sh)
         Sys.g_own_quit(1)
-        if std.bytes.eq(base, b"sh") { sh.o.posix = true }
+        if std.bytes.eq(base, b"sh") {
+            sh.o.posix = true
+            sh.o.inherit = true
+        }
         let k: u64 = 1
         let text = false
         let input = false
@@ -554,12 +778,16 @@ pub fn main() -> u8 needs { std.os.Libc } {
         let rcfile = std.bytes.Bytes.new()
         while k < words.len() {
             let a = words[k].clone()
+            if std.bytes.eq(a, b"-") {
+                k += 1
+                break
+            }
             if a.len() < 2 || (a.byte(0) != '-' && a.byte(0) != '+') { break }
             k += 1
             if std.bytes.eq(a, b"--") { break }
             if a.view_of().starts_with(b"--") {
                 if std.bytes.eq(a, b"--posix") { sh.o.posix = true } else if std.bytes.eq(a, b"--norc") { sh.norc = true } else if std.bytes.eq(a, b"--noprofile") { noprofile = true } else if std.bytes.eq(a, b"--noediting") { sh.plain = true } else if std.bytes.eq(a, b"--login") { sh.login = true } else if std.bytes.eq(a, b"--version") {
-                    let _ = write_all(1, b"bsh 0.1, runs scripts for GNU bash 5.2\n")
+                    let _ = write_all(1, b"bsh 0.1, compatible with GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)\n")
                     return 0
                 } else if std.bytes.eq(a, b"--rcfile") || std.bytes.eq(a, b"--init-file") {
                     if k < words.len() { rcfile = words[k].clone() }
@@ -619,7 +847,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
         if sh.interactive && !text { history_defaults(mut sh) }
         if sh.login && !noprofile {
             let _ = read_file(mut sh, b"/etc/profile")
-            for name in ["/.bash_profile", "/.bash_login", "/.profile"] { if read_home(mut sh, name) { break } }
+            for name in (if sh.o.posix { ["/.profile", "/.profile", "/.profile"] } else { ["/.bash_profile", "/.bash_login", "/.profile"] }) { if read_home(mut sh, name) { break } }
             if sh.jump == J_EXIT { leave_shell(mut sh, sh.status) }
         }
         if sh.interactive && !sh.login && !sh.o.posix && !sh.norc {
@@ -720,7 +948,7 @@ pub fn whole_file(fd: i64) -> std.bytes.Bytes needs { Sys } {
 }
 
 /// Reads the file `~name`, if there is one.
-priv fn read_home(mut sh: Sh, name: str) -> bool needs { Sys } {
+pub fn read_home(mut sh: Sh, name: str) -> bool needs { Sys } {
     let p = std.bytes.Bytes.new()
     push_val(mut p, sh.heap, sh.vars[V_HOME.to_u64()].val)
     p.push_str(name)

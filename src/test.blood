@@ -3,6 +3,8 @@ namespace bsh
 
 /// The answer of `-x name`. None for a letter that isn't a test.
 pub fn file_test(mut sh: Sh, op: u8, t: [u8]) -> Option<bool> needs { Sys } {
+    // What `$( )` gathers without a process has no descriptor 1 yet for the kernel to look at.
+    if sh.ofd == -1 && op != 'n' && op != 'z' && std_file(t) == 1 && !go_real(mut sh) { return .Some(false) }
     match op {
         'n' => .Some(t.len() > 0), 'z' => .Some(t.len() == 0)
         'r' | 'w' | 'x' => {
@@ -56,9 +58,11 @@ pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
     let open = std.bytes.find_byte(t, 0, t.len(), '[')
     if open < t.len() && open > 0 && t[t.len() - 1] == ']' {
         let id = sh.c.find(t[0..open])
-        if id == NONE || open + 2 == t.len() { return false }
+        if open + 2 == t.len() { return false }
         grow_vars(mut sh)
+        // What is in the subscript runs even if there is no such array.
         let k = subscript_text(mut sh, t[open + 1..t.len() - 1])
+        if id == NONE || sh.jump != 0 { return false }
         if k.len() == 1 && (k.byte(0) == '@' || k.byte(0) == '*') { return list_of(mut sh, id, false).n > 0 }
         let key = sh.heap.make(k)
         let r = target(mut sh, id)
@@ -232,6 +236,14 @@ priv fn regex(mut sh: Sh, at: u64, mid: u64, w: u32) -> bool needs { Sys } {
     if sh.jump != 0 { return false }
     let p = std.bytes.Bytes.new()
     let class = false
+    // Before bash 3.2 quotes changed nothing here.
+    let old = (sh.o.plain >> 8 & 1) != 0
+    let level = sh.c.find(b"BASH_COMPAT")
+    if level != NONE && level.to_u64() < sh.vars.len() {
+        let l = std.bytes.Bytes.new()
+        push_val(mut l, sh.heap, sh.vars[level.to_u64()].val)
+        if std.bytes.eq(l, b"31") || std.bytes.eq(l, b"3.1") { old = true }
+    }
     for i in mid..sh.tmp.len() {
         let m = sh.mk.byte(mb + i - mid)
         let ch = sh.tmp.byte(i)
@@ -239,15 +251,22 @@ priv fn regex(mut sh: Sh, at: u64, mid: u64, w: u32) -> bool needs { Sys } {
         if m != MK_QUOTED {
             if ch == '[' { class = true } else if ch == ']' { class = false }
         }
-        if m == MK_QUOTED && !class && std.bytes.find_byte(b".[]*^$()+?{}|\\", 0, 14, ch) < 14 { p.push_byte('\\') }
+        if m == MK_QUOTED && !class && !old && std.bytes.find_byte(b".[]*^$()+?{}|\\", 0, 14, ch) < 14 { p.push_byte('\\') }
         p.push_byte(ch)
     }
     sh.mk.truncate(mb)
-    p.push_byte(0)
-    let s = cpath(sh.tmp.view_of()[at..mid])
-    let hits: [i32; 128] = [0; 128]
-    let r = Sys.g_regex(p.view_of(), s.view_of(), if sh.o.nocasematch { 1 } else { 0 }, mut hits)
-    if r == 2 {
+    let s = bytes_of(sh.tmp.view_of()[at..mid])
+    let utf8 = sh.utf8 && valid_utf8(p)
+    // A loop asks the same again and again.
+    if !regex_is(sh.re, p, utf8, sh.o.nocasematch) { sh.re = regex_new(p, utf8, sh.o.nocasematch) }
+    let hits: Vec<i64> = []
+    if !regex_bad(sh.re) { if sh.re.refs {
+        if !by_library(sh, p, s, mut hits) {
+            sh.cond_err = true
+            return false
+        }
+    } else { hits = regex_find(sh.re, s) } }
+    if regex_bad(sh.re) {
         sh.cond_err = true
         return false
     }
@@ -257,14 +276,148 @@ priv fn regex(mut sh: Sh, at: u64, mid: u64, w: u32) -> bool needs { Sys } {
     let a = arr_new(mut sh)
     sh.vars[V_REMATCH.to_u64()].arr = a
     sh.vars[V_REMATCH.to_u64()].flags = F_ARR | F_DECL
-    if r != 0 { return false }
-    for i in 0..64 {
-        let x = hits[2 * i]
-        if x == -2 { break }
-        let v = if x < 0 { EMPTY } else { sh.heap.make(s.view_of()[x.to_u64()..hits[2 * i + 1].to_u64()]) }
+    for i in 0..hits.len() / 2 {
+        let v = if hits[2 * i] < 0 { EMPTY } else { sh.heap.make(s.view_of()[hits[2 * i].to_u64()..hits[2 * i + 1].to_u64()]) }
         arr_set(mut sh, V_REMATCH, i.to_i64(), v)
     }
+    hits.len() > 0
+}
+
+/// Expressions that refer back to a group. False if the expression is wrong.
+priv fn by_library(sh: Sh, p: [u8], text: [u8], mut found: Vec<i64>) -> bool needs { Sys } {
+    let refs = false
+    let bad = false
+    let plain = plain_regex(p, mut refs, mut bad)
+    if bad { return false }
+    let q = basic_regex(plain)
+    q.push_byte(0)
+    let s = cpath(text)
+    let wide = sh.utf8 && valid_utf8(s) && valid_utf8(q)
+    let hits: [i32; 128] = [0; 128]
+    let how: i32 = (if sh.o.nocasematch { 1 } else { 0 }) | 2
+    let r = if sh.utf8 && !wide && valid_utf8(q) { between_broken(q, s, how | 4, mut hits) } else { Sys.g_regex(q.view_of(), s.view_of(), how | (if wide { 4 } else { 0 }), mut hits) }
+    if r == 2 { return false }
+    if r != 0 { return true }
+    for i in 0..128 { if hits[i & ~1] != -2 { found.push(hits[i].to_i64()) } else { break } }
     true
+}
+
+/// Bytes that aren't UTF-8 match nothing, not even `.`, so a match lies between two of them. `s` ends with a 0.
+priv fn between_broken(p: [u8], s: [u8], how: i32, mut hits: [i32]) -> i32 needs { Sys } {
+    let from: u64 = 0
+    let last = s.len() - 1
+    loop {
+        let to = from
+        while to < last {
+            let n = char_len(s, to, true)
+            if n == 1 && s[to] >= 0x80 { break }
+            to += n
+        }
+        let part = cpath(s[from..to])
+        // 8: the text doesn't begin here, 16: it doesn't end here.
+        let r = Sys.g_regex(p, part.view_of(), how | (if from > 0 { 8 } else { 0 }) | (if to < last { 16 } else { 0 }), mut hits)
+        if r == 0 { for i in 0..hits.len() { if hits[i] >= 0 { hits[i] += from.to_i32() } } }
+        if r != 1 || to >= last { return r }
+        from = to + 1
+    }
+}
+
+priv fn valid_utf8(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        let n = char_len(b, i, true)
+        if n == 1 && b[i] >= 0x80 { return false }
+        i += n
+    }
+    true
+}
+
+/// What a backslash in front of leaves alone: it makes these plain, or it makes them something special.
+const MEANT: [u8] = b".[]*^$()+?{}|\\wWsSbB<>"
+
+/// Where a [ ] ends: behind its bracket, or at the end of the text.
+priv fn set_end(p: [u8], at: u64) -> u64 {
+    let i = at + 1
+    if i < p.len() && p[i] == '^' { i += 1 }
+    if i < p.len() && p[i] == ']' { i += 1 }
+    while i < p.len() && p[i] != ']' {
+        if p[i] == '[' && i + 1 < p.len() && (p[i + 1] == ':' || p[i + 1] == '.' || p[i + 1] == '=') {
+            let e = std.bytes.find(p, i + 2, p.len(), [p[i + 1], ']'])
+            i = if e < p.len() { e + 1 } else { i + 1 }
+        }
+        i += 1
+    }
+    if i < p.len() { i + 1 } else { p.len() }
+}
+
+/// An extended regular expression as glibc understands it, written so that other C libraries take it the same way. `refs`:
+/// it refers back to a group.
+priv fn plain_regex(p: [u8], mut refs: bool, mut bad: bool) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.with_capacity(p.len() + 8)
+    let i: u64 = 0
+    while i < p.len() {
+        let ch = p[i]
+        let next: u8 = if i + 1 < p.len() { p[i + 1] } else { 0 }
+        if ch == '[' {
+            let e = set_end(p, i)
+            let k = i
+            while k < e {
+                // [.a.] and [=a=] are the character itself.
+                if k > i && p[k] == '[' && k + 1 < e && (p[k + 1] == '.' || p[k + 1] == '=') {
+                    let z = std.bytes.find(p, k + 2, e, [p[k + 1], ']'])
+                    if z < e && z == k + 2 + char_len(p, k + 2, true) && p[k + 2] != ']' && p[k + 2] != '-' && p[k + 2] != '^' {
+                        o.push_bytes(p[k + 2..z])
+                        k = z + 2
+                        continue
+                    }
+                }
+                o.push_byte(p[k])
+                k += 1
+            }
+            i = e
+            continue
+        }
+        if ch == '\\' && next != 0 {
+            i += 2
+            if next >= '1' && next <= '9' { refs = true }
+            if next == '`' { o.push_byte('^') } else if next == '\'' { o.push_byte('$') } else if (next >= '1' && next <= '9') || std.bytes.find_byte(MEANT, 0, MEANT.len(), next) < MEANT.len() {
+                o.push_byte('\\')
+                o.push_byte(next)
+            } else { o.push_byte(next) }
+            continue
+        }
+        if ch == '^' && (next == '*' || next == '+' || next == '?') { bad = true }
+        o.push_byte(ch)
+        if ch == '{' && next == ',' { o.push_byte('0') }
+        i += 1
+    }
+    o
+}
+
+/// The same as a basic expression, the only kind in which POSIX has back-references.
+priv fn basic_regex(p: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.with_capacity(2 * p.len())
+    let i: u64 = 0
+    while i < p.len() {
+        let ch = p[i]
+        if ch == '[' {
+            let e = set_end(p, i)
+            o.push_bytes(p[i..e])
+            i = e
+            continue
+        }
+        let special = std.bytes.find_byte(b"(){}|+?", 0, 7, if ch == '\\' && i + 1 < p.len() { p[i + 1] } else { ch }) < 7
+        if ch == '\\' && i + 1 < p.len() {
+            if !special { o.push_byte('\\') }
+            o.push_byte(p[i + 1])
+            i += 2
+            continue
+        }
+        if special { o.push_byte('\\') }
+        o.push_byte(ch)
+        i += 1
+    }
+    o
 }
 
 // test and [

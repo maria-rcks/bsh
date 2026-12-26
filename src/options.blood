@@ -36,6 +36,14 @@ pub fn set_put(mut o: Options, i: u64, v: bool) {
         26 => o.xtrace = v, _ => {}
     }
 }
+/// POSIX mode takes some of the other options along.
+pub fn set_posix(mut sh: Sh, on: bool) {
+    if sh.o.posix == on { return }
+    sh.o.posix = on
+    sh.o.aliases = on || sh.interactive
+    sh.o.shift_verbose = on
+    if on { sh.o.inherit = true }
+}
 /// The option behind a letter such as the e of `set -e`.
 pub fn letter_index(ch: u8) -> Option<u64> {
     match ch {
@@ -57,7 +65,10 @@ pub fn shopt_get(sh: Sh, i: u64) -> bool {
 pub fn shopt_put(mut sh: Sh, i: u64, v: bool) -> bool {
     match i {
         2 => sh.o.cdable = v, 3 => sh.o.cdspell = v, 4 => sh.o.checkhash = v, 55 => sh.o.fd_close = v
-        18 => sh.o.dotglob = v, 19 => sh.execfail = v, 20 => sh.o.aliases = v, 22 => sh.o.extglob = v, 24 => sh.o.failglob = v, 27 => sh.skipdots = v, 28 => sh.o.globstar = v, 35 => sh.o.inherit = v, 37 => sh.o.lastpipe = v, 39 => sh.o.localvar_inherit = v, 40 => sh.o.localvar_unset = v, 44 => sh.o.nocaseglob = v, 45 => sh.o.nocasematch = v, 47 => sh.o.nullglob = v, 48 => sh.o.patsub = v, 53 => sh.o.shift_verbose = v, 56 => sh.o.xpg_echo = v
+        18 => sh.o.dotglob = v, 19 => sh.execfail = v, 20 => {
+            sh.o.aliases = v
+            sh.c.alias_turn += 1
+        }, 22 => sh.o.extglob = v, 24 => sh.o.failglob = v, 27 => sh.skipdots = v, 28 => sh.o.globstar = v, 35 => sh.o.inherit = v, 37 => sh.o.lastpipe = v, 39 => sh.o.localvar_inherit = v, 40 => sh.o.localvar_unset = v, 44 => sh.o.nocaseglob = v, 45 => sh.o.nocasematch = v, 47 => sh.o.nullglob = v, 48 => sh.o.patsub = v, 53 => sh.o.shift_verbose = v, 56 => sh.o.xpg_echo = v
         21 => {
             sh.o.extdebug = v
             sh.o.errtrace = v

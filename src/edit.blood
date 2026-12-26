@@ -328,7 +328,7 @@ priv fn bare_keys(mut sh: Sh, on: bool) needs { Sys } {
         // At least one byte at a time, without a limit on how long that takes.
         t[2] = (t[2] & 0x0000_ffff_ffff_ffff) | (1 << 56)
     }
-    let _ = Sys.sc_ioctl(SYS_IOCTL, sh.tty, 0x5403, mut t)
+    let _ = Sys.sc_ioctl(SYS_IOCTL, num(sh, sh.tty), 0x5403, mut t)
 }
 
 /// Whether the terminal can do what the editor needs.
@@ -347,7 +347,7 @@ pub fn can_edit(sh: Sh) -> bool {
 pub fn edit_line(mut sh: Sh, prompt: [u8], mut line: std.bytes.Bytes) -> Typed needs { Sys } {
     let size: [i64; 1] = [0]
     let cols: u64 = 80
-    if Sys.sc_ioctl(SYS_IOCTL, sh.tty, 0x5413, mut size) == 0 && ((size[0] >> 16) & 0xffff) > 0 { cols = ((size[0] >> 16) & 0xffff).to_u64() }
+    if Sys.sc_ioctl(SYS_IOCTL, num(sh, sh.tty), 0x5413, mut size) == 0 && ((size[0] >> 16) & 0xffff) > 0 { cols = ((size[0] >> 16) & 0xffff).to_u64() }
     let nl = if std.bytes.rfind_byte(prompt, '\n') is .Some(x) { x + 1 } else { 0 }
     let e = Edit { b: std.bytes.Bytes.new(), at: 0, killed: sh.killring.clone(), chain: false, undo: [], tabbed: false, typing: false, head: bytes_of(prompt[nl..]), row: 0, cols, utf8: sh.utf8, place: sh.past.len(), drafts: [] }
     let past = std.mem.replace(mut sh.past, [])

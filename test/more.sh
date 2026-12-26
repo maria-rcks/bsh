@@ -106,3 +106,85 @@ x='*'; case abc in "$x") echo q;; $x) echo u;; esac; case '*' in "$x") echo q;; 
 printf '%s %s\n' a; printf '%3d|%-3d|%+d|% d\n' 1 2 3 4; printf '%.3s|%*d|%-*d|\n' abcdef 5 1 5 2; printf '\x41\102\n'; printf '%5.1f|%g|%G\n' 2.25 0.0001 1e10; printf '%s'; printf 'x%sy\n'; printf '%d %d\n' 1; printf -v v '%s-' a b; echo $v; printf '%u\n' -1; printf '%#x %#o\n' 255 8; printf '%i\n' 08; printf '%(%Y-%m-%d)T\n' 86400
 ### big and odd numbers
 echo $((9223372036854775807+1)) $((-9223372036854775808)) $((9223372036854775807)) $((1<<63)) $((5%-3)) $((-5/2)) $((3>2>1)) $((1?2:3?4:5)) $((a=5,a+1)) $((~5&15)) $((6^3|8)) $((2**3**2)) $((-2**2)) $((16#ff)) $((36#z)) $((1,2))
+### a command read inside of another one leaves nothing behind in it
+echo a $(f() { echo in f; }; f x y) b >out $(g() { :; } 2>/dev/null; echo c) d; cat out
+echo 1 `h() { echo h $1; }; h 2` 3; echo a $((echo b; echo c) | cat; k() { :; }) d
+echo x `echo ( y` z 2>/dev/null; echo "rc $?"; A=1 B=2 env | grep -c '^[AB]='; echo $(A=3 echo q >&2) 2>/dev/null r
+### words of every kind that is read without a detour
+x=v; y='a b'; echo plain/a-b,c:d=e@f+g^h%i.j] }x "$x" $x "$y" $y $x; echo "$x"$x "$x"a $x/b "$x" >o; cat<o; echo $x>o; cat <o
+shopt -s extglob; touch ab.c; echo ab.@(c|d) "$x"@(a) $x+(b) a:~ x=~ b=$x c="$x"; echo a}b {a,b}$x $x{a,b} $x<(:) | sed 's/[0-9]*$//'
+z=$x w="$x" q=a:b/c-d; echo $z "$w" $q; case $x in v) echo yes;; esac; [[ $x == v && "$x" = v ]] && echo both; echo $x# "$x"#a #b
+echo $x\
+w "$x"\
+w pla\
+in; echo end$x; echo $xy"$x"; echo -n - -- ! [ ]
+### the same expression again, but not the same meaning
+p='a.c'; for i in 1 2; do [[ abc =~ $p ]]; echo -n "$? "; [[ abc =~ "$p" ]]; echo -n "$? "; [[ a.c =~ "$p" ]]; echo -n "$? "; [[ ABC =~ $p ]]; echo -n "$? "; shopt -s nocasematch; [[ ABC =~ $p ]]; echo -n "$? "; shopt -u nocasematch; done; echo
+for r in 'x(' '(a)(b)?' '^b' 'c$' '[' '(.)\1' ''; do for i in 1 2; do [[ abbc =~ $r ]] 2>/dev/null; echo "$? ${BASH_REMATCH[*]-none} ${#BASH_REMATCH[@]}"; done; done
+[[ aé =~ ^..$ ]]; echo $?; [[ aé =~ ^...$ ]]; echo $?; [[ aé =~ ^..$ ]]; echo $?
+### case patterns as they stand and put together
+s='*'; q='a?'; for w in 'a.c' 'a*' '*' 'ab' '[x]' x '' 'a/b' '\*'; do case $w in [x]) echo -n 1;; \*) echo -n 2;; a\*) echo -n 3;; "$s"x) echo -n 4;; *.c) echo -n 5;; "$q") echo -n 6;; $q) echo -n 7;; a*b) echo -n 8;; '[x]') echo -n 9;; "") echo -n e;; "\\"*) echo -n b;; *) echo -n r;; esac; done; echo
+shopt -s nocasematch extglob; for w in A.C AB xyz; do case $w in *.c) echo -n 1;; a@(b|c)) echo -n 2;; +([x-z])) echo -n 3;; esac; done; echo
+v='#a'; x='#abc#abc'; echo "${x/$v/-} ${x/"$v"/-} ${x/'#a'/-} ${x//$v/-}"; v='%c'; echo "${x/$v/-} ${x/"$v"/-}"
+### folders below folders, also without free descriptors
+mkdir -p a/x/1 a/y/2 b/x/3 'c d/x/1' .h/x/1; touch a/x/1/f a/y/2/f b/x/3/g 'c d/x/1/f' .h/x/1/f a/f; ln -s a l; ln -s nowhere m; echo */*/*/f; echo */x/*; echo ./*/x/*/; echo */; echo $PWD/*/x/1/* | sed "s,$PWD,.,g"; echo */../a/*/1; echo a/*/../f*
+chmod 0 b; echo */*/*; chmod 755 b; shopt -s dotglob; echo */x; shopt -s globstar; echo a/**/f **/1/; for n in 4 5 6 7; do (ulimit -n $n; echo */*/*/*); done
+### names in the order of the language
+touch a B b A ab aB Ab a-b a_b a.b _a -z- 1 10 2 '1 0' abcdefgh1 abcdefgh-2 ABCDEFGH1 Abcdefgh0 é e f z; for l in C C.UTF-8 en_US.UTF-8; do LC_ALL=$l; echo *; echo a* [A-B]*; done
+rm é; LC_ALL=en_US.UTF-8; echo *; echo *b*
+### long texts change hands
+i=0; l=0123456789abcdef; while [ $i -lt 14 ]; do l=$l$l; i=$((i+1)); done; printf %s "$l" >f; x=$(cat f); y=$x; echo ${#x} ${#y} ${x:9:3}; for z in "$(cat f)" "" a; do echo ${#z}; done; f() { local q=$(cat f); echo ${#q}; x=$(cat f f)$q; }; f; echo ${#x}; (x=$(cat f); echo ${#x}); x+=$(cat f); echo ${#x}; x=$(cat f; echo; echo); echo ${#x}
+readonly r=1; a[2]=$(cat f); echo ${#a[2]}; export e=$(cat f); echo ${#e}; unset e; v=$(cat f) w=$(cat f f) true; echo ${#v}${#w}; v=$(cat f) w=$(cat f f); echo ${#v} ${#w}; IFS=0; set -- $(cat f); echo $#; r=$(cat f); echo no
+### functions that call themselves in a subshell, with a program as their last command
+mkdir a b; f() { [ $1 -lt 4 ] && f $(($1+1)); echo "a $1"; wait; mkdir -p ./d$1; }; x=$(f 1); echo "$x"; ls; rmdir d?; (f 1); ls; rmdir d?; f 1 | cat; ls
+f() { [ $1 -gt 1 ] && f $(($1-1)); rm -r ./$1; echo $? & wait $!; /bin/ls -d [0-9]; }; mkdir 1 2 3 4; x=$(f 3); echo "$x"; ls; g() { f $1; echo g; /bin/echo $1; }; mkdir 1 2 3; x=$(g 3); echo "$x"; ls
+f1() { trap 'echo v' RETURN; f2; }; f2() { sh -c 'echo p'; }; x=$(f1); echo "$x"; (f1); f1 | cat; x=$(f1; :); echo "$x"; x=$(:; f1); echo "$x"
+### a variable of a function that hides one of its caller
+mkdir keep tmp; clean() { local dir=$1; rm -rf "./$dir"; }; work() { local -r dir=keep; clean tmp; }; work; ls; f() { local x; [ $1 = 0 ] || f $(($1-1)); echo "$1 ${x-U}"; }; x=v f 3; echo "${x-U}"
+f() { export x; }; g() { x=1 f; echo "g $x"; unset x; echo "g $x"; }; x=0; g; echo $x; g() { x=1 f; local x; echo "g $x"; x=2; }; g; echo $x; g() { local x=l; x=1 f; echo "g $x"; }; x=0; g; echo $x; f() { local -r x; }; x=k f; echo $x; (x=2; echo no)
+f() { local -n r=y; g; echo "f $y"; }; g() { local y=1; r=o; r+=2; echo "g $y $r"; }; y=G; f; echo $y; declare -n s=y; h() { local y=1; s=o; echo "h $y"; }; h; echo $y; f() { local -g x=in; echo $x; }; f; f() { local x=l; declare -g x=out; echo $x; }; f; echo $x; x=1 x=2 f; echo $x
+### who says that a program was killed
+printf 'kill -9 $$\n' > k; x=$( (sh k) ); echo $?; x=$(echo; (sh k)); echo $?; x=$( (sh k); echo a); echo $?; x=$( ( (sh k) ) ); echo $?; f() { (sh k); }; x=$(f); echo $?; x=$( (sh k; echo a) ); echo $?; ( (sh k) ); echo $?; (echo; sh k); echo $?
+### subshells inside of others that outlive a signal to the shell
+( ( kill $$; echo a > m1 ); echo b > m2 ); echo no
+( cat < <( kill $$; echo a > m1 ); echo b > m2 ); echo no
+trap 'echo "end $?"; ( (echo a); false; echo "$?" ); echo "$?"' EXIT; (exit 7); (kill -TERM $$; exit 5); echo no
+### what is no number, for an integer variable
+declare -i y; getopts a:b y -z; echo "on $?"
+echo "$? $y $OPTIND"; f() { local -i y; getopts a:b y -a; echo in; }; f || echo or
+echo $?; x=$(f; echo no); echo "$? [$x]"; declare -i d; read d <<< "1 +"; echo no
+echo "$? $d"; for d in 1 "2 +" 3; do echo $d; done; echo no
+echo $? $d; declare -ai l; mapfile -t l <<< "1 +"; echo no
+echo $? "${l[*]}"; read -a l <<< "1 1+ 3"; echo no
+echo $? "${l[*]}"; { read d; echo no; } <<< "1 +" | cat; echo $?
+### what an EXIT trap sees after an expansion that ends the script
+f2() { trap 'echo "t $dir ${FUNCNAME[*]} | ${BASH_SOURCE[*]##*/} | $* $#"' EXIT; local dir=tmp; set -- a b; eval 'x=5; eval "f3 q"'; }; f3() { local dir=3; f4; }; f4() { local dir=4; : "${nope?gone}"; }; f2 1 2 3
+printf '%s\n' 'f() { local v=1; echo $u; }; f' > lib; echo '. ./lib' > lib2; set -u; dir=g; trap 'echo "t ${v-U} ${FUNCNAME[*]-none} $FUNCNAME | ${BASH_SOURCE[*]##*/} | ${BASH_SOURCE##*/}"' EXIT; f() { local dir=f; . ./lib2; }; f
+f4() { local dir=4; : "${nope?gone}"; }; T='echo "t $dir ${FUNCNAME[*]-none} [$*]"'; set -- S1 S2; f2() { local dir=tmp; (trap "$T" EXIT; f4 q); eval '(trap "$T" EXIT; f4 q)'; x=$(trap "$T" EXIT; f4 q); echo "$x"; x=$( (trap "$T" EXIT; f4 q) ); echo "$x"; { trap "$T" EXIT; f4 q; } | cat; (trap "$T" EXIT; eval 'f4 q'); eval '(trap "$T" EXIT; eval "f4 q")'; cat <(trap "$T" EXIT; f4 q); echo "$dir $*"; }; f2 a b; echo "$*"
+f4() { local dir=4; cat < ${nope?gone}; echo "f4 $? $dir"; : > ${nope?gone}; echo no; }; T='echo "t $dir ${FUNCNAME[*]-none}"'; f2() { local dir=tmp; eval '(trap "$T" EXIT; f4 q)'; (trap "$T" EXIT; f4 q); }; f2 a b
+### what programs get of references, and who hears Ctrl+C
+export r=tmp; e() { env | grep '^[rxy]=' | sort; echo -; }; declare -n r=x; e; x=5; e; r=y; e; for r in a b; do e; done; declare +n r; e; f() { local -n r=q; e; }; f; e; (declare -n r=in; e); e; export v=1; declare -n v; v=t; env | grep ^v=
+### declare through a reference of the function's own
+x=v; g() { local -n m=x; declare m=5; declare -p m x; m=6; echo "$x"; declare -a m; m[2]=q; declare -p x; }; g; declare -p x; h() { local -n m; declare -A m; declare -p m; }; h; k() { local -n m=x; declare -r m; declare -p x; }; k; x=2; echo $x; declare -n z; declare -a z; declare -p z
+### traps that functions set or remove, under eval and in the DEBUG trap itself
+g() { trap 'echo T' ERR; false; echo on; }; eval g || echo o; trap - ERR; g || echo o; trap - ERR; if eval 'g; false'; then :; fi; trap - ERR; echo g > lib; . ./lib || echo o; trap - ERR; eval false || echo o; x=$(eval g || echo o); echo "$x"
+trap 'echo "D $BASH_COMMAND"; f' DEBUG; f() { trap - DEBUG; echo in; }; echo a; x=$(trap -p); echo "$x"; trap - DEBUG; echo b
+### what the RETURN trap sees of the command before `return`
+f() { trap 'echo "st $?"' RETURN; false; return 3; }; f; echo "e $?"; trap - RETURN; g() { trap 'echo "st $?"' RETURN; (exit 5); return $((1+1)); }; g; echo "e $?"; trap - RETURN; printf '%s\n' "trap 'echo \"st \$?\"' RETURN" false 'return 3' > l; h() { . ./l; echo "a $?"; }; h; echo "e $?"
+### names without a value behind ${!x}
+f() { local r; echo "[${!r}] [${!r:-d}] ${!r+set}."; g; }; g() { echo "[${!r}]"; }; f; export s; echo "[${!s}]"; declare -n n; echo "[${!n}]"; echo no
+### references to themselves
+declare -n r=x; x=5; f() { local -n r=r; echo "[$r] ${#r}"; r=z; echo "[$r]"; read r <<< k; }; f 2>/dev/null; declare -p r x; q=U; g() { local -gn q=q; echo "in $?"; }; g 2>/dev/null; exec 2>/dev/null; echo "[$q]"; q=4; echo no
+echo "$?"; h() { local -r a=1; declare -n a=z; echo "$?"; declare -p a; }; h 2>/dev/null; shopt -s localvar_inherit; i() { local -n m=x; j; echo "$x"; }; j() { local m; echo "$m"; m=in; }; i
+### where a POSIX script ends, and what its EXIT trap sees there
+f() { local a=1; trap 'echo "[$a] $# $1"' EXIT; eval "$2"; echo no; }; set -o posix; a=2; for c in 'unset -x' 'export 1a=3' '. ./nofile' ': > ./' 'exec > ./' 'readonly q=1; for q in 1; do :; done' 'for 1x in 1; do :; done' 'shift 5'; do for e in '' 'set -e; '; do bash -c "$(declare -f f); set -o posix; a=2; ${e}g() { local a=1; trap 'echo \"[\$a] \$# \$1\"' EXIT; $c; echo no; }; g 9" 2>/dev/null; echo "$?"; done; done
+### a DEBUG trap that a DEBUG trap sets
+f() { trap 'echo b' DEBUG; }; trap 'echo a; f; echo c' DEBUG; echo x; echo y
+### subshells that begin in the EXIT trap
+trap '(trap "echo in; exit 5" EXIT); echo $?; x=$(trap "echo in" EXIT); echo "[$x]"; x=$( (trap "echo in" EXIT) ); echo "[$x]"; { trap "echo c" EXIT; } | cat; (trap "echo d" EXIT) & wait; (false; exit); echo $?; x=$(false; exit); echo $?; f' EXIT; f() { local d; d=$(g; echo s); echo "$d"; }; g() { (trap 'echo more' EXIT; echo in); }; exit 4
+### a read-only name behind ${x:=..}, a list for the other kind of array, and an element before the first
+readonly x=; f() { : ${x:=k}; }; f & wait $!; echo $?; f | cat; echo "${PIPESTATUS[*]}"; (f); echo $?; : ${x:=k} & wait $!; echo $?; y=$(f); echo $?; m[1]=1; g() { declare -gA m=([k]=2); echo "$?"; }; g 2>/dev/null; a[-9]=1
+echo $?; declare -p a; b=3; b[-9]=1
+declare -p b; h() { trap 'echo "st $?"' ERR; [ $1 = 1 ] && h 2; }; if eval 'h 1'; then echo y; else echo n; fi
+### the RETURN trap while the DEBUG trap runs
+set -T; p() { echo "[$1]"; }; trap 'echo r' RETURN; p a; trap 'p v' DEBUG; echo x; p b; trap - DEBUG; p c; echo 'echo l' > l; trap '. ./l' DEBUG; echo y
