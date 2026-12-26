@@ -683,7 +683,7 @@ pub fn restore(mut sh: Sh, mark: u64) needs { Sys } {
 // Subshells without a process
 
 /// What has to be put back when a subshell ends that ran inside this process.
-struct Virt { id: u32, before: u32, saves: u64, o: Options, pos_at: u64, pos_n: u64, loops: u32, home_fd: i64, status: i32, line: u32, opt_at: u64, moved: u64, err_trap: bool, quiet: u32, seed: u32, in_trap: bool, flat: bool, text_moved: u64, debug: bool, no_exit_trap: bool, drops: bool, fed: bool, ran: u32, solo: u32, final: u32, last_bg: i64, pin: i64, pout: i64, nowait: bool, background: bool, under: std.bytes.Bytes, outer_at: u64, marks: u64, words_of: u32, tmp: u64, args: u64, away_cwd: std.bytes.Bytes, seed_of: u32, execfail: bool, skipdots: bool, funcs: u64, keep_code: bool, paths: u64, paths_from: u64, paths_at: u64, lone: bool, words_at: u64, seconds: i64, started: i64, strict: bool, sources: u64, source: u32, joins: bool, star: bool, trap_status: i32, lower: bool, flat_at: u32, stands: u32, inside: u32, gave_up: bool, within: bool, gathers: bool, left: bool, text_quiet: u32, err_quiet: u32, exiting: bool, in_exit: bool }
+struct Virt { id: u32, before: u32, single: i32, pipestatus: Vec<i32>, saves: u64, o: Options, pos_at: u64, pos_n: u64, loops: u32, home_fd: i64, status: i32, line: u32, opt_at: u64, moved: u64, err_trap: bool, quiet: u32, seed: u32, in_trap: bool, flat: bool, text_moved: u64, debug: bool, no_exit_trap: bool, drops: bool, fed: bool, ran: u32, solo: u32, final: u32, last_bg: i64, pin: i64, pout: i64, nowait: bool, background: bool, under: std.bytes.Bytes, outer_at: u64, marks: u64, words_of: u32, tmp: u64, args: u64, away_cwd: std.bytes.Bytes, seed_of: u32, execfail: bool, skipdots: bool, funcs: u64, keep_code: bool, paths: u64, paths_from: u64, paths_at: u64, lone: bool, words_at: u64, seconds: i64, started: i64, strict: bool, sources: u64, source: u32, joins: bool, star: bool, trap_status: i32, lower: bool, flat_at: u32, stands: u32, inside: u32, gave_up: bool, within: bool, gathers: bool, left: bool, text_quiet: u32, err_quiet: u32, exiting: bool, in_exit: bool }
 
 priv fn enter(mut sh: Sh) -> Virt needs { Sys } {
     if WATCHED {
@@ -691,7 +691,11 @@ priv fn enter(mut sh: Sh) -> Virt needs { Sys } {
         sh.books.push(move b)
     }
     sh.virts += 1
-    let v = Virt { id: sh.virts, before: sh.virt, saves: sh.saves.len(), o: sh.o, pos_at: sh.pos_at, pos_n: sh.pos_n, loops: sh.loops, home_fd: sh.home_fd, status: sh.status, line: sh.line, opt_at: sh.opt_at, moved: sh.moved.len(), err_trap: sh.err_trap, quiet: sh.quiet, seed: sh.seed, in_trap: sh.in_trap, flat: sh.flat, text_moved: sh.text_moved, debug: sh.debug, no_exit_trap: sh.no_exit_trap, drops: sh.drops, fed: sh.fed, ran: sh.ran, solo: sh.solo, final: sh.final, last_bg: sh.last_bg, pin: sh.pin, pout: sh.pout, nowait: sh.nowait, background: sh.background, under: sh.under.clone(), outer_at: sh.virt_at, marks: sh.mk.len(), words_of: sh.words_of, tmp: sh.tmp.len(), args: sh.args.len(), away_cwd: std.mem.replace(mut sh.away_cwd, std.bytes.Bytes.new()), seed_of: sh.seed_of, execfail: sh.execfail, skipdots: sh.skipdots, funcs: sh.funcs.len(), keep_code: sh.keep_code, paths: sh.paths.len(), paths_from: sh.paths_from, paths_at: sh.paths_at, lone: sh.lone, words_at: sh.words_at, seconds: sh.seconds, started: sh.started, strict: sh.strict, sources: sh.sources.len(), source: sh.source, joins: sh.joins, star: sh.star, trap_status: sh.trap_status, lower: sh.lower, flat_at: sh.flat_at, stands: sh.stands, inside: sh.inside, gave_up: sh.gave_up, within: sh.within, gathers: sh.gathers, left: sh.left, text_quiet: sh.text_quiet, err_quiet: sh.err_quiet, exiting: sh.exiting, in_exit: sh.in_exit }
+    // A subshell inherits PIPESTATUS, but its commands must not change the next word or stage in the caller.
+    // Keep the common single status without allocating a vector.
+    let single = if sh.pipestatus.len() == 1 { sh.pipestatus[0] } else { -1 }
+    let pipestatus: Vec<i32> = if sh.pipestatus.len() > 1 { sh.pipestatus.clone() } else { [] }
+    let v = Virt { id: sh.virts, before: sh.virt, single, pipestatus: move pipestatus, saves: sh.saves.len(), o: sh.o, pos_at: sh.pos_at, pos_n: sh.pos_n, loops: sh.loops, home_fd: sh.home_fd, status: sh.status, line: sh.line, opt_at: sh.opt_at, moved: sh.moved.len(), err_trap: sh.err_trap, quiet: sh.quiet, seed: sh.seed, in_trap: sh.in_trap, flat: sh.flat, text_moved: sh.text_moved, debug: sh.debug, no_exit_trap: sh.no_exit_trap, drops: sh.drops, fed: sh.fed, ran: sh.ran, solo: sh.solo, final: sh.final, last_bg: sh.last_bg, pin: sh.pin, pout: sh.pout, nowait: sh.nowait, background: sh.background, under: sh.under.clone(), outer_at: sh.virt_at, marks: sh.mk.len(), words_of: sh.words_of, tmp: sh.tmp.len(), args: sh.args.len(), away_cwd: std.mem.replace(mut sh.away_cwd, std.bytes.Bytes.new()), seed_of: sh.seed_of, execfail: sh.execfail, skipdots: sh.skipdots, funcs: sh.funcs.len(), keep_code: sh.keep_code, paths: sh.paths.len(), paths_from: sh.paths_from, paths_at: sh.paths_at, lone: sh.lone, words_at: sh.words_at, seconds: sh.seconds, started: sh.started, strict: sh.strict, sources: sh.sources.len(), source: sh.source, joins: sh.joins, star: sh.star, trap_status: sh.trap_status, lower: sh.lower, flat_at: sh.flat_at, stands: sh.stands, inside: sh.inside, gave_up: sh.gave_up, within: sh.within, gathers: sh.gathers, left: sh.left, text_quiet: sh.text_quiet, err_quiet: sh.err_quiet, exiting: sh.exiting, in_exit: sh.in_exit }
     sh.paths_at = sh.paths.len()
     sh.virt_at = sh.saves.len()
     sh.flat = false
@@ -832,6 +836,10 @@ priv fn leave(mut sh: Sh, v: Virt) needs { Sys } {
     sh.nowait = v.nowait
     sh.background = v.background
     sh.under = v.under.clone()
+    sh.pipestatus.clear()
+    if v.single >= 0 { sh.pipestatus.push(v.single) } else {
+        for code in v.pipestatus { sh.pipestatus.push(code) }
+    }
     sh.line = v.line
     sh.status = status
     if sh.refused {
@@ -847,7 +855,7 @@ priv fn leave(mut sh: Sh, v: Virt) needs { Sys } {
     if WATCHED && sh.books.len() > 0 { {
         let b = std.mem.replace(mut sh.books[sh.books.len() - 1], std.bytes.Bytes.new())
         sh.books.truncate(sh.books.len() - 1)
-        compare_books(mut sh, b, "a subshell", ["pipestatus", "refused", "no_exec", "aerr", "far", "split "])
+        compare_books(mut sh, b, "a subshell", ["refused", "no_exec", "aerr", "far", "split "])
     } }
 }
 
@@ -1028,7 +1036,7 @@ pub fn substitute(mut sh: Sh, body: u32, first: u32, late: u32) needs { Sys } {
     sh.split_child = outer.3
     if WATCHED && !quiet && sh.virt == virt && sh.ran == ran {
         let after = books(mut sh, true)
-        judge(mut sh, before, after, "$( )", ["pipestatus", "split ", "pipe_", "trap_status", "refused", "no_exec"])
+        judge(mut sh, before, after, "$( )", ["split ", "pipe_", "trap_status", "refused", "no_exec"])
     }
     if killed { also_killed(mut sh) }
 }
@@ -4073,7 +4081,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, bg: bool) needs { Sys } {
         } else if last && !job && !bg {
             // The last stage runs here, with the pipe as its input.
             let lasting = sh.o.lastpipe && !sh.o.monitor
-            let v = if lasting { Virt { id: 0, before: 0, saves: 0, o: sh.o, pos_at: 0, pos_n: 0, loops: 0, home_fd: -1, status: 0, line: 0, opt_at: 0, moved: 0, err_trap: false, quiet: 0, seed: 0, in_trap: false, flat: false, text_moved: NO_TEXT, debug: false, no_exit_trap: false, drops: false, fed: false, ran: 0, solo: sh.solo, final: sh.final, last_bg: 0, pin: -1, pout: -1, nowait: false, background: false, under: std.bytes.Bytes.new(), outer_at: 0, marks: 0, words_of: 0, tmp: 0, args: 0, away_cwd: std.bytes.Bytes.new(), seed_of: 0, execfail: false, skipdots: false, funcs: 0, keep_code: false, paths: 0, paths_from: 0, paths_at: 0, lone: false, words_at: 0, seconds: 0, started: 0, strict: false, sources: 0, source: 0, joins: false, star: false, trap_status: 0, lower: false, flat_at: 0, stands: NONE, inside: 0, gave_up: false, within: false, gathers: false, left: false, text_quiet: 0, err_quiet: 0, exiting: false, in_exit: false } } else { enter(mut sh) }
+            let v = if lasting { Virt { id: 0, before: 0, single: -1, pipestatus: [], saves: 0, o: sh.o, pos_at: 0, pos_n: 0, loops: 0, home_fd: -1, status: 0, line: 0, opt_at: 0, moved: 0, err_trap: false, quiet: 0, seed: 0, in_trap: false, flat: false, text_moved: NO_TEXT, debug: false, no_exit_trap: false, drops: false, fed: false, ran: 0, solo: sh.solo, final: sh.final, last_bg: 0, pin: -1, pout: -1, nowait: false, background: false, under: std.bytes.Bytes.new(), outer_at: 0, marks: 0, words_of: 0, tmp: 0, args: 0, away_cwd: std.bytes.Bytes.new(), seed_of: 0, execfail: false, skipdots: false, funcs: 0, keep_code: false, paths: 0, paths_from: 0, paths_at: 0, lone: false, words_at: 0, seconds: 0, started: 0, strict: false, sources: 0, source: 0, joins: false, star: false, trap_status: 0, lower: false, flat_at: 0, stands: NONE, inside: 0, gave_up: false, within: false, gathers: false, left: false, text_quiet: 0, err_quiet: 0, exiting: false, in_exit: false } } else { enter(mut sh) }
             let mark = sh.moved.len()
             sh.hide = !lasting
             let _ = move_to(mut sh, 0, num(sh, from), false)

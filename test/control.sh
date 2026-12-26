@@ -135,3 +135,30 @@ echo x | (cat; echo $BASH_SUBSHELL) | cat
 set -m
 sleep 1 & kill -INT $!; wait $!; echo $?
 sleep 1 & kill -INT $!; sleep 0.05; echo between; jobs
+
+### command substitutions keep the caller's PIPESTATUS during expansion
+false | true
+printf '%s\n' "$(printf rev)" "${PIPESTATUS[*]}" "$?"
+set -o pipefail
+true | false | true
+out=$(printf result; exit 7) codes=("${PIPESTATUS[@]}")
+printf '%s\n' "$?" "$out" "${codes[@]}" >result
+
+### each stage inherits the previous PIPESTATUS
+false | true
+printf x | /bin/echo "${PIPESTATUS[*]}"
+true | false
+printf x | { printf '%s\n' "${PIPESTATUS[*]}"; cat; }
+echo "${PIPESTATUS[*]}"
+
+### nested substitutions keep separate PIPESTATUS arrays
+false
+printf '%s\n' "$(true | false; printf '%s\n' "$(/bin/echo inner)" "${PIPESTATUS[*]}")" "${PIPESTATUS[*]}"
+false | true
+printf '%s\n' "$(cd missing && pwd)" "${PIPESTATUS[*]}" >&2
+
+### a revision lookup must not hide the failure that a wrapper returns
+false | cat >patch
+rev=$(/bin/echo main) rc=${PIPESTATUS[0]}
+echo "$rev" >revision
+exit "$rc"

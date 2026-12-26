@@ -136,6 +136,36 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 
 [docs/numbers.md](docs/numbers.md) has every test, every shell, the machine, the noise and the commands to repeat it.
 
+### Pipeline results in agent commands
+
+In a disposable Git repository with a tracked edit, this command returned 0 with `e713944`. Bash 5.2.37 and the corrected bsh returned 1. All three wrote identical patch and revision files, printed nothing and returned 0 on a clean tree.
+
+```sh
+git diff --exit-code | cat >patch
+rev=$(git rev-parse HEAD) rc=${PIPESTATUS[0]}
+printf '%s\n' "$rev" >revision
+exit "$rc"
+```
+
+The revision lookup used to replace the previous pipeline's statuses while the shell expanded the assignments. The four cases at the end of `test/control.sh` cover this, nested substitutions, later pipeline stages and diagnostics. Run them with `uv run --no-project test/compare.py ./bsh test/control.sh --jobs 1 -k 'PIPESTATUS|revision lookup'`.
+
+Of 823 selected differential cases, 817 matched Bash 5.2.37. Five job-control differences and the reported Bash version also differed on `e713944`, with the same output and diagnostics. Both builds matched all 189 `test/danger.py` cases selected by `pipe status`. The seven [bos agent commands](https://github.com/maria-rcks/bos/blob/6dc8321258c0cd2121eab31092c28ee6dd336e18/blood/shells/inside.sh) also matched when run separately with the supplied bashrc, including the missing `nvm` and `type gs` diagnostics on this host.
+
+Median milliseconds on one shared AMD EPYC 7B13 core, Linux, Blood 0.0.23, musl, Git 2.47.3. Each sample started a shell with `-c`. After one warmup per shell, all six orders ran twice. Each run checked output, diagnostics, status and file contents against Bash.
+
+| Work | Bash 5.2.37 | bsh e713944 | bsh corrected |
+|---|---:|---:|---:|
+| 1,000 `$(echo …)` substitutions | 598.41 | 3.03 | 3.10 |
+| 500 pipes from echo to read | 530.70 | 12.25 | 11.84 |
+| for over 30,000 words | 38.94 | 6.45 | 5.43 |
+| 100 trips into a subdirectory and back | 9.79 | 3.64 | 3.59 |
+| 100 printf redirections to one file, then cat | 25.81 | 23.89 | 23.31 |
+| Git status, diff --stat and log piped to head | 14.83 | 10.67 | 11.15 |
+| `rev=$(git rev-parse --short HEAD)` and print | 6.79 | 5.37 | 5.12 |
+| bos Codex fixed control, 40 loops | 524.47 | 432.03 | 432.66 |
+
+The first three rows use [bench/rows.txt](bench/rows.txt). The [bos control](https://github.com/maria-rcks/bos/blob/6dc8321258c0cd2121eab31092c28ee6dd336e18/blood/codex/bench.py) ran as `sh` on the host with its nine files and a private `tmp/` in place of `/tmp/`. It counted nine files, one match and 2,522 bytes with checksum 3149256062. The two bsh ranges overlapped at 360–511 ms before and 375–516 ms after. These measurements show no clear speed change. They exclude guest boot and live model calls.
+
 ## Check
 
 Only where a shell with a mistake can do no harm. [docs/attack.md](docs/attack.md) says where to look for mistakes that these don't find.
