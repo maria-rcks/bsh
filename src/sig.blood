@@ -1,0 +1,359 @@
+/// Signal handlers, trap state, EXIT guard, buffered output flush on fatal signals, and wait/exec signal handling.
+namespace bsh
+
+const SA_RESTORER: u64 = 0x0400_0000
+const SA_RESTART: u64 = 0x1000_0000
+const WAITS_CAP: u64 = 65536
+
+@overflow(wrap)
+priv fn plain_signal(s: i32, fn_addr: u64) needs { Sys } {
+    let act: [u64; 4] = [fn_addr, 0, 0, 0]
+    let _ = Sys.sc_sigact(SYS_RT_SIGACTION, s.to_i64(), act, 0, 8)
+}
+
+@overflow(wrap)
+priv fn install_signal(s: i32, fn_addr: u64, flags: u64) -> i32 needs { Sys } {
+    let act: [u64; 4] = if fn_addr <= 1 {
+        [fn_addr, flags, 0, 0]
+    } else {
+        [fn_addr, flags | SA_RESTORER, Sys.fn_restorer(), 0]
+    }
+    Sys.sc_sigact(SYS_RT_SIGACTION, s.to_i64(), act, 0, 8).to_i32()
+}
+
+@overflow(wrap)
+priv fn is_fatal(s: i32) -> bool {
+    match s {
+        1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 31 | 13 | 14 | 15 | 24 | 25 | 26 | 10 | 12 => true
+        _ => false
+    }
+}
+
+@overflow(wrap)
+priv fn write_waits() needs { Sys } {
+    let st = Sys.state()
+    let n = Sys.vld64(st + ST_NWAITS)
+    Sys.vst64(st + ST_NWAITS, 0)
+    let at: u64 = 0
+    let buf = st + ST_WAITS
+    while at < n {
+        let r = Sys.sc3(SYS_WRITE, 1, (buf + at).to_i64(), (n - at).to_i64())
+        if r <= 0 { break }
+        at += r.to_u64()
+    }
+}
+
+@c_fn("bsh_on_signal", signal_safe: true) @overflow(wrap)
+pub fn on_signal(s: i32) needs { Sys } {
+    let st = Sys.state()
+    if Sys.sc0(SYS_GETPID) != Sys.ld64(st + ST_HOME).to_i64() { return }
+    if s >= 0 && s < 65 { Sys.vst32(st + ST_GOT + s.to_u64() * 4, 1) }
+    Sys.vst64(st + ST_ANY, 1)
+}
+
+@c_fn("bsh_on_fatal", signal_safe: true) @overflow(wrap)
+pub fn on_fatal(s: i32) needs { Sys } {
+    let st = Sys.state()
+    let me = Sys.sc0(SYS_GETPID)
+    let home = Sys.ld64(st + ST_HOME).to_i64()
+    if me == home && s == 2 && Sys.vld64(st + ST_WAITING) != 0 {
+        Sys.vst64(st + ST_INT_SEEN, 1)
+        return
+    }
+    if me == home && Sys.ld64(st + ST_GUARD) != 0 {
+        Sys.vst64(st + ST_DOOM, s.to_i64().to_u64())
+        Sys.vst64(st + ST_ANY, 1)
+        return
+    }
+    if me == home { write_waits() }
+    plain_signal(s, 0)
+    let _ = Sys.sc2(SYS_KILL, me, s.to_i64())
+}
+
+@c_fn("bsh_on_quit", signal_safe: true) @overflow(wrap)
+pub fn on_quit(s: i32) needs { Sys } {
+    let st = Sys.state()
+    let me = Sys.sc0(SYS_GETPID)
+    if me == Sys.ld64(st + ST_HOME).to_i64() {
+        Sys.vst64(st + ST_QUIT_SEEN, 1)
+        return
+    }
+    plain_signal(s, 0)
+    let _ = Sys.sc2(SYS_KILL, me, s.to_i64())
+}
+
+@overflow(wrap)
+pub fn init_signals() needs { Sys } {
+    if Sys.state() == 0 {
+        on_signal(0)
+        on_fatal(0)
+        on_quit(0)
+        in_seat(0)
+    }
+    let chld: [u64; 1] = [1u64 << 16]
+    let _ = Sys.sc_sigmask_in(SYS_RT_SIGPROCMASK, 1, chld, 0, 8)
+    let old: [u64; 4] = [0; 4]
+    if Sys.sc_sigact_old(SYS_RT_SIGACTION, 17, 0, mut old, 8) == 0 && old[0] == 1 {
+        let st = Sys.state()
+        Sys.st64(st + ST_HANDED, 1u64 << 17)
+        plain_signal(17, 0)
+    }
+}
+
+@overflow(wrap)
+priv fn set_fatal(s: i32, on: i32) needs { Sys } {
+    let old: [u64; 4] = [0; 4]
+    let fatal_fn = Sys.fn_fatal()
+    let expect = if on != 0 { 0u64 } else { fatal_fn }
+    if Sys.sc_sigact_old(SYS_RT_SIGACTION, s.to_i64(), 0, mut old, 8) != 0 || old[0] != expect { return }
+    Sys.st64(Sys.state() + ST_HOME, Sys.sc0(SYS_GETPID).to_u64())
+    let _ = install_signal(s, if on != 0 { fatal_fn } else { 0 }, 0)
+}
+
+@overflow(wrap)
+pub fn sig_guard(on: i32) needs { Sys } {
+    let st = Sys.state()
+    if Sys.ld64(st + ST_GUARD).to_i32() == on { return }
+    Sys.st64(st + ST_GUARD, on.to_i64().to_u64())
+    let fatal_fn = Sys.fn_fatal()
+    if on != 0 && Sys.ld64(st + ST_GUARDED) == 0 {
+        Sys.st64(st + ST_GUARDED, 1)
+        let bare: u64 = 0
+        let old: [u64; 4] = [0; 4]
+        for s in 1..32 {
+            if s != 2 && Sys.sc_sigact_old(SYS_RT_SIGACTION, s.to_i64(), 0, mut old, 8) == 0 && old[0] != 0 && old[0] != fatal_fn {
+                bare |= 1u64 << s
+            }
+        }
+        Sys.st64(st + ST_BARE, bare)
+    }
+    let bare = Sys.ld64(st + ST_BARE)
+    for s in 1..32 {
+        if is_fatal(s.to_i32()) && !(on != 0 && ((bare >> s) & 1) != 0) {
+            set_fatal(s.to_i32(), on)
+        }
+    }
+    if on == 0 {
+        Sys.st64(st + ST_INT_ASKED, 0)
+        Sys.vst64(st + ST_DOOM, 0)
+        Sys.st64(st + ST_ARMED, 0)
+    }
+}
+
+pub fn sig_doomed() -> i32 needs { Sys } {
+    Sys.vld64(Sys.state() + ST_DOOM).to_i32()
+}
+
+@overflow(wrap)
+pub fn sig_waits(t: [u8]) needs { Sys } {
+    let st = Sys.state()
+    let n = t.len()
+    if n == 0 || n > WAITS_CAP {
+        Sys.vst64(st + ST_NWAITS, 0)
+        return
+    }
+    let had = Sys.vld64(st + ST_NWAITS)
+    let from = if had > n { 0u64 } else { had }
+    let dst = st + ST_WAITS + from
+    for i in 0..(n - from) { Sys.st8(dst + i, t[from + i]) }
+    Sys.vst64(st + ST_NWAITS, n)
+    if Sys.ld64(st + ST_ARMED) == 0 && Sys.ld64(st + ST_GUARD) == 0 {
+        Sys.st64(st + ST_ARMED, 1)
+        set_fatal(15, 1)
+        set_fatal(1, 1)
+        Sys.st64(st + ST_INT_ASKED, 1)
+        set_fatal(2, 1)
+    }
+}
+
+@overflow(wrap)
+pub fn sig_hold_int(how: i32) needs { Sys } {
+    let st = Sys.state()
+    if how != 0 && Sys.ld64(st + ST_INT_ASKED) == 0 {
+        Sys.st64(st + ST_INT_ASKED, 1)
+        set_fatal(2, 1)
+    }
+    Sys.vst64(st + ST_WAITING, how.to_i64().to_u64())
+}
+
+@overflow(wrap)
+pub fn sig_wait(pid: i64, mut st_out: [i32], how: i32) -> i64 needs { Sys } {
+    let st = Sys.state()
+    sig_hold_int(how)
+    let r: i64 = loop {
+        let res = Sys.sc_wait(SYS_WAIT4, pid, mut st_out, 0, 0)
+        if !(res == -4 && Sys.vld64(st + ST_INT_SEEN) != 0 && Sys.vld64(st + ST_ANY) == 0) { break res }
+        continue()
+    }
+    Sys.vst64(st + ST_WAITING, 0)
+    if r != -4 && how == 1 && Sys.vld64(st + ST_INT_SEEN) != 0 {
+        Sys.vst64(st + ST_INT_SEEN, 0)
+        if r == pid && (st_out[0] & 0x7f) == 2 {
+            let _ = Sys.sc2(SYS_KILL, Sys.sc0(SYS_GETPID), 2)
+        }
+    }
+    r
+}
+
+pub fn sig_pending() -> i32 needs { Sys } {
+    Sys.vld64(Sys.state() + ST_ANY).to_i32()
+}
+
+pub fn sig_got(s: i32) -> i32 needs { Sys } {
+    if s < 0 || s >= 65 { return 0 }
+    Sys.vld32(Sys.state() + ST_GOT + s.to_u64() * 4)
+}
+
+pub fn sig_next_signal() -> i32 needs { Sys } {
+    let st = Sys.state()
+    Sys.vst64(st + ST_ANY, 0)
+    for i in 1..65 {
+        let p = st + ST_GOT + i * 4
+        if Sys.vld32(p) != 0 {
+            Sys.vst32(p, 0)
+            return i.to_i32()
+        }
+    }
+    0
+}
+
+pub fn sig_wake() needs { Sys } {
+    let st = Sys.state()
+    for i in 1..65 {
+        if Sys.vld32(st + ST_GOT + i * 4) != 0 { Sys.vst64(st + ST_ANY, 1) }
+    }
+}
+
+pub fn sig_quit_seen() -> i32 needs { Sys } {
+    let st = Sys.state()
+    let r = Sys.vld64(st + ST_QUIT_SEEN).to_i32()
+    Sys.vst64(st + ST_QUIT_SEEN, 0)
+    r
+}
+
+@overflow(wrap)
+priv fn ignore_own(s: i32) -> bool needs { Sys } {
+    let act: [u64; 4] = [1, 0, 0, 0]
+    let old: [u64; 4] = [0; 4]
+    Sys.sc_sigact_both(SYS_RT_SIGACTION, s.to_i64(), act, mut old, 8) == 0 && old[0] != 1
+}
+
+@overflow(wrap)
+priv fn not_own(s: i32, off: u64) needs { Sys } {
+    let st = Sys.state()
+    if Sys.ld64(st + off) == 0 { return }
+    Sys.st64(st + off, 0)
+    let old: [u64; 4] = [0; 4]
+    let _ = Sys.sc_sigact_old(SYS_RT_SIGACTION, s.to_i64(), 0, mut old, 8)
+    if old[0] == 1 || old[0] == Sys.fn_quit() { plain_signal(s, 0) }
+}
+
+@overflow(wrap)
+pub fn sig_own_quit(on: i32) needs { Sys } {
+    let st = Sys.state()
+    if on != 0 {
+        let act: [u64; 4] = [Sys.fn_quit(), SA_RESTART | SA_RESTORER, Sys.fn_restorer(), 0]
+        let old: [u64; 4] = [0; 4]
+        Sys.st64(st + ST_HOME, Sys.sc0(SYS_GETPID).to_u64())
+        Sys.st64(st + ST_QUIT_OWN, 0)
+        if Sys.sc_sigact_both(SYS_RT_SIGACTION, 3, act, mut old, 8) == 0 {
+            if old[0] == 1 { plain_signal(3, 1) } else { Sys.st64(st + ST_QUIT_OWN, 1) }
+        }
+    } else {
+        not_own(3, ST_QUIT_OWN)
+        not_own(2, ST_INT_OWN)
+    }
+}
+
+pub fn sig_background() needs { Sys } {
+    let st = Sys.state()
+    if ignore_own(3) { Sys.st64(st + ST_QUIT_OWN, 2) }
+    if ignore_own(2) { Sys.st64(st + ST_INT_OWN, 2) }
+}
+
+@overflow(wrap)
+pub fn sig_forked() needs { Sys } {
+    let st = Sys.state()
+    // Drop seats (32 pointers)
+    for i in 0..32 { Sys.st64(st + ST_SEATS + i * 8, 0) }
+    sig_own_quit(0)
+    Sys.st64(st + ST_HOME, Sys.sc0(SYS_GETPID).to_u64())
+    for i in 0..65 { Sys.vst32(st + ST_GOT + i * 4, 0) }
+    let handed = Sys.ld64(st + ST_HANDED)
+    if ((handed >> 2) & 1) != 0 {
+        Sys.st64(st + ST_HANDED, handed & ~(1u64 << 2))
+        plain_signal(2, 1)
+    }
+    Sys.vst64(st + ST_ANY, 0)
+    Sys.vst64(st + ST_DOOM, 0)
+    Sys.vst64(st + ST_INT_SEEN, 0)
+    Sys.vst64(st + ST_WAITING, 0)
+    Sys.vst64(st + ST_NWAITS, 0)
+    sig_guard(0)
+    Sys.st64(st + ST_GUARDED, 0)
+    Sys.st64(st + ST_BARE, 0)
+}
+
+@overflow(wrap)
+pub fn exec_in_place(path: [u8], argv: [u64], envp: [u64]) -> i64 needs { Sys } {
+    let st = Sys.state()
+    let handed = Sys.ld64(st + ST_HANDED)
+    let was0: [u64; 4] = [0; 4]
+    let was1: [u64; 4] = [0; 4]
+    if ((handed >> 17) & 1) != 0 {
+        let _ = Sys.sc_sigact_old(SYS_RT_SIGACTION, 17, 0, mut was0, 8)
+        plain_signal(17, 1)
+    }
+    if ((handed >> 2) & 1) != 0 {
+        let _ = Sys.sc_sigact_old(SYS_RT_SIGACTION, 2, 0, mut was1, 8)
+        plain_signal(2, 1)
+    }
+    let r = Sys.sc_execve(SYS_EXECVE, path, argv, envp)
+    if ((handed >> 17) & 1) != 0 { let _ = Sys.sc_sigact(SYS_RT_SIGACTION, 17, was0, 0, 8) }
+    if ((handed >> 2) & 1) != 0 { let _ = Sys.sc_sigact(SYS_RT_SIGACTION, 2, was1, 0, 8) }
+    r
+}
+
+/// how: 0 default, 1 ignore, 2 count, 4 default here and programs ignore it.
+@overflow(wrap)
+pub fn sig_set(s: i32, how_in: i32) -> i32 needs { Sys } {
+    let st = Sys.state()
+    Sys.st64(st + ST_HOME, Sys.sc0(SYS_GETPID).to_u64())
+    let how = if s == 17 && how_in == 1 { 4 } else { how_in }
+    if s == 17 || s == 2 {
+        let bit = 1u64 << s.to_u64()
+        let h = Sys.ld64(st + ST_HANDED)
+        Sys.st64(st + ST_HANDED, (h & ~bit) | (if how == 4 { bit } else { 0 }))
+    }
+    if how == 4 { how = 0 }
+    if s == 3 && Sys.ld64(st + ST_QUIT_OWN) != 0 {
+        if how == 0 { sig_own_quit(1); return 0 }
+        if how == 1 { Sys.st64(st + ST_QUIT_OWN, 0) }
+    }
+    if s == 2 && Sys.ld64(st + ST_INT_OWN) != 0 {
+        if how == 1 { Sys.st64(st + ST_INT_OWN, 0) } else if how == 0 { how = 1 }
+    }
+    if s == 2 { Sys.st64(st + ST_INT_ASKED, if how != 0 { 1 } else { 0 }) }
+    if s > 31 {
+        let fn_addr = if how == 0 { 0u64 } else if how == 1 { 1u64 } else { Sys.fn_signal() }
+        return install_signal(s, fn_addr, 0)
+    }
+    let guard = Sys.ld64(st + ST_GUARD)
+    let bare = Sys.ld64(st + ST_BARE)
+    let fn_addr = if how == 0 {
+        if guard != 0 && is_fatal(s) && ((bare >> s.to_u64()) & 1) == 0 { Sys.fn_fatal() } else { 0u64 }
+    } else if how == 1 { 1u64 } else { Sys.fn_signal() }
+    install_signal(s, fn_addr, 0)
+}
+
+@overflow(wrap)
+pub fn sig_ignored(s: i32) -> i32 needs { Sys } {
+    let st = Sys.state()
+    if s < 32 && ((Sys.ld64(st + ST_HANDED) >> s.to_u64()) & 1) != 0 { return 1 }
+    let old: [u64; 4] = [0; 4]
+    if s > 31 {
+        return if Sys.sc_sigact_old(SYS_RT_SIGACTION, s.to_i64(), 0, mut old, 8) == 0 && old[0] == 1 { 1 } else { 0 }
+    }
+    if (s == 3 && Sys.ld64(st + ST_QUIT_OWN) != 0) || (s == 2 && Sys.ld64(st + ST_INT_OWN) != 0) { return 0 }
+    if Sys.sc_sigact_old(SYS_RT_SIGACTION, s.to_i64(), 0, mut old, 8) == 0 && old[0] == 1 { 1 } else { 0 }
+}

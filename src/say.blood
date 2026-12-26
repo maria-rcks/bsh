@@ -78,14 +78,14 @@ pub fn refuse(mut sh: Sh, what: str) -> i32 needs { Sys } {
         sh.refused = true
         // To the rest of the script an empty $( ) or a failed ( ) would look like an ordinary result. The shell that
         // waits for this process hears of it.
-        if sh.real { Sys.g_refuse() }
+        if sh.real { mark_refuse() }
     }
     125
 }
 
 /// After a process has ended: if it refused something, this shell stops as well.
 pub fn note_refusal(mut sh: Sh, raw: i32) needs { Sys } {
-    if (raw & 0xff7f) != 125 << 8 || Sys.g_refused() == 0 { return }
+    if (raw & 0xff7f) != 125 << 8 || take_refused() == 0 { return }
     sh.status = 125
     sh.jump = if at_prompt(sh) { J_LINE } else { J_EXIT }
     if !at_prompt(sh) { sh.refused = true }

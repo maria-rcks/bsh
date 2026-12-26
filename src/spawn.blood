@@ -1,0 +1,295 @@
+/// Asynchronous process spawn using CLONE_VM seats, written in Blood.
+/// The child runs `in_seat` on its own 16 KiB stack making syscalls only (no heap, no TLS, no libc).
+namespace bsh
+
+const SEATS: u64 = 32
+const SEAT_ROOM: u64 = 65536
+const SEAT_STACK: u64 = 16384
+
+// Layout of a seat (82240 bytes total, 16-byte aligned stack):
+const SEAT_BUSY: u64 = 0     // volatile i32 (cleared by kernel CLONE_CHILD_CLEARTID)
+const SEAT_FLAGS: u64 = 4    // i32
+const SEAT_GROUP: u64 = 8    // i32
+const SEAT_TTY: u64 = 12     // i32
+const SEAT_N: u64 = 16       // u64
+const SEAT_MASK: u64 = 24    // u64
+const SEAT_OPS: u64 = 32     // [i32; 64] (256 bytes)
+const SEAT_PATH: u64 = 288   // u64
+const SEAT_HEAD: u64 = 296   // u64
+const SEAT_ARGV: u64 = 304   // u64
+const SEAT_ENVP: u64 = 312   // u64
+const SEAT_DATA: u64 = 320   // [u8; 65536]
+const SEAT_SIZE: u64 = 82240 // 320 + 65536 + 16384
+
+const SYS_OPEN: i64 = 2
+const SYS_ACCESS: i64 = 21
+const SEAT_SETPGID: i64 = 109
+const SEAT_TIOCSPGRP: i64 = 0x5410
+
+@overflow(wrap)
+priv fn seat_tell_ptr(p: u64) needs { Sys } {
+    let n: u64 = 0
+    while Sys.ld8(p + n) != 0 { n += 1 }
+    let _ = Sys.sc3(SYS_WRITE, 2, p.to_i64(), n.to_i64())
+}
+
+@overflow(wrap)
+priv fn seat_tell(s: [u8]) needs { Sys } {
+    let _ = Sys.sc_write(SYS_WRITE, 2, s)
+}
+
+priv fn seat_why(e: i64) -> [u8] {
+    match e {
+        1 => b"Operation not permitted
+"
+        2 => b"No such file or directory
+"
+        5 => b"Input/output error
+"
+        7 => b"Argument list too long
+"
+        12 => b"Cannot allocate memory
+"
+        13 => b"Permission denied
+"
+        20 => b"Not a directory
+"
+        22 => b"Invalid argument
+"
+        23 => b"Too many open files in system
+"
+        24 => b"Too many open files
+"
+        26 => b"Text file busy
+"
+        40 => b"Too many levels of symbolic links
+"
+        21 => b"Is a directory
+"
+        11 => b"Resource temporarily unavailable
+"
+        8 => b"Exec format error
+"
+        9 => b"Bad file descriptor
+"
+        _ => b"Unknown error
+"
+    }
+}
+
+@overflow(wrap)
+priv fn leave_with(code: i32) needs { Sys } {
+    while true {
+        let _ = Sys.sc1(SYS_EXIT_GROUP, code.to_i64())
+    }
+}
+
+@overflow(wrap)
+priv fn seat_plain_signal(s: i32, fn_addr: u64) needs { Sys } {
+    let act: [u64; 4] = [fn_addr, 0, 0, 0]
+    let _ = Sys.sc_sigact(SYS_RT_SIGACTION, s.to_i64(), act, 0, 8)
+}
+
+@c_fn("bsh_in_seat", signal_safe: true) @overflow(wrap)
+pub fn in_seat(t: u64) needs { Sys } {
+    let st = Sys.state()
+    let flags = Sys.ld32(t + SEAT_FLAGS)
+    let group = Sys.ld32(t + SEAT_GROUP)
+    let tty = Sys.ld32(t + SEAT_TTY)
+    if group >= 0 {
+        let _ = Sys.sc2(SEAT_SETPGID, 0, group.to_i64())
+        if tty >= 0 {
+            let g: [i32; 1] = [if group != 0 { group } else { Sys.sc0(SYS_GETPID).to_i32() }]
+            let _ = Sys.sc_int_at(SYS_IOCTL, tty.to_i64(), SEAT_TIOCSPGRP, mut g)
+        }
+        seat_plain_signal(20, 0)
+        seat_plain_signal(21, 0)
+        seat_plain_signal(22, 0)
+    }
+    if (flags & 1) != 0 { seat_plain_signal(13, 0) }
+    if (flags & 16) != 0 {
+        seat_plain_signal(2, 0)
+        seat_plain_signal(3, 0)
+        seat_plain_signal(15, 0)
+    }
+    if Sys.ld64(st + ST_QUIT_OWN) == 2 { seat_plain_signal(3, 0) }
+    if Sys.ld64(st + ST_INT_OWN) != 0 { seat_plain_signal(2, 0) }
+    if (flags & 2) != 0 {
+        seat_plain_signal(2, 1)
+        seat_plain_signal(3, 1)
+    }
+    let n = Sys.ld64(t + SEAT_N)
+    let head = Sys.ld64(t + SEAT_HEAD)
+    let i: u64 = 0
+    while i < n {
+        let from = Sys.ld32(t + SEAT_OPS + i * 4)
+        let to = Sys.ld32(t + SEAT_OPS + (i + 1) * 4)
+        let r: i64 = if from < 0 {
+            let _ = Sys.sc1(SYS_CLOSE, to.to_i64())
+            0
+        } else if from == to {
+            Sys.sc3(SYS_FCNTL, from.to_i64(), 2, 0)
+        } else {
+            Sys.sc2(SYS_DUP2, from.to_i64(), to.to_i64())
+        }
+        if r < 0 {
+            seat_tell_ptr(head)
+            seat_tell(seat_why(-r))
+            leave_with(126)
+        }
+        i += 2
+    }
+    if (flags & 8) != 0 {
+        let old: [u64; 4] = [0; 4]
+        let sig_fn = Sys.fn_signal()
+        for s in 1..32 {
+            if Sys.sc_sigact_old(SYS_RT_SIGACTION, s.to_i64(), 0, mut old, 8) == 0 && old[0] == sig_fn {
+                seat_plain_signal(s.to_i32(), 0)
+            }
+        }
+    }
+    let handed = Sys.ld64(st + ST_HANDED)
+    if ((handed >> 17) & 1) != 0 { seat_plain_signal(17, 1) }
+    if ((handed >> 2) & 1) != 0 { seat_plain_signal(2, 1) }
+    let mask: [u64; 1] = [Sys.ld64(t + SEAT_MASK)]
+    let _ = Sys.sc_sigmask_in(SYS_RT_SIGPROCMASK, 2, mask, 0, 8)
+    let path = Sys.ld64(t + SEAT_PATH)
+    let argv_base = Sys.ld64(t + SEAT_ARGV)
+    let argv = argv_base + 8
+    let envp = Sys.ld64(t + SEAT_ENVP)
+    let e = -Sys.sc3(SYS_EXECVE, path.to_i64(), argv.to_i64(), envp.to_i64())
+    if e == 8 {
+        if ((handed >> 17) & 1) != 0 { seat_plain_signal(17, 0) }
+        let b: [u8; 80] = [0; 80]
+        let f = Sys.sc3(SYS_OPEN, path.to_i64(), O_CLOEXEC, 0)
+        let k = if f < 0 { 0 } else { Sys.sc_read(SYS_READ, f, mut b) }
+        let text = true
+        let j: i64 = 0
+        while j < k && b[j.to_u64()] != 10 {
+            if b[j.to_u64()] == 0 { text = false }
+            j += 1
+        }
+        if !text {
+            seat_tell_ptr(head)
+            seat_tell(b"cannot execute binary file: Exec format error
+")
+            leave_with(126)
+        }
+        Sys.st64(argv, path)
+        e = -Sys.sc_path(SYS_EXECVE, b"/proc/self/exe\0", argv_base.to_i64(), envp.to_i64())
+    }
+    seat_tell_ptr(head)
+    if e == 2 && Sys.sc2(SYS_ACCESS, path.to_i64(), 0) == 0 {
+        seat_tell(b"cannot execute: required file not found
+")
+    } else if e == 13 && Sys.sc3(SYS_OPEN, path.to_i64(), O_DIRECTORY | O_CLOEXEC, 0) >= 0 {
+        seat_tell(seat_why(21))
+    } else {
+        seat_tell(seat_why(e))
+    }
+    leave_with(if e == 2 { 127 } else { 126 })
+}
+
+@overflow(wrap)
+priv fn lay_slice(t: u64, mut at: [u64], s: [u8]) -> u64 needs { Sys } {
+    let n: u64 = 0
+    while n < s.len() && s[n] != 0 { n += 1 }
+    let l = n + 1
+    let cur = at[0]
+    if cur + l > SEAT_ROOM { return 0 }
+    let dst = t + SEAT_DATA + cur
+    for i in 0..n { Sys.st8(dst + i, s[i]) }
+    Sys.st8(dst + n, 0)
+    at[0] = cur + l
+    dst
+}
+
+@overflow(wrap)
+priv fn lay_cstr(t: u64, mut at: [u64], ptr: u64) -> u64 needs { Sys } {
+    let n: u64 = 0
+    while Sys.ld8(ptr + n) != 0 { n += 1 }
+    let l = n + 1
+    let cur = at[0]
+    if cur + l > SEAT_ROOM { return 0 }
+    let dst = t + SEAT_DATA + cur
+    for i in 0..l { Sys.st8(dst + i, Sys.ld8(ptr + i)) }
+    at[0] = cur + l
+    dst
+}
+
+@overflow(wrap)
+priv fn lay_all(t: u64, mut at: [u64], v: [u64], first: u64) -> u64 needs { Sys } {
+    let n: u64 = 0
+    while n < v.len() && v[n] != 0 { n += 1 }
+    let cur = (at[0] + 7) & ~7u64
+    let need = (first + n + 1) * 8
+    if cur + need > SEAT_ROOM { return 0 }
+    let o = t + SEAT_DATA + cur
+    at[0] = cur + need
+    for i in 0..n {
+        let p = lay_cstr(t, mut at, v[i])
+        if p == 0 { return 0 }
+        Sys.st64(o + (first + i) * 8, p)
+    }
+    Sys.st64(o + (first + n) * 8, 0)
+    o
+}
+
+/// Starts a program asynchronously on a CLONE_VM seat. Returns pid or -11 (-EAGAIN) to fall back to vfork.
+@overflow(wrap)
+pub fn start_proc(path: [u8], argv: [u64], envp: [u64], ops: [i32], flags: i32, group: i32, tty: i32, head: [u8], zero: [u8]) -> i64 needs { Sys } {
+    let st = Sys.state()
+    let t: u64 = 0
+    if ops.len() <= 64 && Sys.ld64(st + ST_SEAT_OFF) == 0 {
+        for i in 0..SEATS {
+            let slot = st + ST_SEATS + i * 8
+            let p = Sys.ld64(slot)
+            if p == 0 {
+                let m = Sys.sc6(SYS_MMAP, 0, SEAT_SIZE.to_i64(), 3, 0x22, -1, 0)
+                if m.to_u64() > (-4096i64).to_u64() { break }
+                p = m.to_u64()
+                Sys.st64(slot, p)
+            }
+            if Sys.vld32(p + SEAT_BUSY) == 0 {
+                t = p
+                break
+            }
+        }
+    }
+    if t == 0 { return -11 }
+    let at: [u64; 1] = [0]
+    let p_path = lay_slice(t, mut at, path)
+    if p_path == 0 { return -11 }
+    let p_head = lay_slice(t, mut at, head)
+    if p_head == 0 { return -11 }
+    let p_argv = lay_all(t, mut at, argv, 1)
+    if p_argv == 0 { return -11 }
+    let p_zero = lay_slice(t, mut at, zero)
+    if p_zero == 0 { return -11 }
+    Sys.st64(p_argv, p_zero)
+    let p_envp = lay_all(t, mut at, envp, 0)
+    if p_envp == 0 { return -11 }
+    Sys.st64(t + SEAT_PATH, p_path)
+    Sys.st64(t + SEAT_HEAD, p_head)
+    Sys.st64(t + SEAT_ARGV, p_argv)
+    Sys.st64(t + SEAT_ENVP, p_envp)
+    for i in 0..ops.len() { Sys.st32(t + SEAT_OPS + i * 4, ops[i]) }
+    Sys.st64(t + SEAT_N, ops.len())
+    Sys.st32(t + SEAT_FLAGS, flags)
+    Sys.st32(t + SEAT_GROUP, group)
+    Sys.st32(t + SEAT_TTY, tty)
+    let all: [u64; 1] = [~0u64]
+    let old: [u64; 1] = [0]
+    let _ = Sys.sc_sigmask_both(SYS_RT_SIGPROCMASK, 0, all, mut old, 8)
+    Sys.st64(t + SEAT_MASK, old[0])
+    Sys.vst32(t + SEAT_BUSY, 1)
+    let p = Sys.clone_seat(t, t + SEAT_SIZE - 32)
+    if p < 0 {
+        Sys.vst32(t + SEAT_BUSY, 0)
+        Sys.st64(st + ST_SEAT_OFF, 1)
+    } else if group >= 0 {
+        let _ = Sys.sc2(SEAT_SETPGID, p, if group != 0 { group.to_i64() } else { p })
+    }
+    let _ = Sys.sc_sigmask_in(SYS_RT_SIGPROCMASK, 2, old, 0, 8)
+    if p < 0 { -11 } else { p }
+}

@@ -26,6 +26,34 @@ const H_KEPT: u64 = 24 // where the large block begins that waits, or 0
 const H_WAITING: u64 = 64
 const KEEP_MOST: u64 = 9 << 20 // what is larger always goes back; `read_more` asks for a little less
 
+@overflow(wrap)
+priv fn mem_map(n: u64) -> u64 needs { Mem } {
+    let r = Mem.sc6(9, 0, n.to_i64(), 3, 34, -1, 0).to_u64()
+    if r > (-4096i64).to_u64() { 0 } else { r }
+}
+
+@overflow(wrap)
+priv fn mem_unmap(p: u64, n: u64) needs { Mem } {
+    let _ = Mem.sc2(11, p.to_i64(), n.to_i64())
+}
+
+@overflow(wrap)
+priv fn mem_remap(p: u64, old: u64, n: u64) -> u64 needs { Mem } {
+    let r = Mem.sc5(25, p.to_i64(), old.to_i64(), n.to_i64(), 1, 0).to_u64()
+    if r > (-4096i64).to_u64() { 0 } else { r }
+}
+
+@inline(never) @overflow(wrap)
+priv fn heap_broken(what: i32) needs { Mem } {
+    let msg: [u8; 21] = [
+        'b', 's', 'h', ':', ' ', 'h', 'e', 'a', 'p', ' ',
+        'd', 'a', 'm', 'a', 'g', 'e', 'd', ',', ' ', (what + 48).to_u8(), '\n'
+    ]
+    let _ = Mem.sc_write(1, 2, msg)
+    Mem.abort()
+}
+
+
 /// The class for `n` pieces of 64 bytes, and how many pieces its blocks have: each number up to 16, then four steps for
 /// every doubling.
 @inline(always) @overflow(wrap)
@@ -47,11 +75,11 @@ priv fn set_head(p: u64, kind: u32, back: u32, size: u64) needs { Mem } {
 priv fn map_block(n: u64) -> u64 needs { Mem } {
     if n > MOST { return no_memory() }
     let len = (n + 64 + 4095) & ~4095u64
-    let m = Mem.map(len)
+    let m = mem_map(len)
     if m == 0 {
         // The one that waits may be what is missing.
         if !drop_kept() { return no_memory() }
-        m = Mem.map(len)
+        m = mem_map(len)
         if m == 0 { return no_memory() }
     }
     set_head(m + 64, MAPPED, 64, len)
@@ -64,7 +92,7 @@ priv fn drop_kept() -> bool needs { Mem } {
     let m = Mem.ld64(h + H_KEPT)
     if m == 0 { return false }
     Mem.st64(h + H_KEPT, 0)
-    Mem.unmap(m, Mem.ld64(m + 56))
+    mem_unmap(m, Mem.ld64(m + 56))
     true
 }
 
@@ -87,13 +115,13 @@ priv fn take_large(n: u64) -> u64 needs { Mem } {
 @inline(never) @overflow(wrap)
 priv fn give_large(m: u64, len: u64, whole: bool) needs { Mem } {
     if CHECKED || !whole || len > KEEP_MOST {
-        Mem.unmap(m, len)
+        mem_unmap(m, len)
         return
     }
     let h = Mem.heap()
     let old = Mem.ld64(h + H_KEPT)
     if old != 0 && Mem.ld64(old + 56) >= len {
-        Mem.unmap(m, len)
+        mem_unmap(m, len)
         return
     }
     let _ = drop_kept()
@@ -101,7 +129,7 @@ priv fn give_large(m: u64, len: u64, whole: bool) needs { Mem } {
 }
 
 priv fn no_memory() -> u64 needs { Mem } {
-    Mem.set_errno(12)
+    Mem.st32(Mem.errno_loc(), 12)
     0
 }
 
@@ -117,7 +145,7 @@ priv fn more_memory(h: u64) -> bool needs { Mem } {
     }
     let len = Mem.ld64(h + H_CHUNK)
     if len < 4194304 { Mem.st64(h + H_CHUNK, len * 2) }
-    let m = Mem.map(len)
+    let m = mem_map(len)
     if m == 0 { return false }
     Mem.st64(h + H_AT, m)
     Mem.st64(h + H_END, m + len)
@@ -191,8 +219,8 @@ pub fn heap_resize(p: u64, n: u64) -> u64 needs { Mem } {
     if !CHECKED && Mem.ld64(p - 16) == (MAPPED.to_u64() | 64u64 << 32) && n >= LARGE {
         if n > MOST { return no_memory() }
         let len = (n + 64 + 4095) & ~4095u64
-        let m = Mem.remap(p - 64, Mem.ld64(p - 8), len)
-        if m == 0 && drop_kept() { m = Mem.remap(p - 64, Mem.ld64(p - 8), len) }
+        let m = mem_remap(p - 64, Mem.ld64(p - 8), len)
+        if m == 0 && drop_kept() { m = mem_remap(p - 64, Mem.ld64(p - 8), len) }
         if m == 0 { return no_memory() }
         Mem.st64(m + 56, len)
         return m + 64
@@ -254,11 +282,11 @@ priv fn guard(b: u64, p: u64, n: u64) -> u64 needs { Mem } {
 /// The size of the block at `p`. Ends the program if `p` isn't one, or if somebody wrote beyond its end.
 @overflow(wrap)
 priv fn guarded_room(p: u64) -> u64 needs { Mem } {
-    if (p & 63) != 0 { Mem.broken(1) }
-    if Mem.ld64(p - 8) == DEAD { Mem.broken(2) }
+    if (p & 63) != 0 { heap_broken(1) }
+    if Mem.ld64(p - 8) == DEAD { heap_broken(2) }
     let n = Mem.ld64(p - 24)
-    if Mem.ld64(p - 8) != (p ^ LIVE) || Mem.ld64(p - 16) != (n ^ LIVE) { Mem.broken(3) }
-    for i in 0..32 { if Mem.ld8(p + n + i) != 0xa5 { Mem.broken(4) } }
+    if Mem.ld64(p - 8) != (p ^ LIVE) || Mem.ld64(p - 16) != (n ^ LIVE) { heap_broken(3) }
+    for i in 0..32 { if Mem.ld8(p + n + i) != 0xa5 { heap_broken(4) } }
     n
 }
 
@@ -295,9 +323,9 @@ priv fn guarded_give(p: u64) needs { Mem } {
 priv fn still_dead(b: u64) needs { Mem } {
     let p = Mem.ld64(b + 8)
     let n = Mem.ld64(b + 16)
-    if n >= 65536 || p < b || p - b > 1048576 { Mem.broken(5) }
-    if Mem.ld64(p - 8) != DEAD { Mem.broken(6) }
-    for i in 0..n + 32 { if Mem.ld8(p + i) != 0xdd { Mem.broken(7) } }
+    if n >= 65536 || p < b || p - b > 1048576 { heap_broken(5) }
+    if Mem.ld64(p - 8) != DEAD { heap_broken(6) }
+    for i in 0..n + 32 { if Mem.ld8(p + i) != 0xdd { heap_broken(7) } }
 }
 
 @overflow(wrap)
@@ -311,8 +339,27 @@ priv fn guarded_aligned(out: u64, align: u64, n: u64) -> i32 needs { Mem } {
 }
 
 /// Blood compiles only what is called from somewhere. This is never true, and the optimizer knows.
+@export("bsh_aligned_alloc") @overflow(wrap)
+pub fn heap_aligned_alloc(align: u64, n: u64) -> u64 needs { Mem } {
+    let a = if align < 8 { 8u64 } else { align }
+    if (a & (a - 1)) != 0 || n > MOST - a { return no_memory() }
+    if CHECKED && a > 64 {
+        let b = raw_take(n + 128 + a)
+        if b == 0 { return 0 }
+        if Mem.ld64(b + 24) == DEAD { still_dead(b) }
+        let p = (b + G_BASE + a - 1) & ~(a - 1)
+        return guard(b, p, n)
+    }
+    let p = heap_take(if a <= 64 { n } else { n + a })
+    if p == 0 { return 0 }
+    let off = (0 - p) & (a - 1)
+    if off != 0 { set_head(p + off, MOVED, off.to_u32(), 0) }
+    p + off
+}
+
 pub fn keep_heap() needs { Mem } {
     if Mem.heap() != 0 { return }
     heap_give(heap_zeroed(heap_take(1), 1))
     let _ = heap_aligned(heap_resize(0, 1), 8, heap_room(8))
+    let _ = heap_aligned_alloc(16, 1)
 }

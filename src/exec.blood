@@ -9,7 +9,7 @@ namespace bsh
 priv fn classify(mut sh: Sh) needs { Sys } {
     let st = stat_fd(1)
     let k = st.kind()
-    sh.lazy = if k == 0x1000 || k == 0xc000 { if Sys.g_ignored(13) == 0 && Sys.g_blocked(13) == 0 { 1 } else { 0 } } else if k == 0x8000 { 2 } else if k == 0x2000 { if st.rdev == 0x103 || (st.rdev >> 8 >= 0x88 && st.rdev >> 8 < 0x90) { 1 } else { 0 } } else { 0 }
+    sh.lazy = if k == 0x1000 || k == 0xc000 { if sig_ignored(13) == 0 && sig_blocked(13) == 0 { 1 } else { 0 } } else if k == 0x8000 { 2 } else if k == 0x2000 { if st.rdev == 0x103 || (st.rdev >> 8 >= 0x88 && st.rdev >> 8 < 0x90) { 1 } else { 0 } } else { 0 }
 }
 pub const LAZY_ASK: u32 = 9
 
@@ -17,7 +17,7 @@ pub const LAZY_ASK: u32 = 9
 pub fn flush(mut sh: Sh) -> i64 needs { Sys } {
     if sh.ofd == -1 || sh.out.len() == sh.obase { return 0 }
     sh.waited = 0
-    Sys.g_waits(b"")
+    sig_waits(b"")
     let r = if sh.ofd < 0 { -9 } else { write_all(num(sh, sh.ofd), sh.out.view_of()[sh.obase..]) }
     sh.out.truncate(sh.obase)
     r
@@ -58,7 +58,7 @@ priv fn after_output(mut sh: Sh, id: u32, st: i32) -> i32 needs { Sys } {
         if sh.lazy == LAZY_ASK { classify(mut sh) }
         if (sh.lazy == 1 || (sh.lazy == 2 && sh.quiet == 0 && !sh.o.errexit && !sh.err_trap)) && sh.out.len() - sh.obase < 65536 && status == 0 {
             // If a signal ends the shell in the meantime, its handler still writes this.
-            Sys.g_waits(sh.out.view_of()[sh.obase..])
+            sig_waits(sh.out.view_of()[sh.obase..])
             return status
         }
     }
@@ -219,7 +219,7 @@ priv fn split_off(mut sh: Sh) -> bool needs { Sys } {
     sh.nowait = false
     sh.background = false
     sh.left = to.2
-    if to.2 { Sys.g_background() }
+    if to.2 { sig_background() }
     reset_traps(mut sh)
     true
 }
@@ -252,7 +252,7 @@ priv fn doc_fd(t: [u8]) -> i64 needs { Sys } {
     // No such file in memory here: a process of its own fills a pipe.
     let (from, to) = new_pipe()
     if from < 0 { return from }
-    let pid = Sys.g_fork()
+    let pid = fork_shell()
     if pid == 0 {
         close_fd(from)
         let _ = write_all(to, t)
@@ -749,7 +749,7 @@ priv fn leave(mut sh: Sh, v: Virt) needs { Sys } {
         }
     }
     // The signal that ends the shell has ended the subshell too, or the wait for it: in bash that leaves no status behind.
-    if Sys.g_doomed() != 0 { status = v.status }
+    if sig_doomed() != 0 { status = v.status }
     sh.jump = 0
     sh.int_end = false
     sh.by_e = false
@@ -887,7 +887,7 @@ pub fn go_real(mut sh: Sh) -> bool needs { Sys } {
     settle(mut sh)
     sync_in(mut sh)
     if gathering(sh) { need_pipe(mut sh) }
-    let pid = Sys.g_fork()
+    let pid = fork_shell()
     if pid != 0 {
         if pid < 0 { fork_failed(mut sh, pid) }
         sh.jump = J_AWAY
@@ -1046,7 +1046,7 @@ priv fn also_killed(mut sh: Sh) needs { Sys } {
     } else {
         settle(mut sh)
         let _ = Sys.sc2(SYS_KILL, Sys.sc0(SYS_GETPID), 2)
-        if Sys.g_doomed() != 0 { run_traps(mut sh) }
+        if sig_doomed() != 0 { run_traps(mut sh) }
     }
 }
 
@@ -1119,7 +1119,7 @@ priv fn gather_output(mut sh: Sh, body: u32, first: u32, late: u32) -> bool need
     restore(mut sh, v.moved)
     if sh.pipe_w >= 0 { drop_fd(mut sh, sh.pipe_w) }
     if sh.pipe_r >= 0 {
-        while Sys.g_doomed() == 0 && read_more(num(sh, sh.pipe_r), mut sh.out, 65536) > 0 {}
+        while sig_doomed() == 0 && read_more(num(sh, sh.pipe_r), mut sh.out, 65536) > 0 {}
         drop_fd(mut sh, sh.pipe_r)
     }
     let killed = sh.int_end
@@ -1152,7 +1152,7 @@ priv fn gather_output(mut sh: Sh, body: u32, first: u32, late: u32) -> bool need
     }
     trim_output(mut sh, at)
     sh.subst_status = true
-    if Sys.g_doomed() != 0 { run_traps(mut sh) }
+    if sig_doomed() != 0 { run_traps(mut sh) }
     killed
 }
 
@@ -1198,7 +1198,7 @@ pub fn process_file(mut sh: Sh, body: u32, first: u32, into: bool) needs { Sys }
     // With few descriptors allowed there may be no 63.
     if mine < 0 { mine = Sys.sc3(SYS_FCNTL, if into { to } else { from }, 0, 10) }
     close_fd(if into { to } else { from })
-    let pid = Sys.g_fork()
+    let pid = fork_shell()
     if pid == 0 {
         sh.virt = 0
         sh.fifo = false
@@ -1258,9 +1258,9 @@ priv fn wait_as(mut sh: Sh, pid: i64, last: bool) -> i32 needs { Sys } {
     let _ = sh.line
     let how: i32 = if sh.interactive || gathering(sh) { 0 } else if last { 1 } else { 2 }
     loop {
-        let r = Sys.g_wait(pid, mut st, how)
+        let r = sig_wait(pid, mut st, how)
         if r == -4 {
-            if Sys.g_doomed() != 0 {
+            if sig_doomed() != 0 {
                 run_traps(mut sh)
                 sh.raw = 0
                 return 143
@@ -1271,11 +1271,11 @@ priv fn wait_as(mut sh: Sh, pid: i64, last: bool) -> i32 needs { Sys } {
         if r < 0 { return 127 }
         break
     }
-    if Sys.g_doomed() != 0 { run_traps(mut sh) }
+    if sig_doomed() != 0 { run_traps(mut sh) }
     let sig = st[0] & 0x7f
     sh.raw = st[0]
     if sig != 0 && sig != 13 && sig != 2 { say_killed(mut sh, pid, st[0]) }
-    if sig == 3 && Sys.g_quit_seen() != 0 && sh.virt != 0 && sh.jump == 0 {
+    if sig == 3 && sig_quit_seen() != 0 && sh.virt != 0 && sh.jump == 0 {
         // Ctrl+\\ was for everybody. The shell itself doesn't listen to it, but a subshell does.
         sh.status = 131
         sh.jump = J_EXIT
@@ -1294,7 +1294,7 @@ priv fn wait_reading(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
         set[3] = 1
         let r = Sys.sc_poll(SYS_POLL, mut set, 2, -1)
         if r < 0 {
-            if Sys.g_doomed() != 0 { break }
+            if sig_doomed() != 0 { break }
             continue
         }
         if (set[1] >> 16) != 0 {
@@ -1304,7 +1304,7 @@ priv fn wait_reading(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
         if (set[3] >> 16) != 0 { break }
     }
     close_fd(watch)
-    if Sys.g_doomed() != 0 {
+    if sig_doomed() != 0 {
         // The shell ends now, whether the program does or not.
         run_traps(mut sh)
         return 143
@@ -1326,7 +1326,7 @@ priv fn wait_polling(mut sh: Sh, pid: i64) -> i32 needs { Sys } {
         }
         let r = Sys.sc_wait(SYS_WAIT4, pid, mut st, 1, 0)
         if r == pid { break }
-        if Sys.g_doomed() != 0 {
+        if sig_doomed() != 0 {
             run_traps(mut sh)
             return 143
         }
@@ -1667,7 +1667,7 @@ priv fn external(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, tail: bool, p
     if last && (sh.raw & 0x7f) == 2 && sh.jump == 0 {
         if sh.virt != 0 { sh.int_end = true } else if sh.real {
             settle(mut sh)
-            Sys.g_die(2)
+            die_signal(2)
         }
     }
     // Whatever way it went: the next named pipe that is opened isn't this program's, and must not split the script in two.
@@ -1785,8 +1785,8 @@ priv fn start_program(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, temps: (
             let to = p.ops[2 * i + 1].to_i64()
             if from < 0 { close_fd(to) } else if from == to { let _ = Sys.sc3(SYS_FCNTL, from, 2, 0) } else { let _ = Sys.sc2(SYS_DUP2, from, to) }
         }
-        if !sh.left { Sys.g_own_quit(0) }
-        let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
+        if !sh.left { sig_own_quit(0) }
+        let r = exec_in_place(c.view_of(), sh.argptr, sh.envat)
         sh.efd = 2
         if r == -8 { r = run_as_script(mut sh, file, [], -1, -1, -1) }
         start_failed(mut sh, file, r, am)
@@ -1801,9 +1801,9 @@ priv fn start_program(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, temps: (
         head.push_bytes(file)
         head.push_str(": \0")
         let zero = cpath(sh.zero)
-        pid = Sys.g_start(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32(), head.view_of(), zero.view_of())
+        pid = start_proc(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32(), head.view_of(), zero.view_of())
     }
-    if pid == -11 { pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32()) }
+    if pid == -11 { if (flags & 32) != 0 { sig_hold_int(1) }; pid = Sys.g_spawn(c.view_of(), sh.argptr, sh.envat, p.ops, flags, group.to_i32(), tty.to_i32()) }
     if pid == -8 { pid = run_as_script(mut sh, file, p.ops, flags, group, tty) }
     if c.byte(clen - 1).black_box() != 0 { return }
     if level != 0 { sh.envat[sh.level_at] = level }
@@ -1921,11 +1921,11 @@ priv fn run_as_script(mut sh: Sh, file: [u8], ops: Vec<i32>, flags: i32, group: 
     argv.push(0)
     // bash runs such a file itself, in a process where SIGCHLD is as it should be, whatever `trap '' CHLD` has said.
     let quiet = sh.traps.len() > 17 && sh.traps[17] != NONE && sh.trap_text[sh.traps[17].to_u64()].len() == 0
-    if quiet { let _ = Sys.g_signal(17, 0) }
+    if quiet { let _ = sig_set(17, 0) }
     // Flags of -1: in place of this process.
-    let r = if flags < 0 { Sys.sc_exec(SYS_EXECVE, b"/proc/self/exe\0", argv, sh.envat) } else { 0 }
-    if flags >= 0 { r = Sys.g_spawn(b"/proc/self/exe\0", argv, sh.envat, ops, flags, group.to_i32(), tty.to_i32()) }
-    if quiet { let _ = Sys.g_signal(17, 1) }
+    let r = if flags < 0 { exec_in_place(b"/proc/self/exe\0", argv, sh.envat) } else { 0 }
+    if flags >= 0 { if (flags & 32) != 0 { sig_hold_int(1) }; r = Sys.g_spawn(b"/proc/self/exe\0", argv, sh.envat, ops, flags, group.to_i32(), tty.to_i32()) }
+    if quiet { let _ = sig_set(17, 1) }
     if b.byte(0).black_box() == 0 && r == 0 { return -2 }
     r
 }
@@ -1957,9 +1957,9 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         if WATCHED { run_watched(mut sh, n, tail) } else { run_one(mut sh, n, tail) }
         return
     }
-    let copies = Sys.g_copies()
+    let copies = fork_copies()
     if WATCHED { run_watched(mut sh, n, tail) } else { run_one(mut sh, n, tail) }
-    if Sys.g_copies() != copies {
+    if fork_copies() != copies {
         two_shells(mut sh)
         exit_now(125)
     }
@@ -1970,7 +1970,7 @@ pub fn run(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
 /// to be done in there would be lost.
 priv fn stands_apart(mut sh: Sh) -> bool needs { Sys } {
     // A signal that has come already ends the subshell too.
-    sh.virt == 0 || !sh.kills || Sys.g_doomed() != 0 || go_real(mut sh)
+    sh.virt == 0 || !sh.kills || sig_doomed() != 0 || go_real(mut sh)
 }
 
 /// In a build that watches subshells: nothing in this shell may be different after a command that is one.
@@ -2053,7 +2053,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             run(mut sh, sh.c.at(n + 1), tail)
         }
         C_SUB => {
-            if Sys.g_pending() != 0 && sh.virt == 0 {
+            if sig_pending() != 0 && sh.virt == 0 {
                 run_traps(mut sh)
                 if sh.jump != 0 { return }
             }
@@ -2089,7 +2089,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             leave(mut sh, v)
             sh.ends_at = ends
             waiting_traps(mut sh)
-            if Sys.g_doomed() != 0 {
+            if sig_doomed() != 0 {
                 run_traps(mut sh)
                 return
             }
@@ -2102,7 +2102,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             if sh.sole != n { check(mut sh) }
         }
         C_PIPE => {
-            if Sys.g_pending() != 0 && sh.virt == 0 {
+            if sig_pending() != 0 && sh.virt == 0 {
                 run_traps(mut sh)
                 if sh.jump != 0 { return }
             }
@@ -2118,7 +2118,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             check(mut sh)
         }
         C_COND => {
-            if Sys.g_pending() != 0 && sh.virt == 0 {
+            if sig_pending() != 0 && sh.virt == 0 {
                 run_traps(mut sh)
                 if sh.jump != 0 { return }
             }
@@ -2137,7 +2137,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             check(mut sh)
         }
         C_ARITH => {
-            if Sys.g_pending() != 0 && sh.virt == 0 {
+            if sig_pending() != 0 && sh.virt == 0 {
                 run_traps(mut sh)
                 if sh.jump != 0 { return }
             }
@@ -2708,7 +2708,7 @@ pub fn call(mut sh: Sh, id: u32, am: u64) needs { Sys } {
         // Nothing comes after it, and the trap still sees its variables, unless `set -e` is what ends it.
         if sh.by_e { end_locals(mut sh, 0, false) }
         // A signal that comes with the last command ends it without the trap.
-        if sh.jump == 0 && Sys.g_doomed() != 0 { sh.traps[0] = NONE }
+        if sh.jump == 0 && sig_doomed() != 0 { sh.traps[0] = NONE }
         if sh.jump == 0 {
             // The function itself is over for the trap.
             sh.frames.truncate(sh.frames.len() - 1)
@@ -3371,7 +3371,7 @@ pub fn arg(sh: Sh, i: u64) -> [u8] {
 
 priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     // Inside a subshell without a process it isn't the shell's turn: what the trap changes would be lost.
-    if Sys.g_pending() != 0 && (sh.virt == 0 || sh.interactive || Sys.g_doomed() != 0) { run_traps(mut sh) }
+    if sig_pending() != 0 && (sh.virt == 0 || sh.interactive || sig_doomed() != 0) { run_traps(mut sh) }
     if sh.out.len() > sh.obase && sh.ofd >= 0 {
         // Output that waits doesn't wait for long.
         sh.waited += 1
@@ -3527,7 +3527,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
 
 /// Before a command that does something of its own first, such as opening a file: whether a signal ends the shell here.
 priv fn dying(mut sh: Sh) -> bool needs { Sys } {
-    if Sys.g_doomed() == 0 { return false }
+    if sig_doomed() == 0 { return false }
     run_traps(mut sh)
     sh.jump != 0
 }
@@ -3536,7 +3536,7 @@ priv fn dying(mut sh: Sh) -> bool needs { Sys } {
 /// the next command.
 @inline
 priv fn waiting_traps(mut sh: Sh) needs { Sys } {
-    if Sys.g_pending() != 0 && Sys.g_doomed() == 0 && sh.virt == 0 && !sh.nowait && !sh.background && sh.jump == 0 { run_traps(mut sh) }
+    if sig_pending() != 0 && sig_doomed() == 0 && sh.virt == 0 && !sh.nowait && !sh.background && sh.jump == 0 { run_traps(mut sh) }
 }
 
 /// Whether bash makes a process for assignments with this redirection: for `x=1 < file`, but not for `x=1 > file`.
@@ -3887,7 +3887,7 @@ priv fn child_ends(mut sh: Sh, pin: i64, pout: i64, bg: bool) needs { Sys } {
         sh.lazy = LAZY_ASK
     }
     if bg {
-        Sys.g_background()
+        sig_background()
     }
 }
 
@@ -4284,12 +4284,12 @@ priv fn timed(mut sh: Sh, n: u32) needs { Sys } {
     let a: [i64; 5] = [0; 5]
     let b: [i64; 5] = [0; 5]
     settle(mut sh)
-    Sys.g_times(mut a)
+    get_times(mut a)
     let cmd = sh.c.at(n + 1)
     if cmd != NONE { run(mut sh, cmd, false) } else { sh.status = 0 }
     if sh.jump == J_AWAY { return }
     settle(mut sh)
-    Sys.g_times(mut b)
+    get_times(mut b)
     if (sh.c.at(n) & 0x200) != 0 {
         // `time` alone in POSIX mode: what the shell and its programs have used so far.
         time_text(mut sh, b[4] - a[4], b[0] + b[2], b[1] + b[3], false, true)
@@ -4406,7 +4406,7 @@ priv fn run_coproc(mut sh: Sh, n: u32) needs { Sys } {
         fail_line(mut sh)
         return
     }
-    let pid = Sys.g_fork()
+    let pid = fork_shell()
     if pid == 0 {
         become_child(mut sh)
         sh.loops = 0

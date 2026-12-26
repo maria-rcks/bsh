@@ -123,7 +123,7 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         // A signal that was ignored when the shell started stays ignored.
         if n > 0 && n < 65 && (sh.hard & (1u64 << (n - 1))) != 0 {
             // SIGINT is special: after `trap - INT` it ends the shell, though programs still ignore it.
-            if n == 2 && reset { let _ = Sys.g_signal(2, 4) }
+            if n == 2 && reset { let _ = sig_set(2, 4) }
             continue
         }
         if sh.traps[n] != NONE { sh.trap_free.push(sh.traps[n]) }
@@ -143,13 +143,13 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.err_quiet = if sh.inside > 0 || sh.within { sh.text_quiet } else { 0 }
         }
         if n == TR_RETURN { sh.return_at = sh.virt }
-        if n == 0 && !sh.interactive { Sys.g_guard(if reset || text.len() == 0 { 0 } else { 1 }) }
+        if n == 0 && !sh.interactive { sig_guard(if reset || text.len() == 0 { 0 } else { 1 }) }
         if n == TR_DEBUG {
             // One that the DEBUG trap itself sets begins with the next command.
             sh.debug = !reset && text.len() > 0 && !sh.in_debug
             sh.debug_at = sh.depth
         }
-        if n > 0 && n < 65 && n != 9 && n != 19 { let _ = Sys.g_signal(n.to_i32(), if reset { 0 } else if text.len() == 0 { 1 } else { 2 }) }
+        if n > 0 && n < 65 && n != 9 && n != 19 { let _ = sig_set(n.to_i32(), if reset { 0 } else if text.len() == 0 { 1 } else { 2 }) }
     }
     let any = false
     for k in sh.traps { if k != NONE { any = true } }
@@ -174,7 +174,7 @@ pub fn takes_time(mut sh: Sh) -> bool needs { Sys } { sh.virt == 0 || !sh.catche
 @inline
 pub fn next_turn(mut sh: Sh) -> bool needs { Sys } {
     if sh.virt == 0 || !sh.catches { return true }
-    if Sys.g_got(2) != 0 {
+    if sig_got(2) != 0 {
         sh.status = 130
         sh.jump = J_EXIT
         return false
@@ -187,7 +187,7 @@ pub fn next_turn(mut sh: Sh) -> bool needs { Sys } {
 
 /// After a system call that a signal has cut short: the traps run at once. True if the command that waited has to end.
 pub fn interrupted(mut sh: Sh) -> bool needs { Sys } {
-    if Sys.g_doomed() == 0 && (Sys.g_pending() == 0 || (sh.virt != 0 && !sh.interactive)) { return false }
+    if sig_doomed() == 0 && (sig_pending() == 0 || (sh.virt != 0 && !sh.interactive)) { return false }
     run_traps(mut sh)
     settle(mut sh)
     sh.jump != 0
@@ -206,7 +206,7 @@ priv fn ignored_before(mut sh: Sh) needs { Sys } {
     if sh.asked { return }
     sh.asked = true
     for i in 1..65 {
-        if i == 9 || i == 19 || i == 32 || i == 33 || Sys.g_ignored(i.to_i32()) == 0 { continue }
+        if i == 9 || i == 19 || i == 32 || i == 33 || sig_ignored(i.to_i32()) == 0 { continue }
         if sh.traps.len() == 0 { sh.traps = Vec.filled(68, NONE) }
         sh.hard |= 1u64 << (i - 1)
         sh.trap_text.push(std.bytes.Bytes.new())
@@ -244,7 +244,7 @@ priv fn list_signals(mut sh: Sh, short: bool) {
 
 /// Undoes what the prompt does to signals, for a process that isn't the prompt.
 pub fn plain_signals(sh: Sh) needs { Sys } {
-    for s in [2u64, 3, 15] { if sh.traps.len() == 0 || sh.traps[s] == NONE { let _ = Sys.g_signal(s.to_i32(), 0) } }
+    for s in [2u64, 3, 15] { if sh.traps.len() == 0 || sh.traps[s] == NONE { let _ = sig_set(s.to_i32(), 0) } }
 }
 
 /// A new subshell keeps only the signals that are ignored.
@@ -258,7 +258,7 @@ pub fn reset_traps(mut sh: Sh) needs { Sys } {
         any = true
         if i > 0 && i < 65 {
             if sh.trap_text[t.to_u64()].len() == 0 { continue }
-            let _ = Sys.g_signal(i.to_i32(), 0)
+            let _ = sig_set(i.to_i32(), 0)
         }
         if (i == TR_ERR && sh.o.errtrace) || ((i == TR_DEBUG || i == TR_RETURN) && sh.o.functrace) { continue }
         sh.traps[i] = NONE
@@ -302,7 +302,7 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     sh.sig_trap = outer
     sh.in_trap = inside
     // A trap that has sent the shell a deadly signal: the EXIT trap sees how that went.
-    if Sys.g_doomed() != 0 { status = sh.status }
+    if sig_doomed() != 0 { status = sh.status }
     if i == TR_RETURN { sh.in_return = false }
     sh.hold = hold
     sh.quiet = quiet
@@ -334,7 +334,7 @@ pub fn debug_trap(mut sh: Sh) -> bool needs { Sys } {
 
 pub fn run_traps(mut sh: Sh) needs { Sys } {
     while true {
-        let end = Sys.g_doomed()
+        let end = sig_doomed()
         if end != 0 {
             // A subshell without a process ends first, and then the shell.
             sh.jump = J_EXIT
@@ -342,7 +342,7 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
             sh.felled = end
             leave_shell(mut sh, sh.status)
         }
-        let s = Sys.g_next_signal()
+        let s = sig_next_signal()
         if s == 0 { return }
         if s == 2 && sh.interactive && !sh.real && (sh.traps.len() == 0 || sh.traps[2] == NONE) {
             // Ctrl+C: back to the prompt, out of all subshells without a process on the way.
@@ -361,7 +361,7 @@ pub fn run_traps(mut sh: Sh) needs { Sys } {
         special_trap(mut sh, s.to_u64())
         if sh.jump != 0 {
             // `exit` in a trap is the end, and the others don't run any more.
-            if sh.jump != J_EXIT { Sys.g_wake() }
+            if sh.jump != J_EXIT { sig_wake() }
             return
         }
     }
@@ -419,7 +419,7 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
     sh.unbound = 0
     sh.status = code
     sh.jump = 0
-    if sh.felled == 0 && Sys.g_pending() != 0 && !sh.exiting {
+    if sh.felled == 0 && sig_pending() != 0 && !sh.exiting {
         // A signal that came during the last command still has its trap.
         run_traps(mut sh)
         code = sh.status
@@ -428,7 +428,7 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
     if !sh.exiting && sh.traps.len() > 0 {
         sh.exiting = true
         // From here on a signal ends the shell at once.
-        if !sh.interactive { Sys.g_guard(0) }
+        if !sh.interactive { sig_guard(0) }
         let t = sh.traps[0]
         if t != NONE && (!sh.no_exit_trap || sh.felled != 0) && sh.trap_text[t.to_u64()].len() > 0 {
             let text = sh.trap_text[t.to_u64()].clone()
@@ -448,7 +448,7 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
     sync_in(mut sh)
     if sh.tty >= 0 { control_off(sh) }
     if sh.felled != 0 {
-        Sys.g_die(sh.felled)
+        die_signal(sh.felled)
         exit_now(128 + sh.felled)
     }
     exit_now(sh.status & 255)
@@ -498,7 +498,7 @@ priv fn wait_sub(mut sh: Sh, pid: i64, mut out: i32) -> Option<i32> needs { Sys 
         let st: [i32; 1] = [0]
         let r = Sys.sc_wait(SYS_WAIT4, pid, mut st, 0, 0)
         if r == -4 {
-            if Sys.g_pending() != 0 {
+            if sig_pending() != 0 {
                 out = trapped(mut sh)
                 if out != GO_ON { return .None }
             }
@@ -773,7 +773,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 running = true
             }
             if !running { return 127 }
-            if wait_one(mut sh, -1) == 0 && Sys.g_pending() != 0 {
+            if wait_one(mut sh, -1) == 0 && sig_pending() != 0 {
                 let t = trapped(mut sh)
                 if t != GO_ON { return t }
             }
@@ -787,7 +787,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             // A trap may have waited for jobs itself, and then there are fewer.
             while k < sh.jobs.len() && !sh.jobs[k].done {
                 let r = wait_one(mut sh, sh.jobs[k].pid)
-                if r >= 0 && Sys.g_pending() != 0 {
+                if r >= 0 && sig_pending() != 0 {
                     let t = trapped(mut sh)
                     if t != GO_ON { return t }
                 }
@@ -797,7 +797,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let st: [i32; 1] = [0]
         while sh.mates.len() > 0 {
             let r = Sys.sc_wait(SYS_WAIT4, sh.mates[0].pid, mut st, 0, 0)
-            if r == -4 && Sys.g_pending() != 0 {
+            if r == -4 && sig_pending() != 0 {
                 let t = trapped(mut sh)
                 if t != GO_ON { return t }
             }
@@ -847,7 +847,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let pid = sh.jobs[k].pid
         while k < sh.jobs.len() && sh.jobs[k].pid == pid && !sh.jobs[k].done {
             let r = wait_one(mut sh, pid)
-            if r >= 0 && Sys.g_pending() != 0 {
+            if r >= 0 && sig_pending() != 0 {
                 let t = trapped(mut sh)
                 if t != GO_ON { return t }
             }
@@ -871,17 +871,17 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
 /// A signal with a trap ends `wait` early, with 128 and the signal's number. News of a child doesn't, except in POSIX mode.
 const GO_ON: i32 = -1
 priv fn trapped(mut sh: Sh) -> i32 needs { Sys } {
-    if Sys.g_doomed() != 0 {
-        if Sys.g_doomed() == 2 { sh.status = 130 }
+    if sig_doomed() != 0 {
+        if sig_doomed() == 2 { sh.status = 130 }
         run_traps(mut sh)
         return sh.status
     }
-    let s = Sys.g_next_signal()
+    let s = sig_next_signal()
     if s == 0 { return 0 }
     if s == 17 && !sh.o.posix {
         special_trap(mut sh, 17)
-        Sys.g_wake()
-        if Sys.g_doomed() != 0 { run_traps(mut sh) }
+        sig_wake()
+        if sig_doomed() != 0 { run_traps(mut sh) }
         return if sh.jump != 0 { sh.status } else { GO_ON }
     }
     sh.status = 128 + s
@@ -891,8 +891,8 @@ priv fn trapped(mut sh: Sh) -> i32 needs { Sys } {
         return 130
     }
     special_trap(mut sh, s.to_u64())
-    Sys.g_wake()
-    if Sys.g_doomed() != 0 { run_traps(mut sh) }
+    sig_wake()
+    if sig_doomed() != 0 { run_traps(mut sh) }
     if sh.jump != 0 { return sh.status }
     128 + s
 }
@@ -1152,8 +1152,8 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if sh.interactive { plain_signals(sh) }
     if sh.jc { control_off(sh) }
     let c = cpath(p)
-    Sys.g_own_quit(0)
-    let r = Sys.sc_exec(SYS_EXECVE, c.view_of(), sh.argptr, sh.envat)
+    sig_own_quit(0)
+    let r = exec_in_place(c.view_of(), sh.argptr, sh.envat)
     if r == -8 {
         let _ = run_as_script(mut sh, p, [], -1, -1, -1)
     }
@@ -1178,7 +1178,7 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if sh.traps.len() > 0 { sh.traps[0] = NONE }
         sh.jump = J_EXIT
     } else {
-        if !sh.real { Sys.g_own_quit(1) }
+        if !sh.real { sig_own_quit(1) }
         if sh.o.errexit && sh.quiet == 0 && !sh.interactive && sh.traps.len() > 0 { sh.traps[0] = NONE }
     }
     st
@@ -1337,7 +1337,7 @@ pub fn ulimit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let t = bytes_of(arg(sh, i))
     let (n, unit) = limit_of(what)
     let v: i64 = -1
-    if std.bytes.eq(t, b"hard") { v = Sys.g_limit(n, 1, 0, 0) } else if std.bytes.eq(t, b"soft") { v = Sys.g_limit(n, 0, 0, 0) } else if !std.bytes.eq(t, b"unlimited") {
+    if std.bytes.eq(t, b"hard") { v = rlimit_op(n, 1, 0, 0) } else if std.bytes.eq(t, b"soft") { v = rlimit_op(n, 0, 0, 0) } else if !std.bytes.eq(t, b"unlimited") {
         if !is_number(t) {
             complain_at(mut sh, "ulimit", t, ": invalid number")
             return 1
@@ -1349,7 +1349,7 @@ pub fn ulimit(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         v = v * unit
     }
-    let r = Sys.g_limit(n, if hard && !soft { 1 } else if soft && !hard { 2 } else { 3 }, v, 1)
+    let r = rlimit_op(n, if hard && !soft { 1 } else if soft && !hard { 2 } else { 3 }, v, 1)
     if r < 0 {
         let k: u64 = 0
         let order = b"RcdefilmnpqrstuvX"
@@ -1366,7 +1366,7 @@ priv fn show_limit(mut sh: Sh, ch: u8, hard: bool) needs { Sys } {
         return
     }
     let (n, unit) = limit_of(ch)
-    let v = Sys.g_limit(n, if hard { 1 } else { 0 }, 0, 0)
+    let v = rlimit_op(n, if hard { 1 } else { 0 }, 0, 0)
     if v < 0 { sh.out.push_str("unlimited") } else { sh.out.push_i64(v / unit) }
     sh.out.push_byte('\n')
 }
@@ -1449,7 +1449,7 @@ priv fn forget_alias(mut sh: Sh, k: u64) {
 
 pub fn times_(mut sh: Sh) -> i32 needs { Sys } {
     let t: [i64; 5] = [0; 5]
-    Sys.g_times(mut t)
+    get_times(mut t)
     for i in 0..4 {
         sh.out.push_i64(t[i] / 60000000)
         sh.out.push_byte('m')

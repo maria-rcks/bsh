@@ -35,7 +35,7 @@ pub fn control_on(mut sh: Sh) needs { Sys } {
         if t < 0 { return }
         if owner_of(t) == sh.pgrp { sh.tty = own(mut sh, far(t)) }
         close_fd(t)
-        if sh.tty >= 0 { let _ = Sys.g_signal(22, 1) }
+        if sh.tty >= 0 { let _ = sig_set(22, 1) }
         return
     }
     sh.tty = own(mut sh, far(0))
@@ -46,7 +46,7 @@ pub fn control_on(mut sh: Sh) needs { Sys } {
         if g < 0 || g == sh.pgrp { break }
         let _ = Sys.sc2(SYS_KILL, 0, 21)
     }
-    for s in [20i32, 21, 22] { let _ = Sys.g_signal(s, 1) }
+    for s in [20i32, 21, 22] { let _ = sig_set(s, 1) }
     if sh.pgrp != sh.pid {
         let _ = Sys.sc2(SYS_SETPGID, 0, 0)
         sh.pgrp = Sys.sc1(SYS_GETPGID, 0)
@@ -92,7 +92,7 @@ pub fn control_off(sh: Sh) needs { Sys } {
 
 /// While a program runs in front, SIGHUP doesn't wait for its end.
 pub fn hung_up(mut sh: Sh) needs { Sys } {
-    if !sh.interactive || sh.real || Sys.g_got(1) == 0 || (sh.traps.len() > 0 && sh.traps[1] != NONE) { return }
+    if !sh.interactive || sh.real || sig_got(1) == 0 || (sh.traps.len() > 0 && sh.traps[1] != NONE) { return }
     save_history(mut sh)
     hang_up(mut sh)
 }
@@ -112,13 +112,13 @@ pub fn hang_up(mut sh: Sh) needs { Sys } {
     }
     settle(mut sh)
     control_off(sh)
-    let _ = Sys.g_signal(1, 0)
+    let _ = sig_set(1, 0)
     let _ = Sys.sc2(SYS_KILL, sh.pid, 1)
 }
 
 /// Forks. The child joins `group`, a new one if that is 0, none if -1, and with `front` it gets the terminal.
 pub fn fork_in(sh: Sh, group: i64, front: bool) -> i64 needs { Sys } {
-    let pid = Sys.g_fork()
+    let pid = fork_shell()
     if group < 0 || pid < 0 { return pid }
     // Both do it, because nobody knows who comes first.
     if pid > 0 {
@@ -129,7 +129,7 @@ pub fn fork_in(sh: Sh, group: i64, front: bool) -> i64 needs { Sys } {
     }
     let _ = Sys.sc2(SYS_SETPGID, 0, group)
     if front { give_terminal(sh, if group > 0 { group } else { Sys.sc0(SYS_GETPID) }) }
-    for s in [20i32, 21, 22] { let _ = Sys.g_signal(s, 0) }
+    for s in [20i32, 21, 22] { let _ = sig_set(s, 0) }
     0
 }
 
@@ -178,7 +178,7 @@ priv fn wait_front(mut sh: Sh, mut pids: Vec<i64>, mut done: Vec<i32>) -> i32 ne
         } else if sh.tty >= 0 && (sh.traps.len() == 0 || sh.traps[2] == NONE) {
             // The terminal only told the job. The script ends the same way.
             settle(mut sh)
-            let _ = Sys.g_signal(2, 0)
+            let _ = sig_set(2, 0)
             let _ = Sys.sc2(SYS_KILL, sh.pid, 2)
         }
     } else if sig != 13 {

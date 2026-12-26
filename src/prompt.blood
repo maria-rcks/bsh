@@ -27,7 +27,7 @@ pub fn prompt_expand(mut sh: Sh, v: [u8]) -> std.bytes.Bytes needs { Sys } {
             'v' => o.push_str("5.2"), 'V' => o.push_str("5.2.21")
             'u' => {
                 let b = std.bytes.Bytes.zeroed(256)
-                let n = Sys.g_user(b"\0", mut b.slice_mut(0, 256), 1)
+                let n = get_user(b"\0", mut b.slice_mut(0, 256), 1)
                 if n >= 0 { o.push_bytes(b.view_of()[0..n.to_u64()]) } else { o.push_str("I have no name!") }
             }
             'h' | 'H' => {
@@ -51,7 +51,7 @@ pub fn prompt_expand(mut sh: Sh, v: [u8]) -> std.bytes.Bytes needs { Sys } {
                 f.push_byte(0)
                 let b = std.bytes.Bytes.zeroed(256)
                 use_tz(mut sh)
-                let n = Sys.g_strftime(mut b.slice_mut(0, 256), f.view_of(), now_us() / 1000000)
+                let n = fmt_time(mut b.slice_mut(0, 256), f.view_of(), now_us() / 1000000)
                 o.push_bytes(b.view_of()[0..n.to_u64()])
             }
             'j' => {
@@ -104,7 +104,7 @@ pub fn type_line(mut sh: Sh, mut line: std.bytes.Bytes, bare: bool) -> Typed nee
     while true {
         let n = Sys.sc_read(SYS_READ, 0, mut one)
         if n == -4 {
-            if Sys.g_pending() == 0 { continue }
+            if sig_pending() == 0 { continue }
             return .Cut
         }
         if n <= 0 { return .End }
@@ -209,10 +209,10 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
     grow_vars(mut sh)
     if sh.vars[ps1.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, ps1, b"\\s-\\v\\$ ") }
     if sh.vars[ps2.to_u64()].val.tag == TAG_UNSET { let _ = set_bytes(mut sh, ps2, b"> ") }
-    if sh.traps.len() == 0 || sh.traps[1] == NONE { let _ = Sys.g_signal(1, 2) }
-    let _ = Sys.g_signal(2, 2)
-    let _ = Sys.g_signal(3, 1)
-    let _ = Sys.g_signal(15, 1)
+    if sh.traps.len() == 0 || sh.traps[1] == NONE { let _ = sig_set(1, 2) }
+    let _ = sig_set(2, 2)
+    let _ = sig_set(3, 1)
+    let _ = sig_set(15, 1)
     let text = std.bytes.Bytes.new()
     while true {
         sh.jump = 0
@@ -252,7 +252,7 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
             if whole(mut sh, text) { break }
         }
         if got == .Cut {
-            if Sys.g_pending() != 0 { run_traps(mut sh) }
+            if sig_pending() != 0 { run_traps(mut sh) }
             sh.cut = false
             if sh.jump == J_EXIT { return }
             if text.len() > 0 {
@@ -293,7 +293,7 @@ priv fn prompt_loop(mut sh: Sh) needs { Sys } {
         run_text(mut sh, text.clone(), 1, "")
         settle(mut sh)
         if sh.jump == J_EXIT || sh.hung { return }
-        if Sys.g_pending() != 0 {
+        if sig_pending() != 0 {
             run_traps(mut sh)
             if sh.jump == J_EXIT { return }
         }

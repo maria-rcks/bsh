@@ -500,7 +500,7 @@ pub fn tilde(mut sh: Sh, at: u32, len: u32) needs { Sys } {
     }
     let b = std.bytes.Bytes.zeroed(4096)
     let name = cpath(who)
-    let n = Sys.g_user(name.view_of(), mut b.slice_mut(0, 4096), 0)
+    let n = get_user(name.view_of(), mut b.slice_mut(0, 4096), 0)
     if n >= 0 { sh.tmp.push_bytes(b.view_of()[0..n.to_u64()]) } else {
         sh.tmp.push_byte('~')
         sh.tmp.push_bytes(who)

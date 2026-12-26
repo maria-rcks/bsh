@@ -7,6 +7,13 @@ pub shareable extern service Sys {
     fn sc2(n: i64, a: i64, b: i64) -> i64 = "bsh_sys";
     fn sc3(n: i64, a: i64, b: i64, c: i64) -> i64 = "bsh_sys";
     fn sc4(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 = "bsh_sys";
+    fn sc6(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 = "bsh_sys";
+    fn sc_u64_out(n: i64, a: i64, b: i64, @ptr mut c: [u64], d: i64) -> i64 = "bsh_sys";
+    fn sc_sigact(n: i64, s: i64, @ptr act: [u64], old: i64, sz: i64) -> i64 = "bsh_sys";
+    fn sc_sigact_old(n: i64, s: i64, act: i64, @ptr mut old: [u64], sz: i64) -> i64 = "bsh_sys";
+    fn sc_sigact_both(n: i64, s: i64, @ptr act: [u64], @ptr mut old: [u64], sz: i64) -> i64 = "bsh_sys";
+    fn sc_sigmask_in(n: i64, how: i64, @ptr set: [u64], old: i64, sz: i64) -> i64 = "bsh_sys";
+    fn sc_sigmask_both(n: i64, how: i64, @ptr set: [u64], @ptr mut old: [u64], sz: i64) -> i64 = "bsh_sys";
     fn sc_path(n: i64, @ptr p: [u8], b: i64, c: i64) -> i64 = "bsh_sys";
     fn sc_paths(n: i64, @ptr p: [u8], @ptr q: [u8]) -> i64 = "bsh_sys";
     fn sc_stat(n: i64, dir: i64, @ptr p: [u8], @ptr mut st: [i64], flags: i64) -> i64 = "bsh_sys";
@@ -20,43 +27,40 @@ pub shareable extern service Sys {
     fn sc_ints(n: i64, @ptr mut v: [i32], b: i64) -> i64 = "bsh_sys";
     fn sc_wait(n: i64, pid: i64, @ptr mut st: [i32], flags: i64, ru: i64) -> i64 = "bsh_sys";
     fn sc_waitid(n: i64, which: i64, id: i64, @ptr mut info: [i32], flags: i64, ru: i64) -> i64 = "bsh_sys";
-    fn sc_exec(n: i64, @ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i64 = "bsh_exec";
+    fn sc_execve(n: i64, @ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64]) -> i64 = "bsh_sys";
     fn sc_time(n: i64, id: i64, @ptr mut t: [i64]) -> i64 = "bsh_sys";
     fn sc_ioctl(n: i64, fd: i64, op: i64, @ptr mut b: [i64]) -> i64 = "bsh_sys";
     fn sc_int_at(n: i64, fd: i64, op: i64, @ptr mut v: [i32]) -> i64 = "bsh_sys";
     fn sc_poll(n: i64, @ptr mut v: [i32], c: i64, wait: i64) -> i64 = "bsh_sys";
-    fn g_pending() -> i32 = "bsh_pending";
-    fn g_got(sig: i32) -> i32 = "bsh_got";
-    fn g_next_signal() -> i32 = "bsh_next_signal";
-    fn g_wake() = "bsh_wake";
-    fn g_signal(sig: i32, how: i32) -> i32 = "bsh_signal";
-    fn g_own_quit(on: i32) = "bsh_own_quit";
-    fn g_quit_seen() -> i32 = "bsh_quit_seen";
-    fn g_background() = "bsh_background";
-    /// The output that waits, for the handlers of deadly signals.
-    fn g_waits(t: [u8]) = "bsh_waits";
-    fn g_refuse() = "bsh_refuse";
-    fn g_refused() -> i32 = "bsh_refused";
-    fn g_guard(on: i32) = "bsh_guard";
-    fn g_doomed() -> i32 = "bsh_doomed";
-    fn g_die(sig: i32) = "bsh_die";
-    fn g_wait(pid: i64, @ptr mut st: [i32], how: i32) -> i64 = "bsh_wait";
-    fn g_ignored(sig: i32) -> i32 = "bsh_ignored";
-    fn g_blocked(sig: i32) -> i32 = "bsh_blocked";
+    fn fn_signal() -> u64 = "bsh_fn_signal";
+    fn fn_fatal() -> u64 = "bsh_fn_fatal";
+    fn fn_quit() -> u64 = "bsh_fn_quit";
+    fn fn_restorer() -> u64 = "bsh_fn_restorer";
     fn g_spawn(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64], ops: [i32], flags: i32, group: i32, tty: i32) -> i64 = "bsh_spawn";
-    fn g_start(@ptr path: [u8], @ptr argv: [u64], @ptr envp: [u64], ops: [i32], flags: i32, group: i32, tty: i32, @ptr head: [u8], @ptr zero: [u8]) -> i64 = "bsh_start";
-    fn g_fork() -> i64 = "bsh_fork";
-    /// How many shells stand between this process and the first one.
-    fn g_copies() -> i32 = "bsh_copies";
-    fn g_environ(mut out: [u8]) -> u64 = "bsh_environ";
-    fn g_args(mut out: [u8]) -> u64 = "bsh_args";
+    fn clone_seat(seat: u64, top: u64) -> i64 = "bsh_clone_seat";
     fn g_regex(@ptr pat: [u8], @ptr text: [u8], how: i32, mut at: [i32]) -> i32 = "bsh_regex";
     fn g_float(mut out: [u8], @ptr fmt: [u8], @ptr num: [u8], width: i32, prec: i32, @ptr mut bad: [i32]) -> i64 = "bsh_float";
-    fn g_strftime(mut out: [u8], @ptr fmt: [u8], t: i64) -> i64 = "bsh_strftime";
-    fn g_tz(@ptr v: Option<[u8]>) = "bsh_set_tz";
-    fn g_user(@ptr name: [u8], mut out: [u8], what: i32) -> i64 = "bsh_user";
-    fn g_times(@ptr mut t: [i64]) = "bsh_times";
-    fn g_limit(what: i32, hard: i32, value: i64, set: i32) -> i64 = "bsh_limit";
+    fn g_float_hex(@ptr num: [u8], @ptr mut neg: [i32], @ptr mut exp: [i32], @ptr mut mant: [u64], @ptr mut bad: [i32]) -> i32 = "bsh_float_hex";
+    fn state() -> u64 = "bsh_state";
+    fn ld64(p: u64) -> u64 = "bsh_ld64";
+    fn st64(p: u64, v: u64) = "bsh_st64";
+    fn ld32(p: u64) -> i32 = "bsh_ld32";
+    fn st32(p: u64, v: i32) = "bsh_st32";
+    fn ld8(p: u64) -> u8 = "bsh_ld8";
+    fn st8(p: u64, v: u8) = "bsh_st8";
+    fn vld64(p: u64) -> u64 = "bsh_vld64";
+    fn vst64(p: u64, v: u64) = "bsh_vst64";
+    fn vld32(p: u64) -> i32 = "bsh_vld32";
+    fn vst32(p: u64, v: i32) = "bsh_vst32";
+    fn c_setenv(@ptr name: [u8], @ptr val: [u8], over: i32) -> i32 = "setenv";
+    fn c_unsetenv(@ptr name: [u8]) -> i32 = "unsetenv";
+    fn c_tzset() = "tzset";
+    fn c_localtime_r(@ptr t: [i64], @ptr mut tm: [i64]) -> u64 = "localtime_r";
+    fn c_strftime(mut out: [u8], @ptr fmt: [u8], @ptr tm: [i64]) -> u64 = "strftime";
+    fn c_getpwnam(@ptr name: [u8]) -> u64 = "getpwnam";
+    fn c_getpwuid(uid: u32) -> u64 = "getpwuid";
+    fn c_fork() -> i32 = "fork";
+    fn c_errno_loc() -> u64 = "__errno_location";
     /// Copies nothing and answers the address, which is how C sees a buffer.
     fn g_addr(@ptr mut dst: [u8], @ptr src: [u8], n: u64) -> u64 = "memmove";
 }
@@ -67,15 +71,17 @@ pub shareable extern service Mem {
     fn first() -> u64 = "bsh_first";
     fn ld64(p: u64) -> u64 = "bsh_ld64";
     fn st64(p: u64, v: u64) = "bsh_st64";
+    fn st32(p: u64, v: i32) = "bsh_st32";
     fn copy(d: u64, s: u64, n: u64) = "bsh_copy";
     fn fill(d: u64, c: u8, n: u64) = "bsh_fill";
-    fn set_errno(e: i32) = "bsh_set_errno";
     fn ld8(p: u64) -> u8 = "bsh_ld8";
     fn ring() -> u64 = "bsh_ring";
-    fn broken(what: i32) = "bsh_broken";
-    fn map(n: u64) -> u64 = "bsh_map";
-    fn unmap(p: u64, n: u64) = "bsh_unmap";
-    fn remap(p: u64, old: u64, n: u64) -> u64 = "bsh_remap";
+    fn errno_loc() -> u64 = "__errno_location";
+    fn abort() = "abort";
+    fn sc2(n: i64, a: i64, b: i64) -> i64 = "bsh_sys";
+    fn sc5(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 = "bsh_sys";
+    fn sc6(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 = "bsh_sys";
+    fn sc_write(n: i64, fd: i64, b: [u8]) -> i64 = "bsh_sys";
 }
 
 pub const SYS_READ: i64 = 0
@@ -136,7 +142,7 @@ pub fn open_from(base: i64, p: [u8], flags: i64) -> i64 needs { Sys } {
     let c = cpath(p)
     loop {
         let r = Sys.sc_at(SYS_OPENAT, base, c.view_of(), flags | O_CLOEXEC, 0x1b6)
-        if r != -4 || Sys.g_pending() != 0 { break r }
+        if r != -4 || sig_pending() != 0 { break r }
         continue()
     }
 }
@@ -150,7 +156,7 @@ pub fn write_all(fd: i64, d: [u8]) -> i64 needs { Sys } {
         let n = Sys.sc_write(SYS_WRITE, fd, d[at..])
         if n < 0 {
             if n == -4 {
-                if Sys.g_doomed() != 0 { return 0 }
+                if sig_doomed() != 0 { return 0 }
                 continue
             }
             return n
@@ -171,7 +177,7 @@ pub fn read_more(fd: i64, mut b: std.bytes.Bytes, most: u64) -> i64 needs { Sys 
         let _ = Sys.sc3(SYS_FCNTL, fd, 1031, 1 << 20)
     }
     if at > LONG_READ && max == 65536 { max = 262144 }
-    if at <= LONG_READ && at + max > LONG_READ && Sys.g_limit(9, 0, 0, 0) == -1 {
+    if at <= LONG_READ && at + max > LONG_READ && rlimit_op(9, 0, 0, 0) == -1 {
         // Growing means being there twice for a moment. Room that nobody has written to takes no memory, so a long text
         // gets a lot of it at once, unless memory is limited.
         b.reserve(4 << 20)
@@ -179,7 +185,7 @@ pub fn read_more(fd: i64, mut b: std.bytes.Bytes, most: u64) -> i64 needs { Sys 
     b.resize(at + max, 0)
     let n = loop {
         let r = Sys.sc_read(SYS_READ, fd, mut b.slice_mut(at, at + max))
-        if r != -4 || Sys.g_doomed() != 0 { break r }
+        if r != -4 || sig_doomed() != 0 { break r }
         continue()
     }
     b.truncate(if n > 0 { at + n.to_u64() } else { at })

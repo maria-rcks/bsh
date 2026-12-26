@@ -2,5 +2,5 @@
 Package {
     name: "bsh"
     entry: "bsh.main"
-    ffi: Ffi { symbols: ["bsh_*", "memmove"] }
+    ffi: Ffi { symbols: ["bsh_*", "memmove", "setenv", "unsetenv", "tzset", "localtime_r", "strftime", "getpwnam", "getpwuid", "fork", "__errno_location", "abort"] }
 }

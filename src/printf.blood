@@ -375,7 +375,7 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                     tf.push_byte(0)
                     let x = std.bytes.Bytes.zeroed(1024)
                     use_tz(mut sh)
-                    let n = Sys.g_strftime(mut x.slice_mut(0, 128), tf.view_of(), v)
+                    let n = fmt_time(mut x.slice_mut(0, 128), tf.view_of(), v)
                     put_text(mut o, f, x.view_of()[0..n.to_u64()])
                     i = e + 1
                 }
@@ -423,17 +423,30 @@ priv fn put_float(mut sh: Sh, mut p: Printer, mut o: std.bytes.Bytes, f: Spec, c
     c.push_byte(0)
     let bad: [i32; 1] = [0]
     let z = cpath(t)
-    let x = std.bytes.Bytes.zeroed(512)
-    let n = Sys.g_float(mut x.slice_mut(0, 512), c.view_of(), z.view_of(), f.width.to_i32(), f.prec.to_i32(), mut bad)
-    if n > 512 {
-        x.resize(n.to_u64() + 1, 0)
-        n = Sys.g_float(mut x.slice_mut(0, n.to_u64() + 1), c.view_of(), z.view_of(), f.width.to_i32(), f.prec.to_i32(), mut bad)
+    let r = std.bytes.Bytes.new()
+    let hex_done = false
+    if conv == 'a' || conv == 'A' {
+        let neg: [i32; 1] = [0]
+        let exp: [i32; 1] = [0]
+        let mant: [u64; 1] = [0]
+        if Sys.g_float_hex(z.view_of(), mut neg, mut exp, mut mant, mut bad) != 0 {
+            r = fmt_hex_float(f, conv == 'A', neg[0] != 0, exp[0], mant[0])
+            hex_done = true
+        }
+    }
+    if !hex_done {
+        let x = std.bytes.Bytes.zeroed(512)
+        let n = Sys.g_float(mut x.slice_mut(0, 512), c.view_of(), z.view_of(), f.width.to_i32(), f.prec.to_i32(), mut bad)
+        if n > 512 {
+            x.resize(n.to_u64() + 1, 0)
+            n = Sys.g_float(mut x.slice_mut(0, n.to_u64() + 1), c.view_of(), z.view_of(), f.width.to_i32(), f.prec.to_i32(), mut bad)
+        }
+        r = bytes_of(x.view_of()[0..n.to_u64()])
     }
     if bad[0] == 1 || bad[0] == 2 {
         complain_at(mut sh, "printf", t, ": invalid number")
         p.bad = true
     }
-    let r = bytes_of(x.view_of()[0..n.to_u64()])
     if f.group && (conv == 'f' || conv == 'F' || conv == 'g' || conv == 'G') {
         // The commas go into the digits in front of the point, and take the place of blanks.
         let a: u64 = 0
@@ -464,11 +477,11 @@ priv fn put_float(mut sh: Sh, mut p: Printer, mut o: std.bytes.Bytes, f: Spec, c
 pub fn use_tz(mut sh: Sh) needs { Sys } {
     // Only an exported one counts.
     let v = sh.vars[V_TZ.to_u64()].val
-    if v.tag == TAG_UNSET || (sh.vars[V_TZ.to_u64()].flags & F_EXPORT) == 0 { Sys.g_tz(.None) } else {
+    if v.tag == TAG_UNSET || (sh.vars[V_TZ.to_u64()].flags & F_EXPORT) == 0 { set_tz(.None) } else {
         let b = std.bytes.Bytes.new()
         push_val(mut b, sh.heap, v)
         b.push_byte(0)
-        Sys.g_tz(.Some(b.view_of()))
+        set_tz(.Some(b.view_of()))
     }
 }
 
@@ -551,4 +564,62 @@ pub fn join_bytes(a: [u8], b: [u8]) -> std.bytes.Bytes {
     let o = bytes_of(a)
     o.push_bytes(b)
     o
+}
+
+/// Formats a finite `long double` for `%La`/`%LA` the way glibc writes it: the first hex digit holds the top four bits.
+@overflow(wrap)
+priv fn fmt_hex_float(f: Spec, up: bool, neg: bool, e_in: i32, m_in: u64) -> std.bytes.Bytes {
+    let e = e_in
+    let m = m_in
+    let prec = f.prec.to_i32()
+    let n: i32 = 15
+    if prec >= 0 && prec < 15 {
+        let drop = ((15 - prec) * 4).to_u64()
+        let rest = m << (64 - drop)
+        let half: u64 = 1u64 << 63
+        m = m >> drop
+        if rest > half || (rest == half && (m & 1) != 0) {
+            m += 1
+            if (m >> (4 * (prec + 1)).to_u64()) != 0 {
+                m = m >> 4
+                e += 4
+            }
+        }
+        m = m << drop
+        n = prec
+    }
+    let hex = if up { b"0123456789ABCDEF" } else { b"0123456789abcdef" }
+    let d: [u8; 16] = [0; 16]
+    for i in 0..16 { d[i] = hex[(m >> (60 - 4 * i)) & 15] }
+    if prec < 0 {
+        while n > 0 && d[n.to_u64()] == '0' { n -= 1 }
+    }
+    let pad = if prec > 15 { prec - 15 } else { 0 }
+    let tail = std.bytes.Bytes.new()
+    tail.push_byte(if up { 'P' } else { 'p' })
+    if e >= 0 { tail.push_byte('+') }
+    tail.push_i64(e.to_i64())
+    let has_sign = neg || f.plus || f.space
+    let has_dot = n > 0 || pad > 0 || f.alt
+    let len = (if has_sign { 1i64 } else { 0 }) + 3 + (if has_dot { 1 } else { 0 }) + n.to_i64() + pad.to_i64() + tail.len().to_i64()
+    let gap = if f.width > len { f.width - len } else { 0 }
+    let out = std.bytes.Bytes.with_capacity((len + gap).to_u64())
+    if !f.left && !f.zero {
+        for _ in 0..gap { out.push_byte(' ') }
+    }
+    if has_sign { out.push_byte(if neg { '-' } else if f.plus { '+' } else { ' ' }) }
+    out.push_byte('0')
+    out.push_byte(if up { 'X' } else { 'x' })
+    if !f.left && f.zero {
+        for _ in 0..gap { out.push_byte('0') }
+    }
+    out.push_byte(d[0])
+    if has_dot { out.push_byte('.') }
+    for i in 1..(n.to_u64() + 1) { out.push_byte(d[i]) }
+    for _ in 0..pad.to_u64() { out.push_byte('0') }
+    out.push_bytes(tail)
+    if f.left {
+        for _ in 0..gap { out.push_byte(' ') }
+    }
+    out
 }

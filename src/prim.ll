@@ -18,26 +18,52 @@ define void @bsh_st64(i64 %p, i64 %v) #0 {
   store i64 %v, ptr %q, align 8
   ret void
 }
+@bsh_state_mem = global [66560 x i8] zeroinitializer, align 64
+define i64 @bsh_state() #0 { ret i64 ptrtoint (ptr @bsh_state_mem to i64) }
 define i8 @bsh_ld8(i64 %p) #0 {
   %q = inttoptr i64 %p to ptr
   %v = load i8, ptr %q, align 1
   ret i8 %v
 }
+define void @bsh_st8(i64 %p, i8 %v) #0 {
+  %q = inttoptr i64 %p to ptr
+  store i8 %v, ptr %q, align 1
+  ret void
+}
+define i32 @bsh_ld32(i64 %p) #0 {
+  %q = inttoptr i64 %p to ptr
+  %v = load i32, ptr %q, align 4
+  ret i32 %v
+}
+define void @bsh_st32(i64 %p, i32 %v) #0 {
+  %q = inttoptr i64 %p to ptr
+  store i32 %v, ptr %q, align 4
+  ret void
+}
+define i64 @bsh_vld64(i64 %p) #0 {
+  %q = inttoptr i64 %p to ptr
+  %v = load volatile i64, ptr %q, align 8
+  ret i64 %v
+}
+define void @bsh_vst64(i64 %p, i64 %v) #0 {
+  %q = inttoptr i64 %p to ptr
+  store volatile i64 %v, ptr %q, align 8
+  ret void
+}
+define i32 @bsh_vld32(i64 %p) #0 {
+  %q = inttoptr i64 %p to ptr
+  %v = load volatile i32, ptr %q, align 4
+  ret i32 %v
+}
+define void @bsh_vst32(i64 %p, i32 %v) #0 {
+  %q = inttoptr i64 %p to ptr
+  store volatile i32 %v, ptr %q, align 4
+  ret void
+}
 ; For the checked heap: the blocks that wait, and the end when one is damaged. 1 no block, 2 freed twice, 3 its words
 ; are damaged, 4 written beyond its end, 5 to 7 written after it was freed.
 @bsh_waiting = internal global [8208 x i8] zeroinitializer, align 64
 define i64 @bsh_ring() #0 { ret i64 ptrtoint (ptr @bsh_waiting to i64) }
-@bsh_words = internal global [22 x i8] c"bsh: heap damaged, 0\0A\00", align 1
-declare void @abort()
-define void @bsh_broken(i32 %w) noinline nounwind {
-  %c = trunc i32 %w to i8
-  %d = add i8 %c, 48
-  %p = getelementptr i8, ptr @bsh_words, i64 19
-  store i8 %d, ptr %p, align 1
-  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 2, i64 ptrtoint (ptr @bsh_words to i64), i64 21)
-  call void @abort()
-  unreachable
-}
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 define void @bsh_copy(i64 %d, i64 %s, i64 %n) #0 {
@@ -51,35 +77,17 @@ define void @bsh_fill(i64 %d, i8 %c, i64 %n) #0 {
   call void @llvm.memset.p0.i64(ptr %a, i8 %c, i64 %n, i1 false)
   ret void
 }
-declare ptr @__errno_location()
-define void @bsh_set_errno(i32 %e) #0 {
-  %p = call ptr @__errno_location()
-  store i32 %e, ptr %p, align 4
-  ret void
+declare void @bsh_on_signal(i32)
+declare void @bsh_on_fatal(i32)
+declare void @bsh_on_quit(i32)
+define i64 @bsh_fn_signal() #0 { ret i64 ptrtoint (ptr @bsh_on_signal to i64) }
+define i64 @bsh_fn_fatal() #0 { ret i64 ptrtoint (ptr @bsh_on_fatal to i64) }
+define i64 @bsh_fn_quit() #0 { ret i64 ptrtoint (ptr @bsh_on_quit to i64) }
+define void @bsh_sigreturn() naked nounwind {
+  call void asm sideeffect "mov $$15, %eax\0Asyscall", ""()
+  unreachable
 }
-; mmap, munmap and mremap as the kernel has them. 0 when there is no memory.
-define i64 @bsh_map(i64 %n) #0 {
-  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 9, i64 0, i64 %n, i64 3, i64 34, i64 -1, i64 0)
-  %e = icmp ugt i64 %r, -4096
-  %v = select i1 %e, i64 0, i64 %r
-  ret i64 %v
-}
-define void @bsh_unmap(i64 %p, i64 %n) #0 {
-  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 11, i64 %p, i64 %n)
-  ret void
-}
-define i64 @bsh_remap(i64 %p, i64 %o, i64 %n) #0 {
-  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 25, i64 %p, i64 %o, i64 %n, i64 1)
-  %e = icmp ugt i64 %r, -4096
-  %v = select i1 %e, i64 0, i64 %r
-  ret i64 %v
-}
-; How often this process has been copied, counted by `bsh_fork` in glue.c.
-@bsh_copied = external global i32, align 4
-define i32 @bsh_copies() #0 {
-  %n = load i32, ptr @bsh_copied, align 4
-  ret i32 %n
-}
+define i64 @bsh_fn_restorer() #0 { ret i64 ptrtoint (ptr @bsh_sigreturn to i64) }
 attributes #0 = { alwaysinline nounwind }
 
 ; The C library's names. Whoever asks for memory in this program, Blood's runtime or the C library, asks alloc.blood.
@@ -113,17 +121,13 @@ define i64 @malloc_usable_size(ptr %p) #1 {
   %n = tail call i64 @bsh_usable(ptr %p)
   ret i64 %n
 }
+declare ptr @bsh_aligned_alloc(i64, i64)
 define ptr @aligned_alloc(i64 %a, i64 %n) #1 {
-  %o = alloca ptr, align 8
-  store ptr null, ptr %o, align 8
-  %s = icmp ult i64 %a, 8
-  %b = select i1 %s, i64 8, i64 %a
-  %e = call i32 @bsh_memalign(ptr %o, i64 %b, i64 %n)
-  %p = load ptr, ptr %o, align 8
+  %p = tail call ptr @bsh_aligned_alloc(i64 %a, i64 %n)
   ret ptr %p
 }
 define ptr @memalign(i64 %a, i64 %n) #1 {
-  %p = tail call ptr @aligned_alloc(i64 %a, i64 %n)
+  %p = tail call ptr @bsh_aligned_alloc(i64 %a, i64 %n)
   ret ptr %p
 }
 attributes #1 = { nounwind "no-builtins" }

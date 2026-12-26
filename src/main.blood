@@ -616,9 +616,9 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
 /// Takes the environment over.
 priv fn import(mut sh: Sh) needs { Sys } {
     let b = std.bytes.Bytes.new()
-    let n = Sys.g_environ(mut b.slice_mut(0, 0))
+    let n = read_environ(mut b.slice_mut(0, 0))
     b.resize(n + 1, 0)
-    let _ = Sys.g_environ(mut b.slice_mut(0, n))
+    let _ = read_environ(mut b.slice_mut(0, n))
     let i: u64 = 0
     while i < n {
         let e = std.bytes.find_byte(b, i, n, 0)
@@ -740,15 +740,16 @@ priv fn prepare(mut sh: Sh) needs { Sys } {
 pub fn main() -> u8 needs { std.os.Libc } {
     provide { Mem } { keep_heap() }
     provide { Sys } {
+        init_signals()
         let sh = new_shell()
         reserve_names(mut sh.c)
         name_specials(mut sh.c)
         name_builtins(mut sh.c)
         grow_vars(mut sh)
         let b = std.bytes.Bytes.new()
-        let n = Sys.g_args(mut b.slice_mut(0, 0))
+        let n = read_args(mut b.slice_mut(0, 0))
         b.resize(n, 0)
-        let _ = Sys.g_args(mut b.slice_mut(0, n))
+        let _ = read_args(mut b.slice_mut(0, n))
         let words: Vec<std.bytes.Bytes> = []
         let i: u64 = 0
         while i < n {
@@ -766,7 +767,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             base = bytes_of(base.view_of()[1..])
         }
         prepare(mut sh)
-        Sys.g_own_quit(1)
+        sig_own_quit(1)
         if std.bytes.eq(base, b"sh") {
             sh.o.posix = true
             sh.o.inherit = true

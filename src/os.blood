@@ -1,0 +1,207 @@
+/// OS and libc bridges written in Blood, using shared BSS state in `prim.ll`.
+namespace bsh
+
+// Shared BSS state offsets (see @bsh_state_mem in prim.ll).
+pub const ST_ARGC: u64 = 0
+pub const ST_ARGV: u64 = 8
+pub const ST_ENVP: u64 = 16
+pub const ST_STACK_FROM: u64 = 24
+pub const ST_SHARED: u64 = 32
+pub const ST_COPIED: u64 = 40
+pub const ST_HOME: u64 = 48
+pub const ST_ANY: u64 = 56
+pub const ST_GUARD: u64 = 64
+pub const ST_INT_ASKED: u64 = 72
+pub const ST_DOOM: u64 = 80
+pub const ST_WAITING: u64 = 88
+pub const ST_INT_SEEN: u64 = 96
+pub const ST_NWAITS: u64 = 104
+pub const ST_ARMED: u64 = 112
+pub const ST_GUARDED: u64 = 120
+pub const ST_BARE: u64 = 128
+pub const ST_QUIT_OWN: u64 = 136
+pub const ST_INT_OWN: u64 = 144
+pub const ST_QUIT_SEEN: u64 = 152
+pub const ST_HANDED: u64 = 160
+pub const ST_SEAT_OFF: u64 = 168
+pub const ST_SEATS: u64 = 176
+pub const ST_GOT: u64 = 512
+pub const ST_WAITS: u64 = 1024
+
+pub const SYS_MMAP: i64 = 9
+pub const SYS_MPROTECT: i64 = 10
+pub const SYS_MUNMAP: i64 = 11
+pub const SYS_RT_SIGACTION: i64 = 13
+pub const SYS_RT_SIGPROCMASK: i64 = 14
+pub const SYS_GETRLIMIT: i64 = 97
+pub const SYS_GETRUSAGE: i64 = 98
+pub const SYS_SETRLIMIT: i64 = 160
+
+/// User, system, children user and system time in microseconds, then the wall clock.
+pub fn get_times(mut t: [i64]) needs { Sys } {
+    let a: [i64; 18] = [0; 18]
+    let b: [i64; 18] = [0; 18]
+    let _ = Sys.sc_fstat(SYS_GETRUSAGE, 0, mut a)
+    let _ = Sys.sc_fstat(SYS_GETRUSAGE, -1, mut b)
+    t[0] = a[0] * 1000000 + a[1]
+    t[1] = a[2] * 1000000 + a[3]
+    t[2] = b[0] * 1000000 + b[1]
+    t[3] = b[2] * 1000000 + b[3]
+    t[4] = now_us()
+}
+
+/// Whether signal `s` is currently blocked in the process signal mask.
+@overflow(wrap)
+pub fn sig_blocked(s: i32) -> i32 needs { Sys } {
+    let m: [u64; 1] = [0; 1]
+    let _ = Sys.sc_u64_out(SYS_RT_SIGPROCMASK, 0, 0, mut m, 8)
+    ((m[0] >> (s - 1).to_u64()) & 1).to_i32()
+}
+
+/// Restores default action for `s`, unblocks it, and sends it to this process.
+@overflow(wrap)
+pub fn die_signal(s: i32) needs { Sys } {
+    let act: [u64; 4] = [0; 4]
+    let _ = Sys.sc_sigact(SYS_RT_SIGACTION, s.to_i64(), act, 0, 8)
+    let one: [u64; 1] = [1u64 << (s - 1).to_u64()]
+    let _ = Sys.sc_sigmask_in(SYS_RT_SIGPROCMASK, 1, one, 0, 8)
+    let _ = Sys.sc2(SYS_KILL, Sys.sc0(SYS_GETPID), s.to_i64())
+}
+
+pub fn set_tz(v: Option<[u8]>) needs { Sys } {
+    match v {
+        .Some(s) => { let _ = Sys.c_setenv(b"TZ\0", s, 1) }
+        .None => { let _ = Sys.c_unsetenv(b"TZ\0") }
+    }
+    Sys.c_tzset()
+}
+
+pub fn fmt_time(mut out: [u8], fmt: [u8], t: i64) -> i64 needs { Sys } {
+    let tv: [i64; 1] = [t]
+    let tm: [i64; 8] = [0; 8]
+    Sys.c_tzset()
+    let _ = Sys.c_localtime_r(tv, mut tm)
+    Sys.c_strftime(mut out, fmt, tm).to_i64()
+}
+
+/// A home folder, name, or shell by user name; an empty name means the current user.
+/// what: 0 home, 1 name, 2 shell.
+pub fn get_user(name: [u8], mut out: [u8], what: i32) -> i64 needs { Sys } {
+    let p = if name.len() > 0 && name[0] != 0 { Sys.c_getpwnam(name) } else { Sys.c_getpwuid(Sys.sc0(SYS_GETUID).to_u32()) }
+    if p == 0 { return -1 }
+    let off: u64 = if what == 0 { 32 } else if what == 1 { 0 } else { 40 }
+    let s = Sys.ld64(p + off)
+    if s == 0 { return -1 }
+    let n: u64 = 0
+    while Sys.ld8(s + n) != 0 { n += 1 }
+    let k = if n > out.len() { out.len() } else { n }
+    for i in 0..k { out[i] = Sys.ld8(s + i) }
+    k.to_i64()
+}
+
+/// Under a memory limit the unused part of the 1 GiB stack would count too, so all but 8 MB goes.
+@overflow(wrap)
+priv fn trim_stack() needs { Sys } {
+    let st = Sys.state()
+    let from = Sys.ld64(st + ST_STACK_FROM)
+    if from == 0 { return }
+    let here: [u8; 1] = [0; 1]
+    let sp = Sys.g_addr(mut here, b"\0", 0)
+    let keep: u64 = 8u64 << 20
+    if sp <= keep { return }
+    let to = (sp - keep) & ~4095u64
+    if to <= from + 4096 { return }
+    let _ = Sys.sc2(SYS_MUNMAP, from.to_i64(), (to - from).to_i64())
+    let _ = Sys.sc3(SYS_MPROTECT, to.to_i64(), 4096, 0)
+    Sys.st64(st + ST_STACK_FROM, to)
+}
+
+/// Gets or sets a resource limit. Returns -2 if getrlimit fails, -1 for infinity, or -errno on setrlimit failure.
+pub fn rlimit_op(what: i32, hard: i32, value: i64, set: i32) -> i64 needs { Sys } {
+    let r: [i64; 2] = [0; 2]
+    if Sys.sc_fstat(SYS_GETRLIMIT, what.to_i64(), mut r) != 0 { return -2 }
+    if set != 0 && what == 9 && value >= 0 { trim_stack() }
+    if set == 0 {
+        let v = if hard != 0 { r[1] } else { r[0] }
+        return if v == -1 { -1 } else { v }
+    }
+    let v = if value < 0 { -1 } else { value }
+    if (hard & 1) != 0 { r[1] = v }
+    if (hard & 2) != 0 { r[0] = v }
+    let e = Sys.sc_fstat(SYS_SETRLIMIT, what.to_i64(), mut r)
+    if e < 0 { e } else { 0 }
+}
+
+priv fn copy_cstr(ptr: u64, mut out: [u8], at: u64) -> u64 needs { Sys } {
+    let len: u64 = 0
+    while Sys.ld8(ptr + len) != 0 { len += 1 }
+    let l = len + 1
+    if at + l <= out.len() {
+        for j in 0..l { out[at + j] = Sys.ld8(ptr + j) }
+    }
+    l
+}
+
+/// The environment as one block of NUL-ended strings; answers the length wanted.
+pub fn read_environ(mut out: [u8]) -> u64 needs { Sys } {
+    let envp = Sys.ld64(Sys.state() + ST_ENVP)
+    if envp == 0 { return 0 }
+    let n: u64 = 0
+    let i: u64 = 0
+    loop {
+        let p = Sys.ld64(envp + i * 8)
+        if p == 0 { break n }
+        n += copy_cstr(p, mut out, n)
+        i += 1
+    }
+}
+
+/// Command-line arguments as one block of NUL-ended strings; answers the length wanted.
+pub fn read_args(mut out: [u8]) -> u64 needs { Sys } {
+    let st = Sys.state()
+    let argc = Sys.ld64(st + ST_ARGC)
+    let argv = Sys.ld64(st + ST_ARGV)
+    if argv == 0 { return 0 }
+    let n: u64 = 0
+    for i in 0..argc {
+        let p = Sys.ld64(argv + i * 8)
+        if p != 0 { n += copy_cstr(p, mut out, n) }
+    }
+    n
+}
+
+/// Whether a subshell has met something that bsh cannot do yet.
+pub fn mark_refuse() needs { Sys } {
+    let sh = Sys.ld64(Sys.state() + ST_SHARED)
+    if sh != 0 { Sys.st32(sh, 1) }
+}
+
+pub fn take_refused() -> i32 needs { Sys } {
+    let sh = Sys.ld64(Sys.state() + ST_SHARED)
+    if sh == 0 { return 0 }
+    let r = Sys.ld32(sh)
+    if r != 0 { Sys.st32(sh, 0) }
+    r
+}
+
+/// How many shells stand between this process and the first one.
+pub fn fork_copies() -> i32 needs { Sys } {
+    Sys.ld64(Sys.state() + ST_COPIED).to_i32()
+}
+
+/// Forks the shell, ensuring the shared refusal page exists and resetting child state.
+@overflow(wrap)
+pub fn fork_shell() -> i64 needs { Sys } {
+    let st = Sys.state()
+    if Sys.ld64(st + ST_SHARED) == 0 {
+        let m = Sys.sc6(SYS_MMAP, 0, 4096, 3, 0x21, -1, 0)
+        if m.to_u64() <= (-4096i64).to_u64() { Sys.st64(st + ST_SHARED, m.to_u64()) }
+    }
+    let p = Sys.c_fork()
+    if p == 0 {
+        Sys.st64(st + ST_COPIED, Sys.ld64(st + ST_COPIED) + 1)
+        sig_forked()
+    }
+    if p < 0 { return -Sys.ld32(Sys.c_errno_loc()).to_i64() }
+    p.to_i64()
+}
