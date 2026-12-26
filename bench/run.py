@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run.py DIR [--bsh FILE] [--rows REGEX] [--shells a,b] [--rounds N] [--json FILE] [--commit ID]
+"""run.py DIR [--bsh FILE] [--rows REGEX] [--shells a,b] [--rounds N] [--json FILE] [--commit ID] [--reverse]
 
 Runs every row of rows.txt in every shell, in turn on the same machine, and prints the medians. bash's output is the
 measure: a shell that prints anything else in a row gets no time there. With --rows and a FILE that exists, only those
@@ -7,6 +7,7 @@ rows are replaced in it. setup.py DIR comes first."""
 import argparse, hashlib, json, os, platform, re, shutil, signal, statistics as st, subprocess, sys, time
 
 A = argparse.ArgumentParser(); A.add_argument('dir'); A.add_argument('--bsh'); A.add_argument('--rows', default=''); A.add_argument('--shells')
+A.add_argument('--reverse', action='store_true', help='reverse timed rounds while keeping bash first for validation')
 A.add_argument('--rounds', type=int, default=7); A.add_argument('--json'); A.add_argument('--commit', default=''); A = A.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__)); W = os.path.abspath(A.dir); D = W + '/data'; S = W + '/src'; T = W + '/work'
 os.makedirs(T + '/bin', exist_ok=True)
@@ -72,7 +73,8 @@ def measure(r):
     want = None; res = {}
     for n in range(-1, A.rounds):  # the first round warms up and checks the answers
         if n >= 3 and res and max(q['first'] for q in res.values()) > 1.5 and r['mode'] == 'real': break  # three rounds of several seconds are enough
-        for k in SHELLS if n < 0 else list(res):
+        order = SHELLS if n < 0 else (reversed(res) if A.reverse else list(res))
+        for k in order:
             cs = cases(r, k); reps = 1
             if n >= 0 and len(cs) == 1 and res[k]['first'] < 0.004: reps = 15
             t = 0; outs = []

@@ -5,18 +5,18 @@
 
 A shell that runs bash scripts, written in [Blood](https://blood-lang.org). The goal is to run every script that bash runs, with the same output, and to beat every other shell at it. Early work: do not rely on it.
 
-## Performance on the earlier build
+## Performance
 
 <!-- numbers -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="Start and print a word: bsh 0.3 ms, BusyBox 0.4 ms, dash 0.4 ms, mksh 0.6 ms, ksh93 0.7 ms, yash 0.7 ms, bash 0.8 ms, zsh 0.9 ms. Count to 30,000: bsh 5.6 ms, dash 20 ms, ksh93 25 ms, BusyBox 29 ms, mksh 42 ms, zsh 49 ms, bash 59 ms, yash 78 ms. Read 20,000 lines: bsh 6.4 ms, ksh93 19 ms, bash 59 ms, yash 70 ms, dash 132 ms, mksh 152 ms, zsh 154 ms, BusyBox 252 ms. List decoders with ffmpeg&#x27;s configure: bsh 24 ms, BusyBox 35 ms, ksh93 36 ms, dash 38 ms, yash 46 ms, bash 57 ms, zsh 60 ms, mksh 74 ms. Run 500 programs: bsh 150 ms, dash 155 ms, ksh93 159 ms, BusyBox 186 ms, yash 213 ms, bash 230 ms, mksh 234 ms, zsh 279 ms. Call cat, grep, sed and others: BusyBox 38 ms, bsh 74 ms, dash 74 ms, ksh93 82 ms, yash 89 ms, mksh 93 ms, bash 101 ms, zsh 103 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="Start and print a word: bsh 1.2 ms, dash 1.4 ms, BusyBox 1.4 ms, bash 2.6 ms. Count to 30,000: bsh 7.6 ms, dash 42 ms, BusyBox 49 ms, bash 96 ms. Read 20,000 lines: bsh 6.7 ms, bash 73 ms, dash 140 ms, BusyBox 229 ms. List decoders with ffmpeg&#x27;s configure: bsh 37 ms, BusyBox 48 ms, dash 58 ms, bash 85 ms. Run 500 programs: bsh 172 ms, dash 183 ms, BusyBox 226 ms, bash 264 ms. Call cat, grep, sed and others: BusyBox 50 ms, dash 96 ms, bsh 99 ms, bash 126 ms." width="760">
 </picture>
 
-Best of twelve shells in 52 of 69 tests, tied in 6, behind in 11. bsh is behind where scripts call many small tools, which BusyBox has built in, in loading large files of functions, and in size, for example. A shell only counts in a test if it prints exactly what bash prints.
+In the four-shell run, bsh led 59 of 69 tests, tied 3 and lost 7. Against GNU bash alone, bsh won 68 tests. Its stripped binary was larger at 1,724 KB against 1,412 KB. BusyBox ash led several scripts that invoke small tools it has built in.
 <!-- /numbers -->
 
-[All tests](docs/numbers.md)
+[Four-shell results](docs/numbers.md) · [Earlier twelve-shell results](https://github.com/maria-rcks/bsh/blob/0475ef1f06a40e20ea0844d90365f49cac48b714/docs/numbers.md)
 
 ## How close to bash
 

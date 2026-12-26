@@ -16,6 +16,7 @@ import races
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 A, B = (json.load(open(f)) for f in sys.argv[1:3])
 NAMES = ['bsh', 'bash', 'dash', 'ash', 'mksh', 'ksh93', 'zsh', 'yash', 'osh', 'brush', 'fish', 'nu']
+NAMES = [k for k in NAMES if any(k in r['shells'] for r in A['rows'])]
 CALLED = {'ash': 'BusyBox ash', 'osh': 'Oils', 'nu': 'nushell'}
 # The picture in the README: tests that people know from daily use. At least one that bsh loses, if there is one.
 SHOWN = [('start-up', 'one builtin', 'Start and print a word'), ('loops', 'while with', 'Count to 30,000'), ('reading', 'while read -r', 'Read 20,000 lines'),
@@ -56,7 +57,7 @@ for r in A['rows']:
     rows.append({**r, 'noise': noise, 'verdict': verdict, 'against': against, 'best': best})
 
 total = len(rows)
-line = f"Best of twelve shells in {count['won']} of {total} tests, tied in {count['level']}, behind in {count['lost']}."
+line = f"Best of {len(NAMES)} shells in {count['won']} of {total} tests, tied in {count['level']}, behind in {count['lost']}."
 
 
 def cell(r, k):
@@ -93,7 +94,8 @@ On Ubuntu 24.04, with nothing else running:
 sudo apt-get install dash busybox-static mksh ksh yash zsh git make gcc perl
 bench/shells.sh ~/opt; export PATH=~/opt/bin:$PATH
 python3 bench/setup.py ~/work
-python3 bench/run.py ~/work --bsh ./bsh --json one.json; python3 bench/run.py ~/work --bsh ./bsh --json two.json
+python3 bench/run.py ~/work --bsh ./bsh --json one.json
+python3 bench/run.py ~/work --bsh ./bsh --reverse --json two.json
 python3 bench/readme.py two.json one.json
 ```
 """)
@@ -118,7 +120,7 @@ block = f"""<picture>
   <img src="docs/numbers-light.svg" alt="{html.escape(races.words(tests))}" width="760">
 </picture>
 
-{line} bsh is behind where scripts call many small tools, which BusyBox has built in, in loading large files of functions, and in size, for example. A shell only counts in a test if it prints exactly what bash prints.
+{line} A shell only counts in a test if it prints exactly what bash prints.
 """
 s = re.sub(r'(<!-- numbers -->\n).*?(<!-- /numbers -->)', lambda m: m[1] + block + m[2], s, flags=re.S)
 open(p, 'w').write(s)
