@@ -95,6 +95,9 @@ pub fn sync_in(mut sh: Sh) needs { Sys } {
 
 // Redirections
 
+// Distinguish an open error from an ambiguous name in $(<file).
+const OPEN_FAILED: i64 = -1001
+
 /// Opens what a redirection names. Answers the descriptor, or a negative number after the message.
 /// `ends` says where descriptors 0, 1 and 2 lead for this redirection, which may be elsewhere than for the process.
 priv fn open_target(mut sh: Sh, r: u32, ends: Ends) -> i64 needs { Sys } {
@@ -177,7 +180,7 @@ priv fn open_target(mut sh: Sh, r: u32, ends: Ends) -> i64 needs { Sys } {
         name.push_str(": ")
         name.push_str(if fd == -17 { "cannot overwrite existing file" } else { error_text(-fd) })
         complain(mut sh, name)
-        return -1
+        return OPEN_FAILED
     }
     fd
 }
@@ -1070,6 +1073,12 @@ priv fn gather_output(mut sh: Sh, body: u32, first: u32, late: u32) -> bool need
         sh.subst_status = true
         if f < 0 {
             sh.status = 1
+            // Bash opens this file in the expanding shell. Under -e an open error ends it
+            // before the assignment or redirections, even when the command is being tested.
+            if f == OPEN_FAILED && sh.o.errexit && !sh.interactive && sh.jump == 0 {
+                if ends_here(sh) && !sh.gathers { leave_shell(mut sh, 1) }
+                sh.jump = J_EXIT
+            }
             return false
         }
         let at = sh.tmp.len()

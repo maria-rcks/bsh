@@ -111,3 +111,45 @@ pwd -LP
 echo "$PWD"
 pwd -L
 cd .. && echo "$PWD" "$OLDPWD"
+### file substitution under errexit stops before opening the report
+set -eo pipefail
+printf 'previous\n' >report
+printf '%s\n' "$(<missing)" >report
+echo published >success
+### file substitution under errexit stops inside a conditional
+set -e
+rev=previous
+trap 'echo "exit $? $rev"' EXIT
+trap 'echo err' ERR
+if rev=$(<missing) 2>errors; then echo "$rev"; else echo fallback; fi
+echo continued
+### file substitution under errexit stops before the fallback
+set -e
+echo text >file
+rev=$(<file/child) || echo recovered
+echo continued
+### file substitution under errexit in a pipeline
+set -eo pipefail
+if printf '%s\n' "$(<missing)" | /bin/cat >report; then
+    echo published >success
+else
+    echo "$? ${PIPESTATUS[*]}"
+fi
+echo continued
+### file substitution under errexit only stops the subshell doing the expansion
+set -e
+if (rev=$(<missing); echo published >success); then echo yes; else echo "failed $?"; fi
+echo continued
+### file substitution without errexit can be handled
+if rev=$(<missing); then echo yes; else echo "failed $?"; fi
+echo "[$rev]"
+### file substitution under errexit distinguishes an ambiguous redirect
+set -e
+files='one two'
+rev=$(<$files) || echo "failed $?"
+echo continued
+### file substitution under errexit reads a valid file
+set -e
+printf 'current\n\n' >'revision file'
+rev=$(<'revision file') || exit 9
+printf '%s\n' "$rev" >report
