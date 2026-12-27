@@ -90,7 +90,7 @@ Where bsh is different:
 - `ulimit -t` and other limits that count for a process: a `$( )` that runs into one ends alone in bash. In bsh it has no process of its own, so the shell ends with it.
 - `a[a[a[..` a hundred thousand deep doesn't end; bash gives up with an error.
 - In scripts, bsh follows Bash 5.2.37 for background jobs ended by SIGINT, SIGPIPE or SIGTERM. Even with `set -m`, the shell keeps their status for `wait -n` or `jobs` without printing a notice. Bash 5.2.21 reported termination with `set -m` in the earlier comparison.
-- Without job control, `wait %-` can select a running job instead of the previous job if the previous one has already ended. Use `wait "$pid"` with the PID saved from `$!` to select a specific worker.
+- With only one background job that exits immediately, `wait %-` can still differ. For `(exit 4) & /bin/sleep .04; wait %-`, Bash 5.2.37 reported no such job and returned 127 in the focused check. bsh returned 4. Use `wait "$pid"` with the PID saved from `$!` to select a specific worker.
 - The ERR trap inside `! eval ..`, which bash runs, and `$?` in the DEBUG trap inside `eval` and sourced files.
 - Several rounds of `x=1` in front of a function, `eval` or `unset` with `export`, `local` and `declare -g` in between: in about one of 300 random sequences another of the hidden values comes to light, or programs see it when they shouldn't.
 - When a `coproc` has ended, bash takes away `COPROC` and with it what nobody has read yet. bsh keeps both.
@@ -136,6 +136,14 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 ## Measured
 
 [docs/numbers.md](docs/numbers.md) has every test, every shell, the machine, the noise and the commands to repeat it.
+
+### Waiting for background workers
+
+On `abac283`, a script started a worker pipeline and a logger, terminated the worker, then ran `wait -p finished %-` under `set -e`. bsh waited for the logger, returned 0 and wrote a success file. Bash 5.2.37 and the corrected bsh selected the worker, exited 143 and left the same cleanup files. The worker was still running when the logger started.
+
+All 52 focused script comparisons matched Bash 5.2.37, including seven new cases. Six of those seven differed on `abac283`. Five selected terminal checks also matched. Of 68 checks with shell fallback blocked, 66 matched. Both differences involved the single-job case above.
+
+Run the job selection regressions with `uv run --no-project test/compare.py ./bsh test/control.sh --jobs 1 -k 'previous job|current job|%- after'`.
 
 ### Pipeline results in agent commands
 

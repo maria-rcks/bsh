@@ -278,3 +278,80 @@ wait -n
 echo "next $?"
 wait "$worker"
 echo "pid $?"
+
+### previous job cleanup must see the terminated worker before publishing
+set -eo pipefail
+true | /bin/sleep 1 &
+worker=$!
+/bin/sleep 0.25 &
+logger=$!
+trap 'echo "$?" >status; if test "$worker" = "${finished-unset}"; then echo worker >reaped; fi; wait "$logger"' EXIT
+kill -TERM "$worker"
+/bin/sleep 0.05
+wait -p finished %-
+echo published >result
+
+### current job finishes before the previous job
+(/bin/sleep 0.2; exit 7) &
+first=$!
+(/bin/sleep 0.03; exit 3) &
+second=$!
+/bin/sleep 0.08
+wait -p finished %+; echo "current $?"; test "$finished" = "$second" && echo second
+wait -p finished %-
+echo "remaining $?"
+test "$finished" = "$first" && echo first
+
+### previous job keeps its place when the middle of three jobs finishes first
+/bin/sleep 0.25 &
+(/bin/sleep 0.03; exit 6) &
+worker=$!
+/bin/sleep 0.2 &
+/bin/sleep 0.08
+wait -p finished %-
+echo "$?"
+test "$finished" = "$worker" && echo worker
+wait
+
+### current job aliases resolve before the prior wait removes its job
+(/bin/sleep 0.2; exit 7) &
+first=$!
+(/bin/sleep 0.03; exit 3) &
+worker=$!
+/bin/sleep 0.08
+wait -p a %+; echo "$?"; wait -p b %%; echo "$?"; wait -p c %; echo "$?"
+test "$a" = "$worker" && test "$b" = "$worker" && test "$c" = "$first" && echo advanced
+wait
+
+### previous job was already done before the new launch
+(exit 4) &
+old=$!
+/bin/sleep 0.05
+(/bin/sleep 0.05; exit 3) &
+worker=$!
+/bin/sleep 0.1
+wait -p finished %-
+echo "$?"
+test "$finished" = "$worker" && echo worker
+wait "$old"
+echo "old $?"
+
+### current job marks survive completion in the jobs listing
+/bin/sleep 0.2 &
+(/bin/sleep 0.03; exit 3) &
+/bin/sleep 0.08
+jobs
+wait
+
+### previous job selected by wait -n is consumed only once
+(/bin/sleep 0.035; exit 5) &
+worker=$!
+(/bin/sleep 0.15; exit 8) &
+logger=$!
+/bin/sleep 0.08
+wait -n -p finished %-
+echo "$?"
+test "$finished" = "$worker" && echo worker
+wait -n -p finished
+echo "$?"
+test "$finished" = "$logger" && echo logger

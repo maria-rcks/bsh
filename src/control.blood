@@ -288,11 +288,14 @@ pub fn say_job(mut sh: Sh, k: u64, marks: (u64, u64)) needs { Sys } {
 }
 
 /// The places, from 1, of what %+ and %- mean, or 0: jobs that stopped last come first, then those started last.
-pub fn current_jobs(sh: Sh) -> (u64, u64) {
+pub fn current_jobs(sh: Sh) -> (u64, u64) { job_marks(sh, false) }
+
+pub fn job_marks(sh: Sh, repeat: bool) -> (u64, u64) {
     let best: u64 = 0
     let next: u64 = 0
     for i in 0..sh.jobs.len() {
-        if sh.jobs[i].told { continue }
+        let j = sh.jobs[i]
+        if j.unmarked || (j.told && !(repeat && j.recent)) { continue }
         if best == 0 || ranks(sh, i, best - 1) {
             next = best
             best = i + 1
@@ -303,7 +306,6 @@ pub fn current_jobs(sh: Sh) -> (u64, u64) {
 priv fn ranks(sh: Sh, a: u64, b: u64) -> bool {
     let x = sh.jobs[a]
     let y = sh.jobs[b]
-    if !sh.jc && x.done != y.done { return y.done }
     if x.stopped != y.stopped { return x.stopped }
     if x.stopped { x.turn > y.turn } else { a > b }
 }

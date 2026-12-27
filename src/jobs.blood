@@ -456,7 +456,8 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
 
 // Jobs
 
-pub fn add_job(mut sh: Sh, pid: i64, text: [u8]) {
+pub fn add_job(mut sh: Sh, pid: i64, text: [u8]) needs { Sys } {
+    if sh.jobs.len() > 0 && !at_prompt(sh) { reap(mut sh) }
     retire_jobs(mut sh)
     if sh.jobs.len() > 1000 {
         // The user has heard of these, and a script has had its time to ask.
@@ -465,12 +466,18 @@ pub fn add_job(mut sh: Sh, pid: i64, text: [u8]) {
         if gone { sh.jobs.clear() }
     }
     let num: u32 = 0
-    for j in sh.jobs { if !j.told && j.num > num { num = j.num } }
+    // A job already finished at launch cannot become the previous job.
+    // A later exit leaves the current and previous marks where they were.
+    for k in 0..sh.jobs.len() {
+        if sh.jobs[k].done { sh.jobs[k].unmarked = true }
+        let j = sh.jobs[k]
+        if !j.told && j.num > num { num = j.num }
+    }
     if sh.jobs.len() == 0 { sh.job_texts.clear() }
     let at = sh.job_texts.len().to_u32()
     sh.job_texts.push_u32_le(text.len().to_u32())
     sh.job_texts.push_bytes(text)
-    sh.jobs.push(Job { pid, pgid: 0, status: 0, failure: 0, stages: [], pipefail: sh.o.pipefail, last_done: false, text: at, num: num + 1, turn: 0, done: false, killed: false, stopped: false, seen: false, told: false, led: false, gone: false })
+    sh.jobs.push(Job { pid, pgid: 0, status: 0, failure: 0, stages: [], pipefail: sh.o.pipefail, last_done: false, text: at, num: num + 1, turn: 0, done: false, killed: false, stopped: false, seen: false, told: false, unmarked: false, recent: false, led: false, gone: false })
 }
 
 /// Remembers the process of a <( ) or >( ).
@@ -568,13 +575,28 @@ priv fn finish_job(mut j: Job) {
 
 priv fn wait_status(j: Job) -> i32 { if j.failure != 0 { j.failure } else { j.status } }
 
+/// A plain wait can use the same job mark again in this command list.
+/// A wait -n consumes a job immediately and doesn't use this path.
+priv fn report_job(mut sh: Sh, k: u64) {
+    sh.jobs[k].told = true
+    sh.jobs[k].recent = true
+    sh.reported_jobs = true
+}
+
 /// Once bash removes a reported job, a later wait for its PID can only
 /// retrieve that process's own status. Keep the pipeline result until then.
 pub fn retire_jobs(mut sh: Sh) {
-    if !sh.reported_pipeline { return }
-    sh.reported_pipeline = false
+    if !sh.reported_jobs { return }
+    sh.reported_jobs = false
+    let (last, before) = job_marks(sh, true)
+    // At the prompt, tell_jobs displays the marks before removing finished jobs.
+    let reset = !at_prompt(sh) && ((last > 0 && sh.jobs[last - 1].recent) || (before > 0 && sh.jobs[before - 1].recent))
     for k in 0..sh.jobs.len() {
-        if sh.jobs[k].told && sh.jobs[k].done { sh.jobs[k].failure = 0 }
+        if reset && sh.jobs[k].done { sh.jobs[k].unmarked = true }
+        if sh.jobs[k].recent {
+            sh.jobs[k].recent = false
+            sh.jobs[k].failure = 0
+        }
     }
 }
 
@@ -688,14 +710,14 @@ priv fn holds(t: [u8], w: [u8]) -> bool {
     false
 }
 
-priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> {
+priv fn job_of(sh: Sh, t: [u8]) -> Option<u64> { lookup_job(sh, t, false) }
+
+priv fn lookup_job(sh: Sh, t: [u8], repeat: bool) -> Option<u64> {
     if t.len() > 0 && t[0] == '%' {
         let w = t[1..]
-        let (last, before) = current_jobs(sh)
+        let (last, before) = job_marks(sh, repeat)
         if w.len() == 0 || std.bytes.eq(w, b"%") || std.bytes.eq(w, b"+") { return if last > 0 { .Some(last - 1) } else { .None } }
         if std.bytes.eq(w, b"-") {
-            // Without job control bash forgets the place of one that has ended.
-            if before > 0 && !sh.jc && sh.jobs[before - 1].done && !sh.jobs[last - 1].done { before = 0 }
             return if before > 0 { .Some(before - 1) } else if last > 0 { .Some(last - 1) } else { .None }
         }
         if w[0] == '?' {
@@ -874,7 +896,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             st = 1
             continue
         }
-        let .Some(k) = job_of(sh, t) else {
+        let .Some(k) = lookup_job(sh, t, true) else {
             if t.byte(0) != '%' {
                 let cut: i32 = GO_ON
                 let pid = number_of(t)
@@ -910,10 +932,11 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             continue
         }
         tell_one(mut sh, k)
-        sh.jobs[k].told = true
-        if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
-        if sh.jobs[k].failure != 0 { sh.reported_pipeline = true }
         st = wait_status(sh.jobs[k])
+        // Bash resolves the target before removing jobs reported by a prior wait.
+        retire_jobs(mut sh)
+        if !sh.jobs[k].told { report_job(mut sh, k) }
+        if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
     }
     st
 }
@@ -999,10 +1022,7 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let line = std.bytes.Bytes.new()
         job_line(mut sh, k, marks, long, mut line)
         sh.out.push_bytes(line)
-        if j.done {
-            if j.failure != 0 { sh.reported_pipeline = true }
-            sh.jobs[k].told = true
-        }
+        if j.done { report_job(mut sh, k) }
         sh.jobs[k].seen = true
     }
     st

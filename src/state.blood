@@ -232,6 +232,8 @@ pub struct Job {
     stopped: bool
     seen: bool // the user knows that it is stopped
     told: bool // the user knows that it has ended, so it is off the list
+    unmarked: bool // already ended when the shell chose new current and previous jobs
+    recent: bool // still available to a repeated wait in this command list
     led: bool // the last process ended first: `pid` is another one and `status` is settled
     gone: bool // `wait -n` has taken it off the list
 }
@@ -325,7 +327,7 @@ pub struct Sh {
     env_old: bool
     pipestatus: Vec<i32>
     jobs: Vec<Job>
-    reported_pipeline: bool // a reported job still has a separate pipefail status
+    reported_jobs: bool // wait or jobs reported a job in this command list
     traps: Vec<u32> // by signal: the text's place in `trap_text`, or NONE
     trap_text: Vec<std.bytes.Bytes>
     trap_free: Vec<u32>
