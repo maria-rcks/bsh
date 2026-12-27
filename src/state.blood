@@ -220,6 +220,10 @@ pub struct Job {
     pid: i64 // of the last process
     pgid: i64 // the process group of its own, or 0
     status: i32
+    failure: i32 // rightmost earlier failure when pipefail overrides a successful last process
+    stages: Vec<Sub> // earlier pipeline stages, in command order
+    pipefail: bool // the option when the job started
+    last_done: bool // the last process can exit before the job is done
     text: u32
     num: u32
     turn: u32 // the order in which jobs were stopped
@@ -231,10 +235,6 @@ pub struct Job {
     led: bool // the last process ended first: `pid` is another one and `status` is settled
     gone: bool // `wait -n` has taken it off the list
 }
-
-/// Another process of a job.
-@derive(Copy)
-pub struct Mate { job: u32, pid: i64 }
 
 // Why commands stop
 pub const J_NONE: u32 = 0
@@ -325,6 +325,7 @@ pub struct Sh {
     env_old: bool
     pipestatus: Vec<i32>
     jobs: Vec<Job>
+    reported_pipeline: bool // a reported job still has a separate pipefail status
     traps: Vec<u32> // by signal: the text's place in `trap_text`, or NONE
     trap_text: Vec<std.bytes.Bytes>
     trap_free: Vec<u32>
@@ -489,7 +490,6 @@ pub struct Sh {
     home_pgrp: i64
     grp: i64 // for the program that starts next in a pipeline or in the background: the group to join, 0 a new one, -1 none
     front: bool // and whether it gets the terminal
-    mates: Vec<Mate>
     stops: u32
     warned: u64 // the line at which the user heard of stopped jobs
     plain: bool // no line editor

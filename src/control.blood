@@ -227,8 +227,11 @@ priv fn put_away(mut sh: Sh, k: u64, pids: Vec<i64>, done: Vec<i32>, group: i64,
     sh.jobs[k].pgid = group
     sh.stops += 1
     sh.jobs[k].turn = sh.stops
-    let num = sh.jobs[k].num
-    for i in 0..lead { if pids[i] > 0 { sh.mates.push(Mate { job: num, pid: pids[i] }) } }
+    sh.jobs[k].last_done = false
+    sh.jobs[k].stages.clear()
+    for i in 0..lead {
+        sh.jobs[k].stages.push(Sub { pid: pids[i], done: pids[i] == 0, status: done[i] })
+    }
     sh.status = 128 + sig
     if !at_prompt(sh) { return }
     err_text(mut sh, b"\n")
@@ -316,7 +319,7 @@ pub fn tell_jobs(mut sh: Sh) needs { Sys } {
         if !j.done { err_text(mut sh, b"\n") }
         say_job(mut sh, k, marks)
         sh.jobs[k].seen = true
-        if j.done { sh.jobs[k].told = true }
+        if sh.jobs[k].done { sh.jobs[k].told = true }
     }
 }
 
@@ -360,8 +363,9 @@ priv fn go_on(mut sh: Sh, k: u64) needs { Sys } {
 pub fn signal_job(sh: Sh, k: u64, sig: i64) -> i64 needs { Sys } {
     let j = sh.jobs[k]
     if j.pgid > 0 { return Sys.sc2(SYS_KILL, 0 - j.pgid, sig) }
-    for m in sh.mates { if m.job == j.num { let _ = Sys.sc2(SYS_KILL, m.pid, sig) } }
-    Sys.sc2(SYS_KILL, j.pid, sig)
+    let r: i64 = -3
+    for stage in j.stages { if !stage.done { r = Sys.sc2(SYS_KILL, stage.pid, sig) } }
+    if j.last_done { r } else { Sys.sc2(SYS_KILL, j.pid, sig) }
 }
 
 pub fn fg(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -379,16 +383,12 @@ pub fn fg(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     settle(mut sh)
     let pids: Vec<i64> = []
     let done: Vec<i32> = []
-    let left: Vec<Mate> = []
-    for m in sh.mates {
-        if m.job == j.num {
-            pids.push(m.pid)
-            done.push(0)
-        } else { left.push(m) }
+    for stage in j.stages {
+        pids.push(if stage.done { 0 } else { stage.pid })
+        done.push(stage.status)
     }
-    sh.mates = move left
-    pids.push(j.pid)
-    done.push(0)
+    pids.push(if j.last_done { 0 } else { j.pid })
+    done.push(j.status)
     if j.led {
         pids.push(0)
         done.push(j.status)
@@ -403,6 +403,8 @@ pub fn fg(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return sh.status
     }
     sh.jobs[k].done = true
+    sh.jobs[k].last_done = true
+    sh.jobs[k].stages.clear()
     sh.jobs[k].status = done[done.len() - 1]
     if sh.jump == 0 && at_prompt(sh) { tell_jobs(mut sh) }
     sh.jobs[k].status
@@ -434,7 +436,7 @@ pub fn bg(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.out.push_bytes(text)
     sh.out.push_str(" &\n")
     go_on(mut sh, k)
-    sh.last_bg = j.pid
+    sh.last_bg = sh.jobs[k].pid
     0
 }
 

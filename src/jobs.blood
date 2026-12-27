@@ -457,6 +457,7 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
 // Jobs
 
 pub fn add_job(mut sh: Sh, pid: i64, text: [u8]) {
+    retire_jobs(mut sh)
     if sh.jobs.len() > 1000 {
         // The user has heard of these, and a script has had its time to ask.
         let gone = true
@@ -469,7 +470,7 @@ pub fn add_job(mut sh: Sh, pid: i64, text: [u8]) {
     let at = sh.job_texts.len().to_u32()
     sh.job_texts.push_u32_le(text.len().to_u32())
     sh.job_texts.push_bytes(text)
-    sh.jobs.push(Job { pid, pgid: 0, status: 0, text: at, num: num + 1, turn: 0, done: false, killed: false, stopped: false, seen: false, told: false, led: false, gone: false })
+    sh.jobs.push(Job { pid, pgid: 0, status: 0, failure: 0, stages: [], pipefail: sh.o.pipefail, last_done: false, text: at, num: num + 1, turn: 0, done: false, killed: false, stopped: false, seen: false, told: false, led: false, gone: false })
 }
 
 /// Remembers the process of a <( ) or >( ).
@@ -520,7 +521,7 @@ pub fn reap(mut sh: Sh) needs { Sys } {
         let pid = info[4].to_i64()
         if pid == 0 { return }
         let k = sh.jobs.len()
-        while k > 0 && (sh.jobs[k - 1].pid != pid || sh.jobs[k - 1].done) { k -= 1 }
+        while k > 0 && (sh.jobs[k - 1].pid != pid || sh.jobs[k - 1].last_done) { k -= 1 }
         if k == 0 { break }
         let st: [i32; 1] = [0]
         if Sys.sc_wait(SYS_WAIT4, pid, mut st, if sh.jc { 11 } else { 1 }, 0) <= 0 { break }
@@ -535,19 +536,46 @@ priv fn reap_each(mut sh: Sh) needs { Sys } {
         if sh.jobs[i].done { continue }
         let st: [i32; 1] = [0]
         // 1 doesn't wait, 2 and 8 also tell of jobs that stop and go on.
-        let r = Sys.sc_wait(SYS_WAIT4, sh.jobs[i].pid, mut st, if sh.jc { 11 } else { 1 }, 0)
-        if r > 0 { ended(mut sh, i, st[0]) } else if r == -10 {
-            sh.jobs[i].done = true
-            sh.jobs[i].status = 127
+        if !sh.jobs[i].last_done {
+            let r = Sys.sc_wait(SYS_WAIT4, sh.jobs[i].pid, mut st, if sh.jc { 11 } else { 1 }, 0)
+            if r > 0 { ended(mut sh, i, st[0]) } else if r == -10 { ended(mut sh, i, 127 << 8) }
         }
+        for k in 0..sh.jobs[i].stages.len() {
+            if sh.jobs[i].stages[k].done { continue }
+            let r = Sys.sc_wait(SYS_WAIT4, sh.jobs[i].stages[k].pid, mut st, 1, 0)
+            if r > 0 || r == -10 {
+                sh.jobs[i].stages[k].done = true
+                sh.jobs[i].stages[k].status = if r > 0 { status_of(st[0]) } else { 127 }
+            }
+        }
+        finish_job(mut sh.jobs[i])
     }
-    if sh.mates.len() == 0 { return }
-    let left: Vec<Mate> = []
-    for m in sh.mates {
-        let st: [i32; 1] = [0]
-        if Sys.sc_wait(SYS_WAIT4, m.pid, mut st, 1, 0) == 0 { left.push(m) }
+}
+
+/// Keep $! even if the last process exits first. With pipefail the rightmost
+/// nonzero status wins, regardless of the order in which children were reaped.
+priv fn finish_job(mut j: Job) {
+    if !j.last_done || j.done { return }
+    let failure: i32 = 0
+    for stage in j.stages {
+        if !stage.done { return }
+        if stage.status != 0 { failure = stage.status }
     }
-    sh.mates = move left
+    if j.pipefail && j.status == 0 { j.failure = failure }
+    j.done = true
+    j.stages = []
+}
+
+priv fn wait_status(j: Job) -> i32 { if j.failure != 0 { j.failure } else { j.status } }
+
+/// Once bash removes a reported job, a later wait for its PID can only
+/// retrieve that process's own status. Keep the pipeline result until then.
+pub fn retire_jobs(mut sh: Sh) {
+    if !sh.reported_pipeline { return }
+    sh.reported_pipeline = false
+    for k in 0..sh.jobs.len() {
+        if sh.jobs[k].told && sh.jobs[k].done { sh.jobs[k].failure = 0 }
+    }
 }
 
 priv fn ended(mut sh: Sh, i: u64, raw: i32) {
@@ -566,16 +594,19 @@ priv fn ended(mut sh: Sh, i: u64, raw: i32) {
         return
     }
     let sig = raw & 0x7f
-    sh.jobs[i].done = true
+    sh.jobs[i].last_done = true
     sh.jobs[i].stopped = false
-    if sh.jobs[i].led { return }
-    sh.jobs[i].status = status_of(raw)
-    sh.jobs[i].killed = sig != 0
+    if !sh.jobs[i].led {
+        sh.jobs[i].status = status_of(raw)
+        sh.jobs[i].killed = sig != 0
+    }
+    finish_job(mut sh.jobs[i])
 }
 
 /// After a command in front has ended, and in `wait`: takes jobs that a signal ended off the list, and says so where bash
 /// does. What ended by itself stays until `jobs` or `wait` asks.
 pub fn notify(mut sh: Sh) needs { Sys } {
+    retire_jobs(mut sh)
     if at_prompt(sh) {
         tell_jobs(mut sh)
         return
@@ -607,11 +638,36 @@ priv fn wait_one(mut sh: Sh, pid: i64) -> i64 needs { Sys } {
     if r == -4 { return 0 }
     if r < 0 { return -1 }
     for i in 0..sh.jobs.len() {
-        if sh.jobs[i].pid == r && !sh.jobs[i].done { ended(mut sh, i, st[0]) }
+        if sh.jobs[i].done { continue }
+        if sh.jobs[i].pid == r && !sh.jobs[i].last_done {
+            ended(mut sh, i, st[0])
+            break
+        }
+        for k in 0..sh.jobs[i].stages.len() {
+            let stage = sh.jobs[i].stages[k]
+            if !stage.done && stage.pid == r {
+                sh.jobs[i].stages[k].done = true
+                sh.jobs[i].stages[k].status = status_of(st[0])
+                finish_job(mut sh.jobs[i])
+                break
+            }
+        }
     }
     for i in 0..sh.subs.len() { if sh.subs[i].pid == r && !sh.subs[i].done { sub_ended(mut sh, i, st[0]) } }
     note_refusal(mut sh, st[0])
     r
+}
+
+/// Wait for one outstanding process without collecting an unrelated job.
+priv fn wait_job(mut sh: Sh, k: u64) -> i64 needs { Sys } {
+    let pid = sh.jobs[k].pid
+    if sh.jobs[k].last_done {
+        pid = 0
+        for stage in sh.jobs[k].stages {
+            if !stage.done { pid = stage.pid; break }
+        }
+    }
+    if pid > 0 { wait_one(mut sh, pid) } else { -1 }
 }
 
 /// The command of a job in bash's layout.
@@ -768,7 +824,9 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     sh.jobs[k].told = true
                     sh.jobs[k].gone = true
                     if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
-                    return sh.jobs[k].status
+                    let result = wait_status(sh.jobs[k])
+                    sh.jobs[k].failure = 0
+                    return result
                 }
                 running = true
             }
@@ -786,22 +844,13 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         for k in 0..sh.jobs.len() {
             // A trap may have waited for jobs itself, and then there are fewer.
             while k < sh.jobs.len() && !sh.jobs[k].done {
-                let r = wait_one(mut sh, sh.jobs[k].pid)
+                let r = wait_job(mut sh, k)
                 if r >= 0 && sig_pending() != 0 {
                     let t = trapped(mut sh)
                     if t != GO_ON { return t }
                 }
                 if r < 0 { break }
             }
-        }
-        let st: [i32; 1] = [0]
-        while sh.mates.len() > 0 {
-            let r = Sys.sc_wait(SYS_WAIT4, sh.mates[0].pid, mut st, 0, 0)
-            if r == -4 && sig_pending() != 0 {
-                let t = trapped(mut sh)
-                if t != GO_ON { return t }
-            }
-            if r != -4 && sh.mates.len() > 0 { let _ = sh.mates.swap_remove(0) ?? Mate { job: 0, pid: 0 } }
         }
         for k in 0..sh.subs.len() {
             if k >= sh.subs.len() { break }
@@ -846,7 +895,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         let pid = sh.jobs[k].pid
         while k < sh.jobs.len() && sh.jobs[k].pid == pid && !sh.jobs[k].done {
-            let r = wait_one(mut sh, pid)
+            let r = wait_job(mut sh, k)
             if r >= 0 && sig_pending() != 0 {
                 let t = trapped(mut sh)
                 if t != GO_ON { return t }
@@ -863,7 +912,8 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         tell_one(mut sh, k)
         sh.jobs[k].told = true
         if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
-        st = sh.jobs[k].status
+        if sh.jobs[k].failure != 0 { sh.reported_pipeline = true }
+        st = wait_status(sh.jobs[k])
     }
     st
 }
@@ -924,6 +974,7 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         sh.jobs = std.mem.replace(mut sh.old_jobs, [])
     }
     if !sh.real || sh.jobs.len() > 0 { reap(mut sh) }
+    retire_jobs(mut sh)
     // Whoever has seen the list needn't be warned when leaving.
     sh.warned = sh.typed
     let marks = current_jobs(sh)
@@ -936,7 +987,7 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if find_job(mut sh, "jobs", t) is .Some(k) { which.push(k) } else { st = 1 }
         }
     } else { for k in 0..sh.jobs.len() { which.push(k) } }
-    if long { for k in which { for m in sh.mates { if m.job == sh.jobs[k].num && !sh.jobs[k].told { return refuse(mut sh, "jobs -l with a pipeline") } } } }
+    if long { for k in which { for stage in sh.jobs[k].stages { if !stage.done && !sh.jobs[k].told { return refuse(mut sh, "jobs -l with a pipeline") } } } }
     for k in which {
         let j = sh.jobs[k]
         if j.told || (running && (j.stopped || j.done)) || (stopped && !j.stopped) { continue }
@@ -948,7 +999,10 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let line = std.bytes.Bytes.new()
         job_line(mut sh, k, marks, long, mut line)
         sh.out.push_bytes(line)
-        if j.done { sh.jobs[k].told = true }
+        if j.done {
+            if j.failure != 0 { sh.reported_pipeline = true }
+            sh.jobs[k].told = true
+        }
         sh.jobs[k].seen = true
     }
     st

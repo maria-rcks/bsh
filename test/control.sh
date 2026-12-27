@@ -162,3 +162,83 @@ false | cat >patch
 rev=$(/bin/echo main) rc=${PIPESTATUS[0]}
 echo "$rev" >revision
 exit "$rc"
+
+### background pipeline failure stops publication under errexit
+set -eo pipefail
+/bin/cat missing 2>error | /usr/bin/tee log &
+wait "$!"
+echo published >result
+
+### background pipeline uses the rightmost failure even if it finishes first
+set -o pipefail
+(/bin/sleep 0.05; echo finished >marker; exit 7) | (exit 3) | true &
+p=$!
+if wait "$p"; then echo success; else echo "failed $?"; fi
+test -f marker && echo complete
+wait "$p"
+echo "again $?"
+
+### background pipeline keeps pipefail from launch after reaping
+set -o pipefail
+(exit 6) | /bin/cat >out &
+a=$!
+set +o pipefail
+(exit 9) | true &
+b=$!
+/bin/sleep 0.05
+wait "$a"
+echo "first $?"
+set -o pipefail
+wait "$b"
+echo "second $?"
+
+### background pipeline wait -n returns the job pid and waits for earlier stages
+set -o pipefail
+(/bin/sleep 0.05; exit 4) | true &
+p=$!
+wait -n -p finished "$p"
+echo "$?"
+test "$finished" = "$p" && echo same
+
+### background pipeline without pipefail still waits for the producer
+set +o pipefail
+(/bin/sleep 0.05; echo finished >marker; exit 2) | true &
+wait "$!"
+echo "$?"
+test -f marker && echo complete
+
+### background pipeline includes failures before a process starts
+set -o pipefail
+no_such_program 2>error | /bin/cat >log &
+wait "$!"
+echo "$?"
+/bin/cat <missing 2>err | true &
+wait "$!"
+echo "$?"
+
+### background pipeline success, final failure and wait without arguments
+set -o pipefail
+printf '%s\n' ready | /bin/cat >log &
+wait "$!"
+echo "success $?"
+(exit 8) | (exit 5) &
+wait "$!"
+echo "last $?"
+false | true &
+wait
+echo "all $?"
+
+### background pipeline wait keeps the job status until the command list ends
+set -o pipefail
+(exit 6) | true &
+p=$!
+wait "$p"; echo "first $?"; wait "$p"; echo "same list $?"
+wait "$p"
+echo "saved pid $?"
+
+### background pipeline wait -n leaves only the final process status
+set -o pipefail
+(/bin/sleep 0.03; exit 5) | true &
+p=$!
+wait -n -p finished; echo "job $?"; wait "$p"; echo "pid $?"
+test "$finished" = "$p" && echo same
