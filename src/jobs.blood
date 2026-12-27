@@ -603,8 +603,8 @@ priv fn ended(mut sh: Sh, i: u64, raw: i32) {
     finish_job(mut sh.jobs[i])
 }
 
-/// After a command in front has ended, and in `wait`: takes jobs that a signal ended off the list, and says so where bash
-/// does. What ended by itself stays until `jobs` or `wait` asks.
+/// After a foreground command, report jobs killed by a signal. Unreported
+/// jobs stay available to `jobs` and `wait`.
 pub fn notify(mut sh: Sh) needs { Sys } {
     retire_jobs(mut sh)
     if at_prompt(sh) {
@@ -624,10 +624,10 @@ priv fn tell_one(mut sh: Sh, i: u64) needs { Sys } {
     let j = sh.jobs[i]
     if j.told || !j.done || !j.killed { return }
     let sig = j.status - 128
-    if (sig == 15 || sig == 13 || sig == 2) && has_jobs(sh) {
-        let marks = current_jobs(sh)
-        say_job(mut sh, i, marks)
-    } else if sig != 15 && sig != 2 && sig != 13 { say_job_killed(mut sh, j) }
+    // Bash 5.2.37 leaves TERM, PIPE and INT for an explicit wait or jobs,
+    // even with set -m. Marking them told here would make wait -n skip them.
+    if sig == 15 || sig == 13 || sig == 2 { return }
+    say_job_killed(mut sh, j)
     sh.jobs[i].told = true
 }
 

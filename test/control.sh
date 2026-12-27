@@ -242,3 +242,39 @@ set -o pipefail
 p=$!
 wait -n -p finished; echo "job $?"; wait "$p"; echo "pid $?"
 test "$finished" = "$p" && echo same
+
+### a reaped pipeline still identifies the terminated worker in the cleanup trap
+set -eo pipefail
+trap 'echo "$?" >status; if test "$worker" = "${finished-unset}"; then echo worker >reaped; fi' EXIT
+true | /bin/sleep 1 &
+worker=$!
+kill -TERM "$worker"
+/bin/sleep 0.05
+wait -n -p finished "$worker"
+echo published >result
+
+### wait -n consumes a signalled job once with set -m
+set -m
+for signal in INT PIPE TERM; do
+    true | /bin/sleep 1 &
+    worker=$!
+    kill -s "$signal" "$worker"
+    /bin/sleep 0.05
+    wait -n -p finished
+    echo "$signal $?"
+    test "$worker" = "$finished" && echo worker
+    wait -n
+    echo "again $?"
+    jobs
+done
+
+### listing a terminated job keeps the status for an explicit pid wait
+/bin/sleep 1 &
+worker=$!
+kill -TERM "$worker"
+/bin/sleep 0.05
+jobs
+wait -n
+echo "next $?"
+wait "$worker"
+echo "pid $?"

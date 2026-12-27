@@ -89,7 +89,8 @@ Where bsh is different:
 - `=~` with groups inside groups that repeat can leave other text in `BASH_REMATCH`, about once in 1,300 random expressions; whether and where it matches is the same. Expressions that refer back to a group (`(a)\1`) go to the C library, which counts only to 255 and takes `\b` at either end of the text for true.
 - `ulimit -t` and other limits that count for a process: a `$( )` that runs into one ends alone in bash. In bsh it has no process of its own, so the shell ends with it.
 - `a[a[a[..` a hundred thousand deep doesn't end; bash gives up with an error.
-- With `set -m`, `wait` says that a job was terminated, as bash 5.2.21 does. 5.2.37 is silent there, and its `jobs` still names a job that was killed.
+- In scripts, bsh follows Bash 5.2.37 for background jobs ended by SIGINT, SIGPIPE or SIGTERM. Even with `set -m`, the shell keeps their status for `wait -n` or `jobs` without printing a notice. Bash 5.2.21 reported termination with `set -m` in the earlier comparison.
+- Without job control, `wait %-` can select a running job instead of the previous job if the previous one has already ended. Use `wait "$pid"` with the PID saved from `$!` to select a specific worker.
 - The ERR trap inside `! eval ..`, which bash runs, and `$?` in the DEBUG trap inside `eval` and sourced files.
 - Several rounds of `x=1` in front of a function, `eval` or `unset` with `export`, `local` and `declare -g` in between: in about one of 300 random sequences another of the hidden values comes to light, or programs see it when they shouldn't.
 - When a `coproc` has ended, bash takes away `COPROC` and with it what nobody has read yet. bsh keeps both.
