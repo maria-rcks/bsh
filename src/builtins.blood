@@ -146,15 +146,21 @@ priv fn pwd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let f = std.bytes.Bytes.new()
     let bad: u8 = 0
     let .Some(_) = letters(sh, am, b"LP", mut f, mut bad) else { return usage(mut sh, "pwd", bad, "pwd [-LP]") }
-    if (f.len() > 0 && f.byte(f.len() - 1) == 'P') || (f.len() == 0 && sh.o.physical) {
+    let explicit = f.len() > 0 && f.byte(f.len() - 1) == 'P'
+    if explicit || (f.len() == 0 && sh.o.physical) {
         let p = physical(sh.cwd)
         if p.len() == 0 {
             err_text(mut sh, b"pwd: error retrieving current directory: getcwd: cannot access parent directories: No such file or directory\n")
             return 1
         }
         sh.out.push_bytes(p)
-    } else { sh.out.push_bytes(sh.cwd) }
-    sh.out.push_byte('\n')
+        sh.out.push_byte('\n')
+        // In POSIX mode an explicit pwd -P sets PWD, but pwd -L still knows the logical path.
+        if explicit && sh.o.posix && !set_bytes(mut sh, V_PWD, p) { return 1 }
+    } else {
+        sh.out.push_bytes(sh.cwd)
+        sh.out.push_byte('\n')
+    }
     0
 }
 
@@ -265,7 +271,10 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let f = std.bytes.Bytes.new()
     let bad: u8 = 0
     let .Some(i) = letters(sh, am, b"LPe@", mut f, mut bad) else { return usage(mut sh, "cd", bad, "cd [-L|[-P [-e]] [-@]] [dir]") }
-    let physical = if f.len() > 0 { has(f, 'P') } else { sh.o.physical }
+    let physical = sh.o.physical
+    for ch in f.view_of() {
+        if ch == 'L' || ch == 'P' { physical = ch == 'P' }
+    }
     let dir = std.bytes.Bytes.new()
     let show = false
     if sh.args.len() > i + 1 {
@@ -290,7 +299,8 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         show = true
     } else { dir.push_bytes(arg(sh, i)) }
     let paths = sh.vars[V_CDPATH.to_u64()].val
-    if paths.tag >= TAG_BIG && dir.len() > 0 && dir.byte(0) != '/' && !dir.view_of().starts_with(b"./") && !dir.view_of().starts_with(b"../") && !std.bytes.eq(dir, b".") && !std.bytes.eq(dir, b"..") {
+    // HOME and OLDPWD already name the destination. Only search for a directory argument.
+    if i < sh.args.len() && !show && paths.tag >= TAG_BIG && dir.len() > 0 && dir.byte(0) != '/' && !dir.view_of().starts_with(b"./") && !dir.view_of().starts_with(b"../") && !std.bytes.eq(dir, b".") && !std.bytes.eq(dir, b"..") {
         let list = bytes_of(sh.heap.view(paths))
         let k: u64 = 0
         while k <= list.len() {
@@ -312,11 +322,17 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
     }
     if dir.len() == 0 {
+        if show { sh.out.push_byte('\n') }
         let now = sh.cwd.clone()
         let _ = set_bytes(mut sh, V_OLDPWD, now)
         return 0
     }
     let r = go_to(mut sh, dir, physical)
+    // cd - prints the saved name even when -P resolves it to a different path.
+    if show && r >= 0 {
+        sh.out.push_bytes(dir)
+        sh.out.push_byte('\n')
+    }
     if sh.jump != 0 || r == 1 { return 1 }
     if r < 0 && sh.o.cdable && i < sh.args.len() && is_name(dir) {
         // The name of a variable that holds the folder.
@@ -337,10 +353,6 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if r < 0 {
         complain_at(mut sh, "cd", dir, join_str(": ", error_text(-r)))
         return 1
-    }
-    if show {
-        sh.out.push_bytes(sh.cwd)
-        sh.out.push_byte('\n')
     }
     0
 }

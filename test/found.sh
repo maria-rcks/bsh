@@ -53,3 +53,61 @@ touch 10; exec 10>&1; echo out >& 1*; echo $?; cat 10
 f() { echo "f $1"; }; g() ( echo g; exit 3 ); function h
 { echo h; }
 export -f f g h; bash -c 'f x; g; echo $?; h'; env | grep -c '^BASH_FUNC_'; export -nf f; bash -c 'f y' 2>/dev/null; echo $?
+### cd through a symlink uses the last -L or -P
+mkdir -p real/project && ln -s real/project work || exit 1
+PATH=/nonexistent
+for opts in -PL -LP '-P -L' '-L -P' -LPL -PLP -PLe -PeL; do
+    (cd $opts -- work && printf '%s\n' "$PWD" "$OLDPWD" && pwd -L && pwd -P &&
+     cd .. && printf '%s\n' "$PWD" "$OLDPWD" && cd - && pwd)
+done
+### cd through a symlink with the physical shell option
+mkdir -p real/project && ln -s real/project work || exit 1
+PATH=/nonexistent
+set -P
+(cd -e work && pwd -L && echo "$PWD" "$OLDPWD")
+(cd -P -L work && pwd && pwd -L && cd .. && echo "$PWD" "$OLDPWD")
+cd -PL work/.. && echo "$PWD" "$OLDPWD"
+### cd through a symlink before writing a build report
+mkdir -p 'builds/current tree' && ln -s 'builds/current tree' project || exit 1
+PATH=/nonexistent
+root=$(cd -P -L -- project && cd .. && pwd) || exit 1
+printf '%s\n' done >"$root/report"
+(cd -LP project/.. && printf '%s\n' physical >report)
+pwd
+### cd through a symlink to a missing directory
+mkdir -p real/project tools && ln -s real/project work && ln -s real/missing broken || exit 1
+PATH=/nonexistent
+cd -PL work || exit 1
+cd ../tools && echo ok >result
+cd -P ../broken/.. && echo wrong >unexpected
+echo "$?" "$PWD" "$OLDPWD"
+cd -PL ../work/missing
+### cd through a symlink back to OLDPWD prints its saved name
+mkdir -p real/project && ln -s real/project work || exit 1
+PATH=/nonexistent
+cd -L work && cd .. && cd -P -
+echo "$PWD" "$OLDPWD"
+cd - >/dev/null
+OLDPWD=./work
+cd -P - && echo "$PWD" "$OLDPWD"
+### cd through a symlink with a relative HOME or OLDPWD skips CDPATH
+mkdir -p real/project && ln -s real/project work && ln -s project real/work || exit 1
+PATH=/nonexistent
+CDPATH=real
+(HOME=work; cd && echo "$PWD" "$OLDPWD")
+(OLDPWD=work; cd - && echo "$PWD" "$OLDPWD")
+(cd work && echo "$PWD" "$OLDPWD")
+### cd through a symlink and update PWD with POSIX pwd -P
+mkdir -p real/project && ln -s real/project work || exit 1
+PATH=/nonexistent
+set -o posix
+set -P
+cd -L work || exit 1
+pwd
+echo "$PWD"
+pwd -PL
+echo "$PWD"
+pwd -LP
+echo "$PWD"
+pwd -L
+cd .. && echo "$PWD" "$OLDPWD"
