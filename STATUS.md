@@ -90,7 +90,7 @@ Where bsh is different:
 - `ulimit -t` and other limits that count for a process: a `$( )` that runs into one ends alone in bash. In bsh it has no process of its own, so the shell ends with it.
 - `a[a[a[..` a hundred thousand deep doesn't end; bash gives up with an error.
 - In scripts, bsh follows Bash 5.2.37 for background jobs ended by SIGINT, SIGPIPE or SIGTERM. Even with `set -m`, the shell keeps their status for `wait -n` or `jobs` without printing a notice. Bash 5.2.21 reported termination with `set -m` in the earlier comparison.
-- With only one background job that exits immediately, `wait %-` can still differ. For `(exit 4) & /bin/sleep .04; wait %-`, Bash 5.2.37 reported no such job and returned 127 in the focused check. bsh returned 4. Use `wait "$pid"` with the PID saved from `$!` to select a specific worker.
+- For a lone worker that exits immediately, Bash 5.2.37 gave different answers across launches of `(exit 4) & /bin/sleep .04; wait %-`. It returned 127 with “no such job” in the original comparison and 4 in the follow-up. bsh returned 4 both times. Save `$!` and use `wait "$pid"` to identify a specific worker.
 - The ERR trap inside `! eval ..`, which bash runs, and `$?` in the DEBUG trap inside `eval` and sourced files.
 - Several rounds of `x=1` in front of a function, `eval` or `unset` with `export`, `local` and `declare -g` in between: in about one of 300 random sequences another of the hidden values comes to light, or programs see it when they shouldn't.
 - When a `coproc` has ended, bash takes away `COPROC` and with it what nobody has read yet. bsh keeps both.
@@ -142,6 +142,10 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 On `abac283`, a script started a worker pipeline and a logger, terminated the worker, then ran `wait -p finished %-` under `set -e`. bsh waited for the logger, returned 0 and wrote a success file. Bash 5.2.37 and the corrected bsh selected the worker, exited 143 and left the same cleanup files. The worker was still running when the logger started.
 
 All 52 focused script comparisons matched Bash 5.2.37, including seven new cases. Six of those seven differed on `abac283`. Five selected terminal checks also matched. Of 68 checks with shell fallback blocked, 66 matched. Both differences involved the single-job case above.
+
+The follow-up on `6e2d8f8` held the worker on a pipe until the shell recorded its PID. A Linux pidfd confirmed the worker had exited before the shell ran `wait`. Bash 5.2.37 and bsh agreed in all 28 controlled comparisons, including completion before, during and after a foreground command. In separate launches without that synchronization, Bash returned 127 for `%+` and 4 for `%-` and the saved PID. bsh returned 4 for all three. These observations do not establish a consistent difference between the two job selectors.
+
+Run `uv run --no-project test/lone_job.py ./bsh` on Linux with `pidfd_open` for the 12 combinations of those three completion orders and `%-`, `%+`, the saved PID and `wait -n`. Each check compares the exit status, the PID assigned by `wait -p` and stderr.
 
 Run the job selection regressions with `uv run --no-project test/compare.py ./bsh test/control.sh --jobs 1 -k 'previous job|current job|%- after'`.
 
