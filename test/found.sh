@@ -250,6 +250,29 @@ trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ER
 trap 'echo "exit $? $BASH_COMMAND" >>events' EXIT
 true | { echo bad >started; } >missing/out
 echo bad >published
+### pipeline traps keep the preceding command for a failing if
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | if true; then false; fi
+### pipeline traps distinguish an inherited ERR in a redirected else branch
+set -eE
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true |& if false; then echo bad >wrong; else echo once >>count; false; fi >out
+echo bad >published
+### pipeline traps keep a pipefail failure after a successful elif branch
+set -o pipefail
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+false | if false; then echo bad; elif true; then echo done; else echo bad; fi
+### pipeline traps with EXIT alone when an if skips its only branch
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | if false; then echo bad >wrong; fi
+### pipeline traps with lastpipe see the selected branch of an if
+shopt -s lastpipe
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | if true; then echo once >>count; false; else echo bad >wrong; fi
 ### stdin traps show a failing arithmetic command
 /proc/$$/exe -s <<'SCRIPT'
 trap 'echo "err $? $BASH_COMMAND"' ERR

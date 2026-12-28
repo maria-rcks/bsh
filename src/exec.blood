@@ -4010,10 +4010,10 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
     let end = sh.c.at(n + 1 + k)
     let end_node = if (sh.c.at(end) & 0xff) == C_REDIR { sh.c.at(end + 2) } else { end }
     let kind = sh.c.at(end_node) & 0xff
-    // The parent keeps the preceding command when a test or brace group
+    // The parent keeps the preceding command when a test, brace group or `if`
     // runs in a child. With lastpipe it stays visible only until the last
     // stage starts, so a failed redirect still sees it.
-    let keep_previous = kind == C_ARITH || kind == C_COND || kind == C_GROUP
+    let keep_previous = kind == C_ARITH || kind == C_COND || kind == C_GROUP || kind == C_IF
     // For a final ( ) with EXIT alone, keep the preceding simple command.
     let remember = !bg && !sh.hold && (keep_previous || (kind == C_SUB && !sh.err_trap && ends_here(sh)))
     // With `lastpipe` the last stage is this subshell itself. Should it need a process, that one has to be the parent of
