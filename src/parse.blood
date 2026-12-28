@@ -2145,6 +2145,17 @@ priv fn with_stderr(mut c: Code, cmd: u32, line: u32) -> u32 {
         c.ops[node.to_u64()] |= CF_PIPE_STDERR
         return node
     }
+    // A redirected subshell is one stage. Apply its explicit redirects
+    // before the implicit 2>&1 and keep the subshell directly underneath.
+    if c.at(cmd) == C_REDIR && (c.at(c.at(cmd + 2)) & 0xff) == C_SUB {
+        let n = c.at(cmd + 3)
+        let at = c.at(cmd + 1)
+        let sub = c.at(cmd + 2)
+        let node = c.put4(C_REDIR | CF_PIPE_STDERR, at, sub, n + 1)
+        for i in 0..n.to_u64() { c.ops.push(c.ops[cmd.to_u64() + 4 + i]) }
+        c.ops.push(r)
+        return node
+    }
     let node = c.put4(C_REDIR | CF_PIPE_STDERR, line, cmd, 1)
     c.ops.push(r)
     node

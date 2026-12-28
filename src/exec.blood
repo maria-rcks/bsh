@@ -2205,12 +2205,15 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             let procs = sh.procs.len()
             let what = sh.c.at(n + 2)
             if (sh.c.at(what) & 0xff) == C_SUB && !has_jobs(sh) {
+                // A forked stage already is the subshell. Keep its redirects
+                // through EXIT and let the pipeline check its status.
+                let forked = sh.solo == n && sh.real && sh.virt == 0
                 if !stands_apart(mut sh) { return }
                 let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
                 // The redirections of ( ) belong to the subshell: what goes wrong in them ends only that.
                 let ends = sh.ends_at
                 sh.ends_at = killed_line(sh)
-                let v = enter(mut sh)
+                let saved: Option<Virt> = if forked { .None } else { Option.Some(enter(mut sh)) }
                 if sh.sub == 1 { sh.lone = true }
                 sh.hide = true
                 sh.fed = (sh.fed && sh.solo == n) || feeds(sh, n + 4, sh.c.at(n + 3))
@@ -2225,6 +2228,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                     run(mut sh, sh.c.at(what + 1), true)
                     sh.sole = sole
                 } else if sh.jump == 0 { sh.status = 1 }
+                let .Some(v) = saved else { leave_process(mut sh); return }
                 leave(mut sh, v)
                 // The parser keeps the redirects with the subshell's text.
                 if sh.solo != n || sh.virt != 0 {

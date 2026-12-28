@@ -109,6 +109,36 @@ shopt -s lastpipe
 trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
 true | (exit 3) >out
+### pipeline traps count a redirected first subshell once
+set -E -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+(false) >out | /bin/cat
+### pipeline traps keep the middle subshell's ERR inside its redirect
+shopt -s lastpipe
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (false) >out | /bin/cat
+echo bad >published
+### pipeline traps keep nested depth and the redirected stage's EXIT
+set -E -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+echo payload | (trap 'echo "exit $? $BASH_SUBSHELL"' EXIT; read line; echo "$line"; (false)) >file$BASH_SUBSHELL | /bin/cat >downstream
+### pipeline traps apply implicit stderr after the subshell's own redirects
+set -E -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+(echo once; echo error >&2; false) >out 2>err |& /bin/cat >downstream
+### pipeline traps leave a failed first subshell redirect to the parent
+set -E -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+(echo bad >started) >missing/out | /bin/cat
+### pipeline traps keep SIGPIPE from a redirected middle subshell
+exec 8> >(:)
+wait "$!"
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+true | (echo data; echo bad >published) >&8 | /bin/cat
 ### pipeline traps count the final subshell once
 set -E
 trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
