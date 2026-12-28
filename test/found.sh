@@ -80,6 +80,40 @@ trap 'echo "exit $? $BASH_COMMAND"' EXIT
 trap 'echo "err $? $BASH_COMMAND"' ERR
 trap 'echo "exit $? $BASH_COMMAND"' EXIT
 ! (false) >out
+### pipeline traps see the final subshell and both statuses
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (echo ran >>count; false)
+### pipeline traps with pipefail and a successful final subshell
+set -o pipefail
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+(exit 7) | true | (echo once >>count) >out
+### pipeline traps keep the inner ERR separate from the parent
+set -eE
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true |
+    (echo ran; false) >out 2>&1
+echo bad >published
+### pipeline traps report a nested subshell just once with errexit
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(true | (false))
+### pipeline traps with EXIT alone keep the preceding simple command
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+false | true | (exit 4)
+### pipeline traps distinguish a lastpipe stage from the pipeline
+shopt -s lastpipe
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (exit 3) >out
+### pipeline traps with a simple last stage still see that stage
+set -o pipefail
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+(exit 7) | true
 ### EXIT command after errexit inside eval
 set -eE
 trap 'echo "err $? $BASH_COMMAND"' ERR

@@ -2104,13 +2104,26 @@ priv fn stages(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         p.assign = false
         if p.err != 0 { return NONE }
         if reserved(mut c, mut p, s) == RW_BANG { return unexpected(mut p) }
+        let from = p.from
         let a = command(mut c, mut p, s)
         if p.err != 0 { return NONE }
         let t = peek(mut c, mut p, s)
         if p.err != 0 { return NONE }
         if t == K_BARAMP { a = with_stderr(mut c, a, p.line) }
         c.kids.push(a)
-        if t != K_BAR && t != K_BARAMP { break }
+        if t != K_BAR && t != K_BARAMP {
+            // A parent trap sees just the final subshell, including its redirects.
+            // Keep it even when reading stdin, where the trap may be on an earlier line.
+            let node = if (c.at(a) & 0xff) == C_REDIR { c.at(a + 2) } else { a }
+            if (c.at(node) & 0xff) == C_SUB {
+                let to = p.from
+                while to > from && is_blank(s[to - 1]) { to -= 1 }
+                while c.tracks.len() > 0 && c.tracks[c.tracks.len() - 1].0 >= node { c.tracks.truncate(c.tracks.len() - 1) }
+                let at = c.keep(s[from..to])
+                c.tracks.push((node, at, (to - from).to_u32()))
+            }
+            break
+        }
         continue()
     }
     let node = c.put2(C_PIPE, (c.kids.len() - mark).to_u32())

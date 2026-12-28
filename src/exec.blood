@@ -2107,7 +2107,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             leave(mut sh, v)
             // With ERR installed bash records the whole subshell, even on success.
             // Otherwise the parent keeps the command from before the subshell.
-            if sh.solo != n {
+            if sh.solo != n || sh.virt != 0 {
                 sh.cmd_node = shown.0
                 sh.cmd_part = shown.1
                 sh.cmd_unit = shown.2
@@ -2122,6 +2122,8 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 return
             }
             one_status(mut sh)
+            // For the last stage the parent checks once all statuses are known.
+            if sh.solo == n && sh.virt != 0 { return }
             if sh.err_trap && sh.status != 0 {
                 sh.line = line_near(sh, n, sh.line)
                 if sh.solo == n { show_command(mut sh, n, CP_ALL) }
@@ -2140,8 +2142,9 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             if sh.err_trap && sh.status != 0 && sh.jump == 0 {
                 let end = sh.c.at(n + 1 + sh.c.at(n + 1))
                 sh.line = line_near(sh, end, sh.line)
-                // After `.. | ( )` bash runs the trap twice.
-                if (sh.c.at(end) & 0xff) == C_SUB && sh.quiet == 0 && !sh.in_trap && sh.depth <= sh.err_at && !sh.o.errtrace { special_trap(mut sh, TR_ERR) }
+                // Bash checks both the final subshell and the pipeline with the
+                // completed PIPESTATUS. With lastpipe the stage already checked itself.
+                if is_sub(sh, end) && !(sh.o.lastpipe && !sh.o.monitor) && !sh.o.errexit { check(mut sh, false) }
             }
             check(mut sh, false)
         }
@@ -2218,7 +2221,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 } else if sh.jump == 0 { sh.status = 1 }
                 leave(mut sh, v)
                 // The parser keeps the redirects with the subshell's text.
-                if sh.solo != n {
+                if sh.solo != n || sh.virt != 0 {
                     sh.cmd_node = shown.0
                     sh.cmd_part = shown.1
                     sh.cmd_unit = shown.2
@@ -2229,6 +2232,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 sh.ends_at = ends
                 close_procs(mut sh, procs)
                 one_status(mut sh)
+                if sh.solo == n && sh.virt != 0 { return }
                 if sh.err_trap && sh.status != 0 { sh.line = line_near(sh, what, sh.line) }
                 // As with a bare ( ), the outer subshell checks its only command.
                 if sh.sole != n { check(mut sh, false) }
@@ -4011,6 +4015,9 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
     // With lastpipe the final command can change pipefail for later pipelines.
     let pipefail = sh.o.pipefail
     let k = sh.c.at(n + 1)
+    // With EXIT alone a final ( ) leaves the preceding simple command visible,
+    // even when that command runs in a separate process.
+    let remember = !bg && !sh.hold && !sh.err_trap && ends_here(sh) && is_sub(sh, sh.c.at(n + 1 + k))
     // With `lastpipe` the last stage is this subshell itself. Should it need a process, that one has to be the parent of
     // the other stages.
     if sh.virt != 0 && !bg && sh.o.lastpipe && !go_real(mut sh) { return }
@@ -4033,6 +4040,12 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
         let cmd = sh.c.at(n + 2 + i)
         if sh.sub == 0 { sh.lone = (sh.c.at(cmd) & 0xff) == C_SIMPLE }
         let last = i + 1 == k
+        if remember && !last && (sh.c.at(cmd) & 0xff) == C_SIMPLE {
+            sh.cmd_node = NONE
+            sh.cmd_unit = sh.unit
+            sh.cmd_at = sh.c.at(cmd + 6)
+            sh.cmd_len = sh.c.at(cmd + 7)
+        }
         // Every stage starts with the status from before the pipeline.
         sh.status = before
         let next: i64 = -1
