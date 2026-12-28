@@ -2242,12 +2242,13 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     }
 }
 
-/// The command after `!`. When `set -e` is on already, nothing inside it ends the shell. When a function turns it on
-/// itself, only the status that is turned around doesn't count.
+/// With `set -e` already on, or in a test, `!` suppresses failures throughout the command.
+/// Otherwise the ERR trap and a new `set -e` still apply inside a function, group or eval.
 priv fn run_turned(mut sh: Sh, n: u32) needs { Sys } {
     sh.turned = false
     let k = sh.c.at(n) & 0xff
-    let inner = k == C_GROUP || (k == C_SIMPLE && sh.c.at(n + 2) != NONE && sh.c.names[sh.c.at(n + 2).to_u64()].func != NONE)
+    let id = if k == C_SIMPLE { sh.c.at(n + 2) } else { NONE }
+    let inner = k == C_GROUP || (id != NONE && (sh.c.names[id.to_u64()].func != NONE || sh.c.names[id.to_u64()].builtin == B_EVAL))
     if !inner || sh.quiet > 0 || sh.o.errexit {
         sh.quiet += 1
         run(mut sh, n, false)
@@ -3408,11 +3409,11 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.cmd_at = sh.c.at(n + 6)
         sh.cmd_len = sh.c.at(n + 7)
     }
+    // The exemption belongs to this command, not the first command of its DEBUG trap.
+    let spare = std.mem.replace(mut sh.spare, false)
     if sh.debug && !sh.nowait {
         if sh.debugged == n { sh.debugged = NONE } else if debug_trap(mut sh) { return }
     }
-    let spare = sh.spare
-    sh.spare = false
     let tm = sh.tmp.len()
     let am = sh.args.len()
     let procs = sh.procs.len()

@@ -8,6 +8,38 @@ set -e; f() { false; echo "after false"; }; ! true; echo a; ! { true; }; echo b;
 set -e; f() { false; echo in; }; if ! f; then echo x; else echo y; fi; ! (false); echo c; ! f || echo d; echo e
 ### set -e that a function turns on itself
 f() { set -e; echo $-; false; echo in; }; (! f; echo out); echo $?; (if f; then echo y; fi; echo z); echo $?; g() { set +e; set -e; false; echo g; }; set -e; ! g; echo out; trap 'echo E' ERR; ! false; h() { false; echo h; }; ! h; echo end
+### ERR sees the failure inside a negated eval only once
+trap 'echo "err $? $BASH_COMMAND"' ERR
+! eval 'false; echo continued' >log
+echo "continued $?"
+trap ':' DEBUG
+! eval 'false'
+echo "failed $?"
+### ERR and EXIT see the correct command after a nested eval
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+! eval 'eval false'
+### ERR inside negated eval in conditional lists and functions
+set -E
+trap 'echo "err $? $BASH_COMMAND"' ERR
+inner() { false; echo inner; }
+outer() { ! eval inner; echo "outer $?"; }
+outer
+if ! eval inner; then echo then; else echo else; fi
+! eval false && echo and
+! eval true || echo or
+false || ! eval 'false || echo handled; false'
+echo "after $?"
+### errexit enabled before a negated eval
+set -eE
+trap 'echo "err $?"' ERR
+! eval 'false; echo continued'
+echo "after $?"
+### errexit enabled inside a negated eval
+trap 'echo "err $?" >>events' ERR
+trap 'echo "exit $?" >>events' EXIT
+! eval 'set -e; false; echo bad >inside'
+echo bad >outside
 ### empty arguments and separators
 set -- one '' two; IFS=:; for i in $*; do echo "<$i>"; done; for i in $@; do echo "[$i]"; done; IFS=; for i in $*; do echo "($i)"; done; set -- '' ''; echo "${*:-none}" "${@:-none}"; unset IFS; for i in $*; do echo no; done
 ### kill in the background

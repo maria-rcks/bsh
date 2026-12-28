@@ -4,6 +4,7 @@ namespace bsh
 pub const B_ECHO: u32 = 1
 pub const B_PRINTF: u32 = 2
 pub const B_REAL: u32 = 40 // from here on, redirections really move descriptors
+pub const B_EVAL: u32 = 40
 pub const B_FORK: u32 = 50 // from here on, a subshell may need a process of its own
 pub const B_EXEC: u32 = 50
 
@@ -52,7 +53,7 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 => exit(mut sh, am), 36 => logout(mut sh, am), 29 => caller(mut sh, am)
         30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am)
         35 => bind(mut sh, am)
-        40 => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
+        B_EVAL => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
         59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am), 66 => history(mut sh, am), 68 => complete(mut sh, am), 69 => compopt(mut sh, am)
         _ => refuse(mut sh, "this builtin")
@@ -1809,7 +1810,14 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let quiet = std.mem.replace(mut sh.text_quiet, sh.quiet)
     sh.inside += 1
     let err = err_aside(mut sh)
+    // The text of the last command goes away with the eval. Its caller's traps see the eval itself.
+    let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
     run_text(mut sh, move t, line, "eval")
+    sh.cmd_node = shown.0
+    sh.cmd_part = shown.1
+    sh.cmd_unit = shown.2
+    sh.cmd_at = shown.3
+    sh.cmd_len = shown.4
     text_over(mut sh, quiet)
     err_again(mut sh, err)
     sh.level_x -= 1
