@@ -183,6 +183,50 @@ true | (echo data; echo ok >published) >&8
 echo "$? [${PIPESTATUS[*]}]"
 exec 8>&-
 wait "$reader"
+### pipeline traps keep SIGPIPE from a builtin redirected inside the final subshell
+exec 8> >(:)
+wait "$!"
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (echo data >&8; echo bad >published)
+### pipeline traps with lastpipe report the redirected builtin's signal to the parent
+exec 8> >(:)
+wait "$!"
+shopt -s lastpipe
+set -E
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (printf data >&8; echo bad >>published)
+### pipeline traps isolate a redirected builtin even with the parent's PIPE trap
+exec 8> >(:)
+wait "$!"
+trap 'echo bad >caught' PIPE
+true | (builtin echo data >&8; echo bad >published)
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps keep a redirected builtin's own PIPE trap
+exec 8> >(:)
+wait "$!"
+true | (trap 'echo caught >>signals' PIPE; echo data >&8; echo "$?" >published)
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps preserve ignored SIGPIPE for a redirected builtin
+exec 8> >(:)
+wait "$!"
+trap '' PIPE
+true | (echo data >&8; echo "$?" >published)
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps signal only a builtin that actually writes to the closed pipe
+exec 8> >(:)
+wait "$!"
+true | (printf '' >&8; echo ok >&8 >published; echo data 9>&8 >&9; echo bad >>published)
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps let an open pipe drain a redirected builtin's output
+exec 8> >(/bin/cat >received)
+reader=$!
+echo payload | (read line; echo "$line" >&8; echo ok >published)
+echo "$? [${PIPESTATUS[*]}]"
+exec 8>&-
+wait "$reader"
 ### pipeline traps count the final subshell once
 set -E
 trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR

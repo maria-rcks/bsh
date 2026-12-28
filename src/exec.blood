@@ -49,7 +49,7 @@ priv fn write_failed(mut sh: Sh, r: i64) needs { Sys } {
 }
 
 /// After a builtin that wrote something. Answers its status.
-priv fn after_output(mut sh: Sh, id: u32, st: i32) -> i32 needs { Sys } {
+priv fn after_output(mut sh: Sh, id: u32, st: i32, redirected: bool) -> i32 needs { Sys } {
     let status = st
     if sh.aerr && sh.jump == 0 {
         // A builtin had a text for an integer variable that is no number: that ends the line.
@@ -59,6 +59,23 @@ priv fn after_output(mut sh: Sh, id: u32, st: i32) -> i32 needs { Sys } {
     if sh.ofd == -1 || sh.out.len() == sh.obase { return status }
     sh.out_name = id
     sh.out_line = sh.line
+    // A builtin may write straight to a script descriptor without moving fd 1.
+    // Check the final destination only when there are bytes to write. POLLERR
+    // on a pipe writer means the last reader has gone.
+    if redirected && sh.virt != 0 && sh.ofd >= 0 && sh.ofd < OWN {
+        let set: [i32; 2] = [sh.ofd.to_i32(), 0]
+        if Sys.sc_poll(SYS_POLL, mut set, 1, 0) > 0 && (set[1] >> 16 & 8) != 0 && stat_fd(sh.ofd).kind() == 0x1000 && sig_ignored(13) == 0 && sig_blocked(13) == 0 {
+            // go_real normally flushes in the parent. Only the child may
+            // attempt this write and receive SIGPIPE.
+            let data = std.mem.replace(mut sh.out, std.bytes.Bytes.new())
+            let base = std.mem.replace(mut sh.obase, 0)
+            let child = go_real(mut sh)
+            sh.out = move data
+            sh.obase = base
+            if !child { sh.out.truncate(base); return status }
+            sh.lazy = 0
+        }
+    }
     if sh.ofd == 1 {
         if sh.lazy == LAZY_ASK { classify(mut sh) }
         if (sh.lazy == 1 || (sh.lazy == 2 && sh.quiet == 0 && !sh.o.errexit && !sh.err_trap)) && sh.out.len() - sh.obase < 65536 && status == 0 {
@@ -3731,7 +3748,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
                 // tested eval or sourced file still suppresses failures throughout its text.
                 let inner_quiet = if b == B_BUILTIN && sh.quiet > sh.text_quiet { sh.text_quiet } else if spare { 0 } else { sh.quiet }
                 let st = builtin(mut sh, b, am, tail, inner_quiet)
-                if sh.jump != J_AWAY { sh.status = after_output(mut sh, id, st) }
+                if sh.jump != J_AWAY { sh.status = after_output(mut sh, id, st, nr > 0) }
             }
             if redirected && sh.redirected > 0 { sh.redirected -= 1 }
         }
@@ -3744,7 +3761,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
             sh.where = id
             let st = builtin(mut sh, b, am, tail, sh.quiet)
             sh.where = NONE
-            sh.status = after_output(mut sh, id, st)
+            sh.status = after_output(mut sh, id, st, false)
         } else {
             settle(mut sh)
             let ends = ends_now(sh)
@@ -3755,7 +3772,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
                 sh.where = id
                 let st = builtin(mut sh, b, am, tail, sh.quiet)
                 sh.where = NONE
-                sh.status = after_output(mut sh, id, st)
+                sh.status = after_output(mut sh, id, st, sh.ofd != ends.ofd)
             } else if sh.jump == 0 {
                 sh.status = 1
                 if sh.o.posix && is_special(b) { end_script(mut sh, 1, false) }

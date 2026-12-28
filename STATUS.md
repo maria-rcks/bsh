@@ -116,7 +116,7 @@ Where bsh is different:
 - `BASH_ALIASES` and `BASH_CMDS` are empty: `declare -A` lists them like bash, but aliases don't show up in them.
 - `$((k ? z : ))` with `set -u` and no `z` ends the script in bash.
 - `caller` in a trap names the script in a few places where bash names the sourced file.
-- With descriptor 8 open to a pipe whose reader has already exited, `true | (echo data; echo bad >published) >&8` now ends the final stage with SIGPIPE (141) and leaves `published` absent. With ERR and EXIT traps and `set -E -o pipefail`, their output matched Bash 5.2.37 with `lastpipe` and `errexit` independently on and off. This check covers redirection of the whole subshell. Redirecting only the builtin, as in `true | (echo data >&8; echo bad >published)`, can still end bsh itself.
+- When the reader on descriptor 8 has already exited, both `true | (echo data >&8; echo bad >published)` and `true | (echo data; echo bad >published) >&8` now end the final stage with SIGPIPE (141) and leave `published` absent. The parent’s ERR and EXIT output matched Bash 5.2.37 with `set -E` and each combination of `lastpipe`, `pipefail` and `errexit`. A builtin redirected to a pipe with a reader keeps running without an extra fork.
 - With `set -eE -o pipefail` and an ERR trap that writes to stdout, `true | { false; } | true` can return 1 or 141 depending on whether the last stage closes the pipe before the trap writes. On one core, bsh usually returned 141 and Bash 5.2.37 returned 1. Both returned 141 when the reader had already closed and 1 with `cat` draining the pipe. Changing the SIGPIPE trap after a write now leaves that write under the previous signal handling.
 
 `test/silent.sh` holds the cases that were like this once.
@@ -141,6 +141,26 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 ## Measured
 
 [docs/numbers.md](docs/numbers.md) has every test, every shell, the machine, the noise and the commands to repeat it.
+
+### A builtin writing to a closed pipe
+
+On `8c0096e`, `true | (echo data >&8; echo bad >published)` killed the shell when the reader on descriptor 8 had already exited. Tracing process creation and exit on Linux showed the corrected shell forked once more for that write. The child died from SIGPIPE and the shell returned 141. An open pipe, ignored SIGPIPE and a builtin that wrote nothing kept their previous fork counts. The shell ran the test without executing another program.
+
+Four of seven new cases differed on `8c0096e`. All 178 focused comparisons and a separate 748-case check of files, diagnostics, output and exit status matched Bash 5.2.37 after the change. Run the pipeline cases with `uv run --no-project test/compare.py ./bsh test/found.sh --jobs 1 -k 'pipeline traps'`.
+
+For two optimized musl builds on one shared core, the executable grew by 576 bytes to 1,740,528 bytes. The table gives median paired changes over 16 pairs with alternating order. Positive numbers mean more time. The middle half of the pairs spanned zero in every row, so the measurements don't establish a speed change.
+
+| Work per shell | Wall time | CPU time |
+| --- | ---: | ---: |
+| 600 pipelines from `printf` to `read` | −0.11% | −0.54% |
+| 450 pipelines reading a line and appending it to a file | +1.71% | +2.06% |
+| 500 writing the line to an open file on descriptor 8 | +2.41% | +2.09% |
+| 400 writing the line to a draining pipe on descriptor 8 | −1.67% | −1.79% |
+| 400 redirecting the whole subshell to the draining pipe | +0.54% | +0.75% |
+| 60 pipelines from `true` to a subshell writing to the draining pipe and a file | +0.41% | −0.96% |
+| 6,000 iterations of `:` without a pipeline | −1.51% | +6.23% |
+
+In six more pairs, the shell read its own peak resident size from `VmHWM` in `/proc/self/status`. Across the pipeline workloads the medians changed by −4 to +4 KiB. The plain loop rose from 1,408 to 1,414 KiB. The launcher's peak masked these differences in `wait4`.
 
 ### Waiting for background workers
 
