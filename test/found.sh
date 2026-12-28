@@ -197,6 +197,26 @@ trap 'echo "debug $BASH_COMMAND"' DEBUG
 trap 'echo "err $? $BASH_COMMAND"' ERR
 /bin/true |& ((0)) >out
 true | ((0)) >out
+### pipeline traps keep the preceding command for a bare brace group
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true |& { echo once >>count; false; }
+echo bad >published
+### pipeline traps with pipefail and a successful bare brace group
+set -o pipefail
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+false | { echo done; }
+### pipeline traps with EXIT alone after a successful bare brace group
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+echo payload | { read line; echo "$line" >>received; }
+### pipeline traps with lastpipe keep the command inside a bare brace group
+shopt -s lastpipe
+set -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | { echo once >>count; false; }
 ### pipeline traps keep the preceding command for a redirected brace group
 trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
