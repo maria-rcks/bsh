@@ -3432,12 +3432,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     let ns = sh.c.at(n + 3)
     let nw = sh.c.at(n + 4)
     let nr = sh.c.at(n + 5)
-    if !sh.hold {
-        sh.cmd_node = NONE
-        sh.cmd_unit = sh.unit
-        sh.cmd_at = sh.c.at(n + 6)
-        sh.cmd_len = sh.c.at(n + 7)
-    }
+    show_command(mut sh, n, CP_ALL)
     // The exemption belongs to this command, not the first command of its DEBUG trap.
     let spare = std.mem.replace(mut sh.spare, false)
     if sh.debug && !sh.nowait {
@@ -4001,12 +3996,7 @@ priv fn subshell_job(mut sh: Sh, n: u32) needs { Sys } {
 
 /// Shows the DEBUG trap a simple command that starts as a process of its own. True if it must not run.
 priv fn forbidden(mut sh: Sh, cmd: u32) -> bool needs { Sys } {
-    if !sh.hold {
-        sh.cmd_node = NONE
-        sh.cmd_unit = sh.unit
-        sh.cmd_at = sh.c.at(cmd + 6)
-        sh.cmd_len = sh.c.at(cmd + 7)
-    }
+    show_command(mut sh, cmd, CP_ALL)
     sh.debugged = cmd
     debug_trap(mut sh)
 }
@@ -4048,12 +4038,15 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
         let last = i + 1 == k
         if remember && !last {
             if (sh.c.at(cmd) & 0xff) == C_SIMPLE {
-                sh.cmd_node = NONE
-                sh.cmd_unit = sh.unit
-                sh.cmd_at = sh.c.at(cmd + 6)
-                sh.cmd_len = sh.c.at(cmd + 7)
-            } else if final_test && sh.err_trap && is_sub(sh, cmd) {
-                show_command(mut sh, if (sh.c.at(cmd) & 0xff) == C_REDIR { sh.c.at(cmd + 2) } else { cmd }, CP_ALL)
+                show_command(mut sh, cmd, CP_ALL)
+            } else if final_test && sh.err_trap {
+                // |& wraps the subshell outside any redirects in its source.
+                let both = sh.c.at(cmd) == (C_REDIR | CF_PIPE_STDERR)
+                let src = if both { sh.c.at(cmd + 2) } else { cmd }
+                if is_sub(sh, src) {
+                    let sub = if (sh.c.at(src) & 0xff) == C_REDIR { sh.c.at(src + 2) } else { src }
+                    show_command(mut sh, sub, if both { CP_PIPE_STDERR } else { CP_ALL })
+                }
             }
         }
         // Every stage starts with the status from before the pipeline.

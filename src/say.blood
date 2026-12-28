@@ -220,15 +220,15 @@ pub fn command_source(mut sh: Sh) -> std.bytes.Bytes {
 }
 
 pub fn command_shown(mut sh: Sh) -> std.bytes.Bytes {
-    if sh.cmd_node == NONE {
-        let s = command_source(mut sh)
-        // Expanded arguments are already the text to show, including their spacing.
-        if sh.cmd_unit == NONE { return s }
-        return layout(mut sh, s, false)
-    }
+    // Expanded arguments and saved commands already have their final spelling.
+    if sh.cmd_node == NONE && sh.cmd_unit == NONE { return command_source(mut sh) }
     let part = sh.cmd_part
     let s = text_of(mut sh, sh.cmd_node)
     let t = layout(mut sh, s, false)
+    if part == CP_PIPE_STDERR {
+        t.push_str(" 2>&1")
+        return t
+    }
     if part == CP_ALL { return t }
     // Of a loop or `case` only the head.
     let nl = std.bytes.find_byte(t, 0, t.len(), '\n')
@@ -254,13 +254,22 @@ pub fn command_shown(mut sh: Sh) -> std.bytes.Bytes {
 pub const CP_ALL: u32 = 0
 pub const CP_HEAD: u32 = 1
 pub const CP_FORMULA: u32 = 2 // and 3 and 4
+pub const CP_PIPE_STDERR: u32 = 5
 
-/// The compound command that $BASH_COMMAND shows from now on.
+/// The command that $BASH_COMMAND shows from now on.
 @inline
 pub fn show_command(mut sh: Sh, n: u32, part: u32) {
     if sh.hold { return }
-    sh.cmd_node = n
-    sh.cmd_part = part
+    if (sh.c.at(n) & 0xff) == C_SIMPLE {
+        sh.cmd_node = NONE
+        sh.cmd_unit = sh.unit
+        sh.cmd_at = sh.c.at(n + 6)
+        sh.cmd_len = sh.c.at(n + 7)
+        sh.cmd_part = if (sh.c.at(n) & CF_PIPE_STDERR) != 0 { CP_PIPE_STDERR } else { CP_ALL }
+    } else {
+        sh.cmd_node = n
+        sh.cmd_part = part
+    }
 }
 
 // Attributes and `declare -p`

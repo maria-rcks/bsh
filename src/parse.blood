@@ -2142,9 +2142,10 @@ priv fn with_stderr(mut c: Code, cmd: u32, line: u32) -> u32 {
         for i in 0..8 + n { c.ops.push(c.ops[cmd.to_u64() + i]) }
         c.ops.push(r)
         c.ops[(node + 5).to_u64()] += 1
+        c.ops[node.to_u64()] |= CF_PIPE_STDERR
         return node
     }
-    let node = c.put4(C_REDIR, line, cmd, 1)
+    let node = c.put4(C_REDIR | CF_PIPE_STDERR, line, cmd, 1)
     c.ops.push(r)
     node
 }

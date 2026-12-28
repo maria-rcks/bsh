@@ -172,6 +172,31 @@ trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ER
 ((0)) >missing/out | true
 set -o pipefail
 ((0)) >missing/out | true
+### pipeline traps show the implicit redirect after explicit ones
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+echo once >>src 2>&1 |& ((0)) >out
+### pipeline traps show a redirected subshell before a conditional with |&
+set -E
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+(echo once) >src |& [[ a == b ]] >out
+### pipeline traps with |& run cleanup once when the final redirect fails
+set -eE
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ERR
+trap 'echo "exit $? $BASH_COMMAND" >>events' EXIT
+true |& ((0)) >missing/out
+echo bad >published
+### pipeline traps with |& keep the test itself under lastpipe
+shopt -s lastpipe
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true |& [[ a == b ]] >out
+### pipeline traps show the implicit redirect to DEBUG and clear it on the next command
+trap 'echo "debug $BASH_COMMAND"' DEBUG
+trap 'echo "err $? $BASH_COMMAND"' ERR
+/bin/true |& ((0)) >out
+true | ((0)) >out
 ### stdin traps show a failing arithmetic command
 /proc/$$/exe -s <<'SCRIPT'
 trap 'echo "err $? $BASH_COMMAND"' ERR
