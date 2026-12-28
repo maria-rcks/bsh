@@ -89,6 +89,7 @@ pub struct Parse {
     rword: u32 = NONE // the reserved word that `word` is; ASK until somebody has looked
     found: u32 = NONE // the number of the name that `word` is, if somebody has looked
     from: u64 = 0
+    compound_end: u64 = 0 // end of a compound command before its trailing redirections
     tline: u32 = 0
     err: u32 = 0
     want: u8 = 0 // the character PE_MATCH looks for
@@ -2030,7 +2031,9 @@ priv fn pipeline(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if !c.track && (c.at(node) & 0xff) != C_SUB { return n }
     let inner = c.at(node) & 0xff
     if k == C_PIPE || inner == C_SUB || (c.track_all && (inner == C_FOR || inner == C_CFOR || inner == C_CASE || inner == C_SELECT || inner == C_COND || inner == C_ARITH)) {
-        let to = if p.have { p.from } else { p.pos }
+        // BASH_COMMAND shows (( )) and [[ ]] without their redirects.
+        // A surrounding subshell still includes them in its own text.
+        let to = if k == C_REDIR && (inner == C_ARITH || inner == C_COND) { p.compound_end } else if p.have { p.from } else { p.pos }
         while to > from && is_blank(s[to - 1]) { to -= 1 }
         while from < to && (is_blank(s[from]) || s[from] == '\n') { from += 1 }
         while c.tracks.len() > 0 && c.tracks[c.tracks.len() - 1].0 >= node { c.tracks.truncate(c.tracks.len() - 1) }
@@ -2289,6 +2292,7 @@ priv fn cond_error(mut p: Parse) -> u32 {
 priv fn redirected(mut c: Code, mut p: Parse, s: [u8], cmd: u32, line: u32) -> u32 {
     if p.err != 0 { return NONE }
     let mark = c.kids.len()
+    let before_redirs = if p.have { p.from } else { p.pos }
     let ends = p.line
     while p.err == 0 && peek(mut c, mut p, s) == K_REDIR {
         let r = redirection(mut c, mut p, s)
@@ -2303,6 +2307,8 @@ priv fn redirected(mut c: Code, mut p: Parse, s: [u8], cmd: u32, line: u32) -> u
     }
     let n = c.kids.len() - mark
     if n == 0 { return cmd }
+    // Parsing a redirect target can itself parse more commands.
+    p.compound_end = before_redirs
     let _ = line
     let node = c.put4(C_REDIR, ends, cmd, n.to_u32())
     c.take_kids(mark)

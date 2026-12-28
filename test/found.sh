@@ -141,6 +141,32 @@ trap 'echo "exit $? $i $BASH_COMMAND"' EXIT
 ((i++))
 [[ i++ -eq 0 ]]
 SCRIPT
+### redirected test shows only the arithmetic command in ERR and EXIT
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+((0)) >out
+### redirected test keeps both trap messages in the file under errexit
+set -e
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+[[ 1 == 2 ]] >out
+echo bad >published
+### redirected test from stdin evaluates the target and expression once
+/proc/$$/exe -s <<'SCRIPT'
+i=0
+trap 'echo "err $? $i $BASH_COMMAND"' ERR
+trap 'echo "exit $? $i $BASH_COMMAND"' EXIT
+((i++)) >$(echo ran >> count; echo out)
+SCRIPT
+### redirected test keeps a comparison inside the brackets
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+[[ a > b ]] >out 2>&1
+### redirected test keeps the full subshell in the pipeline's parent traps
+set -E
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+true | ( [[ a == b ]] >inner ) >outer
 ### EXIT command after errexit inside eval
 set -eE
 trap 'echo "err $? $BASH_COMMAND"' ERR
