@@ -421,8 +421,8 @@ pub struct Sh {
     read_err: i64
     unit: u32 // the text that the running commands come from: a place in `texts`, or a function
     texts: Vec<std.bytes.Bytes>
-    cmd: Vec<std.bytes.Bytes> // expanded commands by text depth, so nested eval leaves its caller's words intact
-    cmd_unit: u32 // like unit, or NONE for expanded words at cmd[cmd_at]
+    cmd: Vec<std.bytes.Bytes> // saved compound command at zero, expanded commands at their text depth
+    cmd_unit: u32 // like unit, or NONE for the displayed command at cmd[cmd_at]
     cmd_at: u32
     cmd_len: u32
     hold: bool // a trap runs: $BASH_COMMAND stays what it was

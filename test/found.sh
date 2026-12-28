@@ -19,6 +19,28 @@ echo "failed $?"
 trap 'echo "err $? $BASH_COMMAND"' ERR
 trap 'echo "exit $? $BASH_COMMAND"' EXIT
 ! eval 'eval false'
+### final subshell keeps its command for EXIT after ERR
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(false)
+### final subshell keeps its status and command across nested calls
+trap 'echo "err $? $BASH_COMMAND" >>events' ERR
+trap 'echo "exit $? $BASH_COMMAND" >>events' EXIT
+( (exit 7) )
+### final subshell with a pipeline and redirected ERR
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+{ (true | false); } >out
+### final subshell command can be replaced by the next line
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(false)
+echo after
+### final subshell followed by a compound test
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(false)
+[[ x == y ]]
 ### EXIT command after errexit inside eval
 set -eE
 trap 'echo "err $? $BASH_COMMAND"' ERR

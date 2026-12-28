@@ -355,7 +355,20 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
                 sh.mild = was.1
             }
         }
-        if top { retire_jobs(mut sh) }
+        if top {
+            retire_jobs(mut sh)
+            // EXIT can still ask for the compound command after this line's
+            // code and literals are gone. Slot zero outlives the input texts.
+            if sh.cmd_node != NONE && ends_here(sh) {
+                let last = command_shown(mut sh)
+                sh.cmd_len = last.len().to_u32()
+                if sh.cmd.len() == 0 { sh.cmd.push(std.bytes.Bytes.new()) }
+                sh.cmd[0] = move last
+                sh.cmd_node = NONE
+                sh.cmd_unit = NONE
+                sh.cmd_at = 0
+            }
+        }
         if what.len() == 0 && ops > MANY && sh.keep_code && taken.len() == 0 && (sh.c.at(n) & 0xff) == C_FUNC { put_off(mut sh, n, ops, lits) }
         if sh.jump == J_LINE {
             // An error in the middle of a word leaves its marks behind, and what there was of the text.
@@ -599,6 +612,16 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
         sh.floor = (sh.c.ops.len(), sh.c.text.len())
         run(mut sh, n, false)
         retire_jobs(mut sh)
+        // The next read can reach EOF after throwing away this line.
+        if sh.cmd_node != NONE && ends_here(sh) {
+            let last = command_shown(mut sh)
+            sh.cmd_len = last.len().to_u32()
+            if sh.cmd.len() == 0 { sh.cmd.push(std.bytes.Bytes.new()) }
+            sh.cmd[0] = move last
+            sh.cmd_node = NONE
+            sh.cmd_unit = NONE
+            sh.cmd_at = 0
+        }
         sh.floor = (0, 0)
         sync_in(mut sh)
         if sh.jump == J_LINE {
