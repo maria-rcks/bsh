@@ -169,6 +169,30 @@ x=v; g() { local -n m=x; declare m=5; declare -p m x; m=6; echo "$x"; declare -a
 ### traps that functions set or remove, under eval and in the DEBUG trap itself
 g() { trap 'echo T' ERR; false; echo on; }; eval g || echo o; trap - ERR; g || echo o; trap - ERR; if eval 'g; false'; then :; fi; trap - ERR; echo g > lib; . ./lib || echo o; trap - ERR; eval false || echo o; x=$(eval g || echo o); echo "$x"
 trap 'echo "D $BASH_COMMAND"; f' DEBUG; f() { trap - DEBUG; echo in; }; echo a; x=$(trap -p); echo "$x"; trap - DEBUG; echo b
+### the first command and its DEBUG trap in eval and source
+printf '%s\n' 'echo "file $?"' 'return 12' >lib
+trap 'echo "debug $?"' DEBUG
+false; eval 'echo "eval $?"; false'; echo "after eval $?"
+false; source ./lib; echo "after source $?"
+set -T
+false; eval '. ./lib'; echo "after nested $?"
+### empty input and a first assignment in eval and source
+: >empty
+printf '# blank\n' >blank
+false; eval ''; echo "empty eval $?"
+false; eval '# blank'; echo "comment $?"
+false; . ./empty; echo "empty file $?"
+false; source ./blank; echo "blank file $?"
+false; eval 'v=$?'; echo "assignment $? value $v"
+### errexit and ERR when a sourced file returns the status passed through eval
+printf '%s\n' 'return "$?"' >lib
+set -eET
+trap 'echo "err $?"' ERR
+trap 'echo "debug $?"' DEBUG
+trap 'echo "exit $?"' EXIT
+fail() { return 7; }
+fail || eval 'source ./lib'
+echo success >published
 ### what the RETURN trap sees of the command before `return`
 f() { trap 'echo "st $?"' RETURN; false; return 3; }; f; echo "e $?"; trap - RETURN; g() { trap 'echo "st $?"' RETURN; (exit 5); return $((1+1)); }; g; echo "e $?"; trap - RETURN; printf '%s\n' "trap 'echo \"st \$?\"' RETURN" false 'return 3' > l; h() { . ./l; echo "a $?"; }; h; echo "e $?"
 ### names without a value behind ${!x}

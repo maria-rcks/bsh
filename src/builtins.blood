@@ -1802,7 +1802,6 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         t.push_bytes(arg(sh, k))
     }
     let line = sh.line
-    sh.status = 0
     sh.left = false
     sh.lower = false
     let first = text_begins(mut sh)
@@ -1881,7 +1880,6 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.frames.push(Frame { func: NONE, line, source: place.to_u32() })
     sh.source = place.to_u32()
     sh.sourced += 1
-    sh.status = 0
     sh.left = false
     sh.lower = false
     let first = text_begins(mut sh)

@@ -326,7 +326,12 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             break
         }
         if p.open_docs.len() > 0 { warn_docs(mut sh, mut p) }
-        if n == NONE { break }
+        if n == NONE {
+            // The first command of eval or a sourced file and its DEBUG trap see the caller's $?
+            // Empty input, including comments alone, succeeds without running a command.
+            if from == 0 && (what == "eval" || (what.len() == 0 && sh.sourced > 0)) { sh.status = 0 }
+            break
+        }
         if sh.o.verbose {
             let t = bytes_of(sh.texts[own].view_of()[from..p.pos])
             err_text(mut sh, t)

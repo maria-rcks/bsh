@@ -91,7 +91,7 @@ Where bsh is different:
 - `a[a[a[..` a hundred thousand deep doesn't end; bash gives up with an error.
 - In scripts, bsh follows Bash 5.2.37 for background jobs ended by SIGINT, SIGPIPE or SIGTERM. Even with `set -m`, the shell keeps their status for `wait -n` or `jobs` without printing a notice. Bash 5.2.21 reported termination with `set -m` in the earlier comparison.
 - For a lone worker that exits immediately, Bash 5.2.37 gave different answers across launches of `(exit 4) & /bin/sleep .04; wait %-`. It returned 127 with “no such job” in the original comparison and 4 in the follow-up. bsh returned 4 both times. Save `$!` and use `wait "$pid"` to identify a specific worker.
-- The ERR trap inside `! eval ..`, which bash runs, and `$?` in the DEBUG trap inside `eval` and sourced files.
+- Bash runs the ERR trap inside `! eval ..` where bsh skips it.
 - Several rounds of `x=1` in front of a function, `eval` or `unset` with `export`, `local` and `declare -g` in between: in about one of 300 random sequences another of the hidden values comes to light, or programs see it when they shouldn't.
 - When a `coproc` has ended, bash takes away `COPROC` and with it what nobody has read yet. bsh keeps both.
 - An earlier comparison reported that `$(wait -n)` waited for a `coproc` while bash returned 127. With only the parent’s coprocess running and blocked on input, neither shell waited. bsh returned 127 and Bash 5.2.37 returned 0. With `wait -n -p pid`, bsh left `pid` unset and Bash assigned the coprocess PID. Both parents could still exchange data with the coprocess and collect its exit status.
