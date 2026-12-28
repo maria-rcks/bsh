@@ -139,6 +139,50 @@ wait "$!"
 set -eE -o pipefail
 trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 true | (echo data; echo bad >published) >&8 | /bin/cat
+### pipeline traps stop a final subshell at the first write to a closed pipe
+exec 8> >(:)
+wait "$!"
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (echo data; echo bad >published) >&8
+### pipeline traps distinguish SIGPIPE in lastpipe from the whole pipeline
+exec 8> >(:)
+wait "$!"
+shopt -s lastpipe
+set -E -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (printf data; echo bad >>published) >&8
+### pipeline traps run the final subshell's EXIT before SIGPIPE ends it
+exec 8> >(:)
+wait "$!"
+set -eE -o pipefail
+true | (trap 'echo "exit $? $BASH_SUBSHELL $BASH_COMMAND" >exited' EXIT; echo data; echo bad >published) >&8
+### pipeline traps let the final subshell catch SIGPIPE
+exec 8> >(:)
+wait "$!"
+true | (trap 'echo caught >>signals' PIPE; echo data; echo after >published) >&8
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps preserve ignored SIGPIPE in the final subshell
+exec 8> >(:)
+wait "$!"
+trap '' PIPE
+true | (echo data; echo "$?" >published) >&8
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps let a final subshell redirect away from a closed pipe
+exec 8> >(:)
+wait "$!"
+true | (echo ok >published) >&8
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps let a final subshell finish with a draining reader
+exec 8> >(/bin/cat >received)
+reader=$!
+set -eE -o pipefail
+true | (echo data; echo ok >published) >&8
+echo "$? [${PIPESTATUS[*]}]"
+exec 8>&-
+wait "$reader"
 ### pipeline traps count the final subshell once
 set -E
 trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR

@@ -69,6 +69,9 @@ priv fn after_output(mut sh: Sh, id: u32, st: i32) -> i32 needs { Sys } {
     }
     let r = flush(mut sh)
     if r < 0 {
+        // An EXIT trap can defer fatal SIGPIPE. It sees the status from
+        // before the interrupted builtin, without a write error from it.
+        if r == -32 && sig_doomed() == 13 { run_traps(mut sh); return sh.status }
         write_failed(mut sh, r)
         return 1
     }
@@ -2219,6 +2222,15 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 sh.fed = (sh.fed && sh.solo == n) || feeds(sh, n + 4, sh.c.at(n + 3))
                 let ready = redirect(mut sh, n + 4, sh.c.at(n + 3), false)
                 sh.hide = false
+                // POLLERR on a pipe writer means the last reader has gone.
+                // Let SIGPIPE end only the subshell, before the next command can open a file.
+                if ready && sh.virt != 0 && sh.ofd == 1 && stat_fd(1).kind() == 0x1000 {
+                    let set: [i32; 2] = [1, 0]
+                    if Sys.sc_poll(SYS_POLL, mut set, 1, 0) > 0 && (set[1] >> 16 & 8) != 0 {
+                        ready = go_real(mut sh)
+                        if ready { sh.lazy = 0 }
+                    }
+                }
                 if ready {
                     if sh.sub == 1 { sh.lone = false }
                     let sole = sh.sole

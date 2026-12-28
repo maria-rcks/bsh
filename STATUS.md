@@ -116,7 +116,7 @@ Where bsh is different:
 - `BASH_ALIASES` and `BASH_CMDS` are empty: `declare -A` lists them like bash, but aliases don't show up in them.
 - `$((k ? z : ))` with `set -u` and no `z` ends the script in bash.
 - `caller` in a trap names the script in a few places where bash names the sourced file.
-- A final subshell writing to a pipe whose reader has already exited can run the next command before SIGPIPE ends bsh. With ERR and EXIT traps printing the status, `set -eE -o pipefail` and descriptor 8 open to such a pipe, `true | (echo data; echo bad >published) >&8` created `published` in bsh. Bash 5.2.37 reported status 141 for the stage and left the file absent.
+- With descriptor 8 open to a pipe whose reader has already exited, `true | (echo data; echo bad >published) >&8` now ends the final stage with SIGPIPE (141) and leaves `published` absent. With ERR and EXIT traps and `set -E -o pipefail`, their output matched Bash 5.2.37 with `lastpipe` and `errexit` independently on and off. This check covers redirection of the whole subshell. Redirecting only the builtin, as in `true | (echo data >&8; echo bad >published)`, can still end bsh itself.
 - With `set -eE -o pipefail` and an ERR trap that writes to stdout, `true | { false; } | true` can return 1 or 141 depending on whether the last stage closes the pipe before the trap writes. On one core, bsh usually returned 141 and Bash 5.2.37 returned 1. Both returned 141 when the reader had already closed and 1 with `cat` draining the pipe. Changing the SIGPIPE trap after a write now leaves that write under the previous signal handling.
 
 `test/silent.sh` holds the cases that were like this once.
