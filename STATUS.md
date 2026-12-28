@@ -149,6 +149,14 @@ Run `uv run --no-project test/lone_job.py ./bsh` on Linux with `pidfd_open` for 
 
 Run the job selection regressions with `uv run --no-project test/compare.py ./bsh test/control.sh --jobs 1 -k 'previous job|current job|%- after'`.
 
+### Changing pipefail in a pipeline
+
+With `shopt -s lastpipe` and job control off, the final function can change shell options. A pipeline uses the `pipefail` setting from its start. A change in the final function applies to subsequent pipelines.
+
+In a disposable directory, a function piped `git diff --no-index --name-only --exit-code -- left right` into a collector that ran `set +o pipefail`. The script captured the function's output under `set -eo pipefail`. With different files, `9b3e529` returned 0 and replaced the previous report. Bash 5.2.37 and the corrected bsh returned 1 and preserved the report. All three returned 0 with identical inputs.
+
+Three of four new cases differed on `9b3e529`. All four passed in the corrected build, along with 18 related script cases. Run the four with `uv run --no-project test/compare.py ./bsh test/control.sh --jobs 1 -k lastpipe`.
+
 ### Pipeline results in agent commands
 
 In a disposable Git repository with a tracked edit, this command returned 0 with `e713944`. Bash 5.2.37 and the corrected bsh returned 1. All three wrote identical patch and revision files, printed nothing and returned 0 on a clean tree.
@@ -160,7 +168,7 @@ printf '%s\n' "$rev" >revision
 exit "$rc"
 ```
 
-The revision lookup used to replace the previous pipeline's statuses while the shell expanded the assignments. The four cases at the end of `test/control.sh` cover this, nested substitutions, later pipeline stages and diagnostics. Run them with `uv run --no-project test/compare.py ./bsh test/control.sh --jobs 1 -k 'PIPESTATUS|revision lookup'`.
+The revision lookup used to replace the previous pipeline's statuses while the shell expanded the assignments. Four cases in `test/control.sh` cover this, nested substitutions, later pipeline stages and diagnostics. Run them with `uv run --no-project test/compare.py ./bsh test/control.sh --jobs 1 -k 'PIPESTATUS|revision lookup'`.
 
 Of 823 selected differential cases, 817 matched Bash 5.2.37. Five job-control differences and the reported Bash version also differed on `e713944`, with the same output and diagnostics. Both builds matched all 189 `test/danger.py` cases selected by `pipe status`. The seven [bos agent commands](https://github.com/maria-rcks/bos/blob/6dc8321258c0cd2121eab31092c28ee6dd336e18/blood/shells/inside.sh) also matched when run separately with the supplied bashrc, including the missing `nvm` and `type gs` diagnostics on this host.
 

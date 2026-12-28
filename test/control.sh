@@ -163,6 +163,44 @@ rev=$(/bin/echo main) rc=${PIPESTATUS[0]}
 echo "$rev" >revision
 exit "$rc"
 
+### lastpipe keeps an upstream failure when the final function disables pipefail
+shopt -s lastpipe
+set -o pipefail
+build() { echo revision; return 7; }
+collect() { read -r rev; set +o pipefail; }
+(exit 8) | build | collect
+echo "$? ${PIPESTATUS[*]} $rev"
+false | true
+echo "next $? ${PIPESTATUS[*]}"
+
+### lastpipe enabling pipefail affects the next pipeline
+shopt -s lastpipe
+set +o pipefail
+false | { set -o pipefail; }
+echo "$? ${PIPESTATUS[*]}"
+false | true
+echo "next $? ${PIPESTATUS[*]}"
+
+### lastpipe failure in a captured function stops publication
+set -eo pipefail
+shopt -s lastpipe
+echo previous >report
+check_changes() { echo edited; return 1; }
+collect() {
+    set +o pipefail
+    while IFS= read -r path; do echo "changed $path"; done
+}
+review() { check_changes | collect; }
+paths=$(review)
+printf '%s\n' "$paths" >report
+echo published >success
+
+### lastpipe still reports a failing final function
+shopt -s lastpipe
+set -o pipefail
+finish() { set +o pipefail; return 5; }
+if (exit 7) | finish; then echo success; else echo "$? ${PIPESTATUS[*]}"; fi
+
 ### background pipeline failure stops publication under errexit
 set -eo pipefail
 /bin/cat missing 2>error | /usr/bin/tee log &

@@ -3977,6 +3977,8 @@ priv fn forbidden(mut sh: Sh, cmd: u32) -> bool needs { Sys } {
 /// Runs the stages and waits for them, or records them as one background job.
 priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
     let bg = background_node != NONE
+    // With lastpipe the final command can change pipefail for later pipelines.
+    let pipefail = sh.o.pipefail
     let k = sh.c.at(n + 1)
     // With `lastpipe` the last stage is this subshell itself. Should it need a process, that one has to be the parent of
     // the other stages.
@@ -4198,7 +4200,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
     if sh.ofd == -1 && sh.pipe_r >= 0 { drain(mut sh) }
     if sh.jump != 0 { return }
     let status = done[done.len() - 1]
-    if sh.o.pipefail {
+    if pipefail {
         status = 0
         for d in done { if d != 0 { status = d } }
     }
