@@ -5,6 +5,8 @@ pub const B_ECHO: u32 = 1
 pub const B_PRINTF: u32 = 2
 pub const B_REAL: u32 = 40 // from here on, redirections really move descriptors
 pub const B_EVAL: u32 = 40
+pub const B_COMMAND: u32 = 43
+pub const B_BUILTIN: u32 = 44
 pub const B_FORK: u32 = 50 // from here on, a subshell may need a process of its own
 pub const B_EXEC: u32 = 50
 
@@ -39,7 +41,8 @@ pub fn needs_process(sh: Sh, b: u32, am: u64) -> bool {
     }
 }
 
-pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
+/// Carry the outer command's test context through `command` and `builtin` until eval runs.
+pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool, inner_quiet: u32) -> i32 needs { Sys } {
     match b {
         1 => echo(mut sh, am), 2 => printf(mut sh, am), 3 => test_builtin(mut sh, am, false), 4 => test_builtin(mut sh, am, true)
         5 | 6 => 0, 7 => 1, 8 => pwd(mut sh, am), 9 => read(mut sh, am), 10 => cd(mut sh, am)
@@ -53,7 +56,8 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool) -> i32 needs { Sys } {
         24 | 33 => mapfile(mut sh, am), 25 => return_(mut sh, am), 26 => leave_loop(mut sh, am, J_BREAK), 27 => leave_loop(mut sh, am, J_CONTINUE), 28 => exit(mut sh, am), 36 => logout(mut sh, am), 29 => caller(mut sh, am)
         30 => compgen(mut sh, am), 31 => kill(mut sh, am), 32 => dirs(mut sh, am)
         35 => bind(mut sh, am)
-        B_EVAL => eval_(mut sh, am), 41 | 42 => source(mut sh, am), 43 => command_(mut sh, am, tail), 44 => builtin_(mut sh, am, tail)
+        B_EVAL => eval_(mut sh, am, inner_quiet), 41 | 42 => source(mut sh, am)
+        B_COMMAND => command_(mut sh, am, tail, inner_quiet), B_BUILTIN => builtin_(mut sh, am, tail, inner_quiet)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
         59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am), 66 => history(mut sh, am), 68 => complete(mut sh, am), 69 => compopt(mut sh, am)
         _ => refuse(mut sh, "this builtin")
@@ -1790,7 +1794,7 @@ priv fn err_again(mut sh: Sh, t: u32) {
     sh.err_trap = true
 }
 
-priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+priv fn eval_(mut sh: Sh, am: u64, inner_quiet: u32) -> i32 needs { Sys } {
     let i = am + 1
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 } else if i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
         let ch = arg(sh, i)[1]
@@ -1807,6 +1811,7 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.lower = false
     let first = text_begins(mut sh)
     sh.level_x += 1
+    let caller = std.mem.replace(mut sh.quiet, inner_quiet)
     let quiet = std.mem.replace(mut sh.text_quiet, sh.quiet)
     sh.inside += 1
     let err = err_aside(mut sh)
@@ -1820,6 +1825,7 @@ priv fn eval_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.cmd_len = shown.4
     text_over(mut sh, quiet)
     err_again(mut sh, err)
+    sh.quiet = caller
     sh.level_x -= 1
     if first { sh.text_moved = NO_TEXT }
     if sh.jump == 0 { sh.line = line }
@@ -1963,13 +1969,20 @@ priv fn search_file(mut sh: Sh, name: [u8]) -> Option<std.bytes.Bytes> needs { S
 }
 
 /// Runs the words since `am` without looking at functions.
-priv fn run_words(mut sh: Sh, am: u64, tail: bool, only: bool) -> i32 needs { Sys } {
+priv fn run_words(mut sh: Sh, am: u64, tail: bool, only: bool, inner_quiet: u32) -> i32 needs { Sys } {
     let s = sh.args[am]
     let id = name_in_tmp(mut sh, s.at, s.len)
     let b = sh.c.names[id.to_u64()].builtin
     if b != 0 {
         if b >= B_FORK && sh.virt != 0 && needs_process(sh, b, am) && !go_real(mut sh) { return 0 }
-        return builtin(mut sh, b, am, tail)
+        let st = builtin(mut sh, b, am, tail, inner_quiet)
+        // `builtin command` checks the result before the caller can negate it. A failed
+        // list such as `eval 'false && true'` ends the script here without another ERR.
+        if !only && sh.by_builtin && inner_quiet == 0 && sh.o.errexit && st != 0 && sh.jump == 0 {
+            sh.jump = J_EXIT
+            sh.by_e = true
+        }
+        return st
     }
     if only {
         complain_at(mut sh, "builtin", bytes_of(arg(sh, am)), ": not a shell builtin")
@@ -1979,7 +1992,7 @@ priv fn run_words(mut sh: Sh, am: u64, tail: bool, only: bool) -> i32 needs { Sy
     sh.status
 }
 
-priv fn builtin_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
+priv fn builtin_(mut sh: Sh, am: u64, tail: bool, inner_quiet: u32) -> i32 needs { Sys } {
     let i = am + 1
     if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
     if i >= sh.args.len() { return 0 }
@@ -1989,13 +2002,13 @@ priv fn builtin_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
     for w in [".", "source", "eval"] { if std.bytes.eq(arg(sh, i), w) { text = true } }
     sh.tame = sh.tame || !text
     let by = std.mem.replace(mut sh.by_builtin, true)
-    let st = run_words(mut sh, i, tail, true)
+    let st = run_words(mut sh, i, tail, true, inner_quiet)
     sh.by_builtin = by
     sh.tame = was
     st
 }
 
-priv fn command_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
+priv fn command_(mut sh: Sh, am: u64, tail: bool, inner_quiet: u32) -> i32 needs { Sys } {
     let f = std.bytes.Bytes.new()
     let bad: u8 = 0
     let .Some(i) = letters(sh, am, b"pvV", mut f, mut bad) else { return usage(mut sh, "command", bad, "command [-pVv] command [arg ...]") }
@@ -2009,7 +2022,7 @@ priv fn command_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
         let old = sh.vars[V_PATH.to_u64()].val
         sh.vars[V_PATH.to_u64()].val = sh.heap.make(b"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         hook(mut sh, V_PATH)
-        let st = run_words(mut sh, i, false, false)
+        let st = run_words(mut sh, i, false, false, inner_quiet)
         let now = sh.vars[V_PATH.to_u64()].val
         sh.heap.drop(now)
         sh.vars[V_PATH.to_u64()].val = old
@@ -2018,7 +2031,7 @@ priv fn command_(mut sh: Sh, am: u64, tail: bool) -> i32 needs { Sys } {
     }
     let was = sh.tame
     sh.tame = true
-    let st = run_words(mut sh, i, tail, false)
+    let st = run_words(mut sh, i, tail, false, inner_quiet)
     sh.tame = was
     st
 }

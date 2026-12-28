@@ -2249,14 +2249,13 @@ priv fn run_turned(mut sh: Sh, n: u32) needs { Sys } {
     let k = sh.c.at(n) & 0xff
     let id = if k == C_SIMPLE { sh.c.at(n + 2) } else { NONE }
     let inner = k == C_GROUP || (id != NONE && (sh.c.names[id.to_u64()].func != NONE || sh.c.names[id.to_u64()].builtin == B_EVAL))
-    if !inner || sh.quiet > 0 || sh.o.errexit {
-        sh.quiet += 1
-        run(mut sh, n, false)
-        sh.quiet -= 1
-        return
-    }
-    sh.spare = true
+    // An expanded name or `command` can still resolve to eval after the words are expanded.
+    let indirect = k == C_SIMPLE && (id == NONE || sh.c.names[id.to_u64()].builtin == B_COMMAND)
+    sh.spare = (inner || indirect) && sh.quiet == 0 && !sh.o.errexit
+    let quiet = !inner || !sh.spare
+    if quiet { sh.quiet += 1 }
     run(mut sh, n, false)
+    if quiet { sh.quiet -= 1 }
     sh.spare = false
 }
 
@@ -3503,7 +3502,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     let c = sh.c.names[id.to_u64()]
     let shows = sh.shows
     sh.shows = if sh.final == n && sh.stands != NONE && c.func == NONE && (c.builtin == 0 || c.builtin == B_EXEC || std.bytes.eq(sh.c.name(id), b"command")) && !own_traps(sh) { sh.stands } else { NONE }
-    run_command(mut sh, id, n, ns, am, redirs, nr, tail, stage)
+    run_command(mut sh, id, n, ns, am, redirs, nr, tail, stage, spare)
     sh.lower = false
     sh.shows = shows
     if last && sh.jump == 0 && sh.virt == 0 && sh.traps.len() > 0 && sh.c.names[id.to_u64()].builtin == 0 && sh.c.names[id.to_u64()].func == NONE {
@@ -3628,7 +3627,7 @@ priv fn nothing_left(mut sh: Sh, n: u32, ns: u32, redirs: u32, nr: u32) needs { 
 }
 
 /// Runs a function, builtin or program with its variables and redirections.
-priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, nr: u32, tail: bool, stage: bool) needs { Sys } {
+priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, nr: u32, tail: bool, stage: bool, spare: bool) needs { Sys } {
     let b = sh.c.names[id.to_u64()].builtin
     let fun = sh.c.names[id.to_u64()].func != NONE && !(sh.o.posix && is_special(b))
     sh.ran += 1
@@ -3680,7 +3679,10 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
             if nr > 0 && sh.redirected > 0 { sh.redirected -= 1 }
         } else {
             if stage { sh.words_of -= 1 }
-            let st = builtin(mut sh, b, am, tail)
+            // A test of `builtin` doesn't test the commands in its eval. An enclosing
+            // tested eval or sourced file still suppresses failures throughout its text.
+            let inner_quiet = if b == B_BUILTIN && sh.quiet > sh.text_quiet { sh.text_quiet } else if spare { 0 } else { sh.quiet }
+            let st = builtin(mut sh, b, am, tail, inner_quiet)
             if sh.jump != J_AWAY { sh.status = after_output(mut sh, id, st) }
         }
         if nr > 0 && is_stage(sh, n) { leave_process(mut sh) }
@@ -3690,7 +3692,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         if nr == 0 {
             if stage { sh.words_of -= 1 }
             sh.where = id
-            let st = builtin(mut sh, b, am, tail)
+            let st = builtin(mut sh, b, am, tail, sh.quiet)
             sh.where = NONE
             sh.status = after_output(mut sh, id, st)
         } else {
@@ -3701,7 +3703,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
             if soft_redirect(mut sh, redirs, nr, mut opened) && (!later || assign_for(mut sh, n, ns, fun, id, am)) {
                 if stage { sh.words_of -= 1 }
                 sh.where = id
-                let st = builtin(mut sh, b, am, tail)
+                let st = builtin(mut sh, b, am, tail, sh.quiet)
                 sh.where = NONE
                 sh.status = after_output(mut sh, id, st)
             } else if sh.jump == 0 {
@@ -3847,7 +3849,7 @@ priv fn fork_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32,
     own_place(mut sh)
     child_ends(mut sh, if pin < 0 && (sh.fed || takes_input(sh, redirs, nr)) { NO_CHANGE } else { pin }, pout, bg)
     sh.left = bg
-    run_command(mut sh, id, n, ns, am, redirs, nr, true, sh.words_of > 0)
+    run_command(mut sh, id, n, ns, am, redirs, nr, true, sh.words_of > 0, false)
     leave_process(mut sh)
     0
 }

@@ -40,6 +40,49 @@ trap 'echo "err $?" >>events' ERR
 trap 'echo "exit $?" >>events' EXIT
 ! eval 'set -e; false; echo bad >inside'
 echo bad >outside
+### indirect eval through builtin under negation and errexit
+set -e
+trap 'echo "err $? $BASH_COMMAND" >>events' ERR
+trap 'echo "exit $?" >>events' EXIT
+! builtin eval false
+echo bad >published
+### indirect eval through builtin in a tested function
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $?"' EXIT
+f() { if ! builtin -- eval 'false; echo bad >inside'; then echo bad; fi; }
+f || echo caught
+echo bad >outside
+### indirect eval keeps the outer command's error handling
+set -eE
+trap 'echo "err $?"' ERR
+v=eval
+! command eval 'false; echo command'
+echo "status $?"
+! "$v" 'false; echo variable'
+echo "status $?"
+! command builtin eval 'false; echo wrapped'
+if eval 'builtin eval false; echo tested'; then echo ok; fi
+! builtin command eval false
+echo bad >published
+### indirect eval with a failed list under builtin command
+set -e
+trap 'echo "err $?" >>events' ERR
+trap 'echo "exit $?" >>events' EXIT
+! builtin eval 'false && echo bad'
+echo "status $?"
+! builtin command eval 'false || echo handled; false && echo bad'
+echo bad >published
+### indirect eval and ERR in conditional lists without errexit
+trap 'echo "err $? $BASH_COMMAND"' ERR
+v=eval
+! "$v" false; echo "variable $?"
+! command eval false; echo "command $?"
+! builtin "$v" false; echo "builtin $?"
+! "$v" false && echo handled
+! command eval false && echo handled
+! builtin eval 'false || echo recovered; false' && echo handled
+false || echo done
 ### empty arguments and separators
 set -- one '' two; IFS=:; for i in $*; do echo "<$i>"; done; for i in $@; do echo "[$i]"; done; IFS=; for i in $*; do echo "($i)"; done; set -- '' ''; echo "${*:-none}" "${@:-none}"; unset IFS; for i in $*; do echo no; done
 ### kill in the background
