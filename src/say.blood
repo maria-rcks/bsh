@@ -208,6 +208,7 @@ pub fn command_source(mut sh: Sh) -> std.bytes.Bytes {
     let at = sh.cmd_at.to_u64()
     let len = sh.cmd_len.to_u64()
     if sh.cmd_at == NONE { return std.bytes.Bytes.new() }
+    if sh.cmd_unit == NONE { return sh.cmd[at].clone() }
     if (sh.cmd_unit & 0x8000_0000) != 0 {
         let f = sh.funcs[(sh.cmd_unit & 0x7fff_ffff).to_u64()]
         if f.from == NONE || at < f.from.to_u64() || at - f.from.to_u64() + len > f.len.to_u64() { return std.bytes.Bytes.new() }
@@ -221,6 +222,8 @@ pub fn command_source(mut sh: Sh) -> std.bytes.Bytes {
 pub fn command_shown(mut sh: Sh) -> std.bytes.Bytes {
     if sh.cmd_node == NONE {
         let s = command_source(mut sh)
+        // Expanded arguments are already the text to show, including their spacing.
+        if sh.cmd_unit == NONE { return s }
         return layout(mut sh, s, false)
     }
     let part = sh.cmd_part

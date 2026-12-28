@@ -165,6 +165,33 @@ trap 'echo "exit $?" >>events' EXIT
 echo "status $?"
 ! builtin command eval 'false || echo handled; false && echo bad'
 echo bad >published
+### builtin command eval shows expanded arguments without the wrapper or its redirects
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+v=eval
+builtin -- command -- "$v" 'false' '>tmp' >out
+echo bad >published
+### builtin command eval keeps the pipeline text and redirected output
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+builtin command eval 'true | false' >out
+echo bad >published
+### builtin command eval preserves the outer words across nested calls
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+builtin command eval 'builtin command eval false >inner' >out
+### builtin command eval preserves spacing and quotes on explicit exit
+trap 'echo "exit $? <$BASH_COMMAND>"' EXIT
+builtin command eval -- 'exit 5;  echo "never"' >out
+echo bad >published
+### builtin command eval as a pipeline stage leaves the parent command intact
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+true | builtin command eval 'false' >out
+echo bad >published
 ### indirect eval and ERR in conditional lists without errexit
 trap 'echo "err $? $BASH_COMMAND"' ERR
 v=eval

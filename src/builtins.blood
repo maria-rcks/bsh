@@ -1980,6 +1980,22 @@ priv fn run_words(mut sh: Sh, am: u64, tail: bool, only: bool, inner_quiet: u32)
     let b = sh.c.names[id.to_u64()].builtin
     if b != 0 {
         if b >= B_FORK && sh.virt != 0 && needs_process(sh, b, am) && !go_real(mut sh) { return 0 }
+        // `builtin command eval` runs the expanded words as a new command.
+        // A trap or the parent of a pipeline stage still sees its own command.
+        if b == B_EVAL && !only && sh.by_builtin && !sh.hold && sh.solo == NONE {
+            let depth = sh.texts.len()
+            while sh.cmd.len() <= depth { sh.cmd.push(std.bytes.Bytes.new()) }
+            let words = std.bytes.Bytes.new()
+            for i in am..sh.args.len() {
+                if i > am { words.push_byte(' ') }
+                words.push_bytes(arg(sh, i))
+            }
+            sh.cmd_node = NONE
+            sh.cmd_unit = NONE
+            sh.cmd_at = depth.to_u32()
+            sh.cmd_len = words.len().to_u32()
+            sh.cmd[depth] = move words
+        }
         let st = builtin(mut sh, b, am, tail, inner_quiet)
         // `builtin command` checks the result before the caller can negate it. A failed
         // list such as `eval 'false && true'` ends the script here without another ERR.
