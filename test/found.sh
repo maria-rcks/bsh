@@ -146,6 +146,32 @@ set -o pipefail
 trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
 false | ((1)) >out
+### pipeline traps run cleanup once when the final redirect cannot open
+set -eE
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ERR
+trap 'echo "exit $? $BASH_COMMAND" >>events' EXIT
+true | ((0)) >missing/out
+echo bad >published
+### pipeline traps preserve the pipeline status after a failed conditional redirect
+set -E -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ERR
+true | [[ 1 == 2 ]] 2>errors >missing/out
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps keep the inherited ERR when the redirected test runs
+set -eE
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ERR
+true | [[ 1 == 2 ]] >out
+### pipeline traps keep the lastpipe shell's own redirect failure
+shopt -s lastpipe
+set -E
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ERR
+true | ((0)) >missing/out
+### pipeline traps leave a failed first redirect to pipefail
+set -E
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ERR
+((0)) >missing/out | true
+set -o pipefail
+((0)) >missing/out | true
 ### stdin traps show a failing arithmetic command
 /proc/$$/exe -s <<'SCRIPT'
 trap 'echo "err $? $BASH_COMMAND"' ERR

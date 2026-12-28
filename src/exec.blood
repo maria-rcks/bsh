@@ -2251,7 +2251,8 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             } else if sh.jump == 0 {
                 sh.status = 1
                 restore(mut sh, mark)
-                check(mut sh, false)
+                // If the stage never started, only the parent checks its status.
+                if sh.solo != n { check(mut sh, false) }
             }
             restore(mut sh, mark)
             close_procs(mut sh, procs)
