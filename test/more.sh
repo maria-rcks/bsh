@@ -176,6 +176,31 @@ false; eval 'echo "eval $?"; false'; echo "after eval $?"
 false; source ./lib; echo "after source $?"
 set -T
 false; eval '. ./lib'; echo "after nested $?"
+### DEBUG listings in nested sourced files with and without functrace
+printf '%s\n' 'echo "inner $?"' 'trap -p DEBUG' 'trap -p' 'return 7' >inner
+printf '%s\n' 'trap -p DEBUG' 'false' '. ./inner' 'echo "back $?"' 'trap -p DEBUG' >outer
+trap ': other' USR1
+trap 'echo "debug $?"' DEBUG
+source ./outer; trap -p DEBUG
+set -T
+source ./outer; trap -p DEBUG
+### DEBUG reset in a sourced file and visibility during RETURN
+printf '%s\n' 'trap - DEBUG' 'return 8' >lib
+trap 'echo caller' DEBUG
+trap 'echo returning; trap -p DEBUG' RETURN
+. ./lib; echo "after $?"; trap -p DEBUG
+set -T
+. ./lib; echo "after $?"; trap -p DEBUG
+### DEBUG replacement in a sourced file survives a nested reset
+echo 'trap - DEBUG' >inner
+printf '%s\n' 'trap "echo replacement" DEBUG' '. ./inner' 'trap -p DEBUG' >outer
+trap 'echo caller' DEBUG
+. ./outer; trap -p DEBUG
+### DEBUG listing in a file sourced by the trap itself
+echo 'echo file; trap -p DEBUG' >lib
+trap '. ./lib' DEBUG
+echo command
+trap - DEBUG
 ### empty input and a first assignment in eval and source
 : >empty
 printf '# blank\n' >blank

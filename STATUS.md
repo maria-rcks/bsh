@@ -100,7 +100,6 @@ Where bsh is different:
 - A signal that comes from outside while the shell is in a `( )` or `$( )` that needed no process of its own: both end together. In bash the subshell is another process and goes on alone. With `kill $$` in the script itself, or a program that is told the shell's number or `$PPID`, it is as in bash.
 - After an error in a stage of a pipeline that is one simple command, bash runs the EXIT trap of the script in there too, and once more at its end. bsh runs it once.
 - A function that calls itself for ever inside `( )` ends the whole shell, in bash only the `( )`. `set -x` in the EXIT trap of a `( )` shows one `+` less after `eval`.
-- `trap -p` in a sourced file shows a DEBUG trap that doesn't run there.
 - After `declare ..` or an array in between, `x=$(IFS=; echo $*)` can be one word in one shell and several in the other.
 - History expansion in a script that switches it on with `set -H -o history`: `^old^new` and `!!` are taken for commands there. When Ctrl+C ends the last stage of a pipeline and has a trap, `$?` in the trap is 130 in bsh and 0 in bash.
 - `BASH_ARGC` and `BASH_ARGV` stay empty, with `extdebug` too. `$UID` and `$EUID` are always the real ones, in bash an environment that has them wins.

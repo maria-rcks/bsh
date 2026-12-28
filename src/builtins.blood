@@ -1884,9 +1884,13 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.lower = false
     let first = text_begins(mut sh)
     sh.level_x += 1
-    // Like a function, the file doesn't have the DEBUG trap unless `set -T` says so, or it sets one itself.
+    // Without `set -T`, even `trap -p` in the file must not see the caller's DEBUG trap.
     let debug = sh.debug
-    if !sh.o.functrace { sh.debug = false }
+    let debug_at = sh.debug_at
+    let saved_debug = if !sh.o.functrace && (debug || sh.in_debug) && sh.traps.len() > TR_DEBUG {
+        std.mem.replace(mut sh.traps[TR_DEBUG], NONE)
+    } else { NONE }
+    if saved_debug != NONE { sh.debug = false }
     let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
     let quiet = std.mem.replace(mut sh.text_quiet, sh.quiet)
     sh.inside += 1
@@ -1923,7 +1927,15 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         sh.pos_n = n
         sh.pos_own = own
     }
-    if debug && sh.traps.len() > TR_DEBUG && sh.traps[TR_DEBUG] != NONE { sh.debug = true }
+    // A reset leaves the caller's trap alone. A replacement, even an empty one, stays.
+    if saved_debug != NONE {
+        if sh.traps.len() == 0 { sh.traps = Vec.filled(68, NONE) }
+        if sh.traps[TR_DEBUG] == NONE {
+            sh.traps[TR_DEBUG] = saved_debug
+            sh.debug = debug
+            sh.debug_at = debug_at
+        } else { sh.trap_free.push(saved_debug) }
+    }
     sh.status
 }
 priv fn search_file(mut sh: Sh, name: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
