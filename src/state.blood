@@ -307,6 +307,7 @@ pub struct Sh {
     virt: u32
     virts: u32
     sub: u32
+    stage_subs: u32 // virtual pipeline stages already counted by an explicit ( )
     away: i64
     real: bool // this process is a subshell
     pid: i64

@@ -315,6 +315,7 @@ priv fn state(mut o: std.bytes.Bytes, sh: Sh) {
     number(mut o, "sourced", sh.sourced.to_i64())
     number(mut o, "virt", sh.virt.to_i64())
     number(mut o, "sub", sh.sub.to_i64())
+    number(mut o, "stage_subs", sh.stage_subs.to_i64())
     number(mut o, "quiet", sh.quiet.to_i64())
     number(mut o, "loops", sh.loops.to_i64())
     number(mut o, "last_bg", sh.last_bg)

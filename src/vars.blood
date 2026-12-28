@@ -892,7 +892,7 @@ pub fn push_dynamic(mut sh: Sh, id: u32) -> bool needs { Sys } {
             u.push_i64(v % 1000000 + 1000000)
             sh.tmp.push_bytes(u.view_of()[1..])
         }
-        V_BASH_SUBSHELL => sh.tmp.push_u64((sh.sub - sh.words_of).to_u64())
+        V_BASH_SUBSHELL => sh.tmp.push_u64((sh.sub - sh.words_of - sh.stage_subs).to_u64())
         V_ARGV0 => sh.tmp.push_bytes(sh.zero)
         V_SHELLOPTS => push_shellopts(mut sh)
         V_BASHOPTS => push_bashopts(mut sh)

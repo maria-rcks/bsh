@@ -4160,6 +4160,9 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
                 sh.flat = (sh.c.at(cmd) & 0xff) == C_SIMPLE
                 sh.flat_at = sh.depth
                 sh.fed = true
+                // The stage and its explicit ( ) need separate saved state,
+                // but together add only one level to BASH_SUBSHELL.
+                if kind == C_SUB { sh.stage_subs += 1 }
             } else { sh.solo = NONE }
             let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
             run(mut sh, cmd, true)
@@ -4167,6 +4170,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
                 restore(mut sh, mark)
                 sh.solo = v.solo
             } else {
+                if kind == C_SUB { sh.stage_subs -= 1 }
                 if sh.virt == v.id { restore(mut sh, mark) }
                 leave(mut sh, v)
                 if keep_previous {

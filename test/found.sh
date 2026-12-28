@@ -109,6 +109,32 @@ shopt -s lastpipe
 trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
 true | (exit 3) >out
+### pipeline traps count the final subshell once
+set -E
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (false)
+### pipeline traps retain the nested subshell inside a redirected stage
+set -eE
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | ( (false) >inner ) >outer
+echo bad >published
+### pipeline traps count a subshell in a lastpipe stage
+shopt -s lastpipe
+set -E
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | (false) >out
+### pipeline traps restore the depth after a nested pipeline
+set -E
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+true | (true | (false))
+echo "$? $BASH_SUBSHELL [${PIPESTATUS[*]}]"
+### pipeline traps expand the final subshell redirect at the same depth as its body
+set -E
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+true | (echo "$BASH_SUBSHELL $(echo $BASH_SUBSHELL)"; false) >file$BASH_SUBSHELL
 ### pipeline traps with a simple last stage still see that stage
 set -o pipefail
 trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
