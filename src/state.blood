@@ -452,6 +452,7 @@ pub struct Sh {
     gave_up: bool // an error has ended a function together with the script: $FUNCNAME still shows `main`
     text_moved: u64 // how much was redirected when the outermost `eval` or sourced file began, or NO_TEXT
     text_ends: (i64, u64, i64, i64)
+    text_command: (u32, u32, u32, u32, u32) // command shown to EXIT while the outermost eval or source is running
     debugged: u32 // the stage of a pipeline that the DEBUG trap has seen already
     trap_status: i32 // how the last trap's command ended
     final: u32 // the last command of this process, or NONE: a program there takes its place

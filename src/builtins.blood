@@ -1762,6 +1762,7 @@ priv fn opt_word(mut sh: Sh, am: u64, own: bool, i: u64) -> std.bytes.Bytes {
 
 /// Notes where the output goes when an `eval` or sourced file outside of functions begins. True for the outermost.
 priv fn text_begins(mut sh: Sh) -> bool {
+    if sh.inside == 0 { sh.text_command = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len) }
     if sh.depth > 0 || sh.text_moved != NO_TEXT { return false }
     sh.text_moved = sh.moved.len()
     sh.text_ends = (sh.ofd, sh.obase, sh.efd, sh.ifd)
@@ -1809,6 +1810,7 @@ priv fn eval_(mut sh: Sh, am: u64, inner_quiet: u32) -> i32 needs { Sys } {
     let line = sh.line
     sh.left = false
     sh.lower = false
+    let outer = sh.text_command
     let first = text_begins(mut sh)
     sh.level_x += 1
     let caller = std.mem.replace(mut sh.quiet, inner_quiet)
@@ -1824,6 +1826,7 @@ priv fn eval_(mut sh: Sh, am: u64, inner_quiet: u32) -> i32 needs { Sys } {
     sh.cmd_at = shown.3
     sh.cmd_len = shown.4
     text_over(mut sh, quiet)
+    sh.text_command = outer
     err_again(mut sh, err)
     sh.quiet = caller
     sh.level_x -= 1
@@ -1896,6 +1899,7 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.sourced += 1
     sh.left = false
     sh.lower = false
+    let outer = sh.text_command
     let first = text_begins(mut sh)
     sh.level_x += 1
     // Without `set -T`, even `trap -p` in the file must not see the caller's DEBUG trap.
@@ -1910,7 +1914,14 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.inside += 1
     let err = err_aside(mut sh)
     run_text(mut sh, move t, 1, "")
+    // The file's text is gone. RETURN, ERR and EXIT see the command that read it.
+    sh.cmd_node = shown.0
+    sh.cmd_part = shown.1
+    sh.cmd_unit = shown.2
+    sh.cmd_at = shown.3
+    sh.cmd_len = shown.4
     text_over(mut sh, quiet)
+    sh.text_command = outer
     err_again(mut sh, err)
     sh.level_x -= 1
     if first { sh.text_moved = NO_TEXT }
@@ -1924,12 +1935,6 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     sh.line = line
     sh.frames.truncate(sh.frames.len() - 1)
     if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && sh.jump == 0 {
-        // $BASH_COMMAND is the command that read the file.
-        sh.cmd_node = shown.0
-        sh.cmd_part = shown.1
-        sh.cmd_unit = shown.2
-        sh.cmd_at = shown.3
-        sh.cmd_len = shown.4
         special_trap(mut sh, 66)
     }
     if sh.jump == 0 { sh.status = now }

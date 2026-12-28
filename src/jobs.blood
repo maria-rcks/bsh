@@ -447,6 +447,15 @@ pub fn leave_shell(mut sh: Sh, last: i32) needs { Sys } {
             sh.in_exit = true
             sh.where = NONE
             sh.hold = true
+            // An early exit can reach the trap before eval or source returns.
+            // ERR has seen the failing command. EXIT sees the outer caller.
+            if sh.inside > 0 {
+                sh.cmd_node = sh.text_command.0
+                sh.cmd_part = sh.text_command.1
+                sh.cmd_unit = sh.text_command.2
+                sh.cmd_at = sh.text_command.3
+                sh.cmd_len = sh.text_command.4
+            }
             run_text(mut sh, move text, 1, "exit trap")
             // An error in the trap doesn't change how the shell ended.
             if sh.jump != J_EXIT || sh.unbound != 0 { sh.status = if sh.unbound != 0 && sh.o.errexit { 1 } else { code } }

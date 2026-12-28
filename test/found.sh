@@ -19,6 +19,43 @@ echo "failed $?"
 trap 'echo "err $? $BASH_COMMAND"' ERR
 trap 'echo "exit $? $BASH_COMMAND"' EXIT
 ! eval 'eval false'
+### EXIT command after errexit inside eval
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+eval false
+echo bad >published
+### EXIT command after a nested eval keeps the outer redirection
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+eval 'eval false >inner' >outer
+echo bad >published
+### EXIT command after a failing pipeline inside eval
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+! builtin eval 'true | false' >out
+echo bad >published
+### EXIT command after an explicit exit in a sourced file
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+echo 'exit 7' >lib
+eval '. ./lib'
+echo bad >published
+### EXIT command after a sourced file calls eval
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+echo 'eval false' >lib
+source ./lib >out
+echo bad >published
+### EXIT command after a sourced file returns to the caller
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+echo 'return 4' >lib
+. ./lib
+echo bad >published
 ### ERR inside negated eval in conditional lists and functions
 set -E
 trap 'echo "err $? $BASH_COMMAND"' ERR
