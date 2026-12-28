@@ -114,6 +114,33 @@ set -o pipefail
 trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
 (exit 7) | true
+### stdin traps show a failing arithmetic command
+/proc/$$/exe -s <<'SCRIPT'
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+((0))
+SCRIPT
+### stdin traps show a failing conditional under errexit
+/proc/$$/exe -s <<'SCRIPT'
+set -e
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+[[ 1 == 2 ]]
+echo bad >published
+SCRIPT
+### stdin traps keep the final successful test for EXIT alone
+/proc/$$/exe -s <<'SCRIPT'
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+[[ a == a ]]
+SCRIPT
+### stdin traps show expressions without evaluating them again
+/proc/$$/exe -s <<'SCRIPT'
+i=0
+trap 'echo "err $? $i $BASH_COMMAND"' ERR
+trap 'echo "exit $? $i $BASH_COMMAND"' EXIT
+((i++))
+[[ i++ -eq 0 ]]
+SCRIPT
 ### EXIT command after errexit inside eval
 set -eE
 trap 'echo "err $? $BASH_COMMAND"' ERR

@@ -541,6 +541,12 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
             p.last = ended
             ready_parse(sh, mut p)
             p.ends = ends.clone()
+            // As in run_text, keep compound command text as soon as we see
+            // BASH_COMMAND. A trap can need it before its own body is parsed.
+            if !sh.c.track_all && std.bytes.find(sh.texts[0].view_of(), 0, p.end, b"BASH_COMMAND") < p.end {
+                sh.c.track = true
+                sh.c.track_all = true
+            }
             if !sh.c.late_braces {
                 let all = sh.texts[0].clone()
                 note_braces(mut sh, all)
