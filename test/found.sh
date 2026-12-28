@@ -46,6 +46,61 @@ trap 'echo "err $? $BASH_COMMAND" >>events' ERR
 trap 'echo "exit $?" >>events' EXIT
 ! builtin eval false
 echo bad >published
+### redirected eval restores the caller's streams for EXIT on errexit
+set -eE
+trap 'echo "err $? $BASH_COMMAND"; echo failure >&2' ERR
+trap 'echo "exit $?"; echo leaving >&2' EXIT
+! builtin eval 'echo before; false; echo bad >inside' >out 2>&1
+echo bad >published
+### redirected eval in a function leaves the function's redirection for EXIT
+set -eE
+trap 'echo "err $?"' ERR
+trap 'echo "exit $? $1"' EXIT
+f() { ! builtin eval false >inner; echo bad >inside; }
+f arg >outer
+echo bad >published
+### redirected eval keeps its streams for an explicit exit
+set -e
+trap 'echo "exit $?"; echo leaving >&2' EXIT
+! builtin eval 'exit 9' >out 2>err
+echo bad >published
+### redirected eval keeps its streams for a failing pipeline
+set -eE
+trap 'echo "err $?"' ERR
+trap 'echo "exit $?"' EXIT
+! builtin eval 'true | false' >out
+echo bad >published
+### redirected eval without errexit restores streams on return
+trap 'echo "err $?"; echo failure >&2' ERR
+trap 'echo "exit $?"; echo leaving >&2' EXIT
+! builtin eval 'false; echo continued' >out 2>err
+echo "after $?"
+echo ok >published
+### redirected eval keeps the outer file when the inner eval fails
+set -eE
+trap 'echo "err $?"' ERR
+trap 'echo "exit $?"' EXIT
+eval 'eval false >inner' >outer
+echo bad >published
+### redirected eval does not run a failing ERR trap again in EXIT
+set -eE
+trap 'echo "err $?"; echo failure >&2' ERR
+trap 'echo "exit $?"; echo leaving >&2' EXIT
+! builtin eval 'eval false >inner' 2>&-
+echo bad >published
+### redirected eval inside a function keeps the outer text's file on pipeline failure
+set -eE
+trap 'echo "exit $? $1"' EXIT
+f() { eval 'eval "true | false" >inner' >outer; }
+f arg
+echo bad >published
+### redirected source restores the caller's streams on errexit
+set -eE
+trap 'echo "err $?"' ERR
+trap 'echo "exit $?"' EXIT
+echo false >lib
+. ./lib >out
+echo bad >published
 ### indirect eval through builtin in a tested function
 set -eE
 trap 'echo "err $? $BASH_COMMAND"' ERR

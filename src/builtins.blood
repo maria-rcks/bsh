@@ -542,7 +542,7 @@ priv fn leave_loop(mut sh: Sh, am: u64, how: u32) -> i32 needs { Sys } {
             let trap = std.mem.replace(mut sh.err_trap, false)
             // A shell that ends here ends without its EXIT trap.
             if sh.o.errexit && sh.quiet == 0 && sh.virt == 0 && sh.traps.len() > 0 { sh.traps[0] = NONE }
-            check(mut sh)
+            check(mut sh, true)
             sh.err_trap = trap
             if sh.jump != 0 { return 1 }
             sh.jump = J_BREAK

@@ -2077,7 +2077,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             if has_jobs(sh) {
                 subshell_job(mut sh, n)
                 one_status(mut sh)
-                check(mut sh)
+                check(mut sh, false)
                 return
             }
             // A signal that ends the inner subshell ends this one too, so it isn't one without a process then.
@@ -2116,7 +2116,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 show_command(mut sh, n, CP_ALL)
             }
             // As the only command of another ( ) it is that one's end too.
-            if sh.sole != n { check(mut sh) }
+            if sh.sole != n { check(mut sh, false) }
         }
         C_PIPE => {
             if sig_pending() != 0 && sh.virt == 0 {
@@ -2132,7 +2132,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 // After `.. | ( )` bash runs the trap twice.
                 if (sh.c.at(end) & 0xff) == C_SUB && sh.quiet == 0 && !sh.in_trap && sh.depth <= sh.err_at && !sh.o.errtrace { special_trap(mut sh, TR_ERR) }
             }
-            check(mut sh)
+            check(mut sh, false)
         }
         C_COND => {
             if sig_pending() != 0 && sh.virt == 0 {
@@ -2151,7 +2151,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 sh.status = 2
             } else { sh.status = if r { 0 } else { 1 } }
             one_status(mut sh)
-            check(mut sh)
+            check(mut sh, false)
         }
         C_ARITH => {
             if sig_pending() != 0 && sh.virt == 0 {
@@ -2176,7 +2176,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 sh.status = 1
             } else { sh.status = if v != 0 { 0 } else { 1 } }
             one_status(mut sh)
-            check(mut sh)
+            check(mut sh, false)
         }
         C_REDIR => {
             if dying(mut sh) { return }
@@ -2209,7 +2209,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 close_procs(mut sh, procs)
                 one_status(mut sh)
                 if sh.err_trap && sh.status != 0 { sh.line = line_near(sh, what, sh.line) }
-                check(mut sh)
+                check(mut sh, false)
                 return
             }
             // At the end of a process nothing is put back, and bash doesn't put it aside either.
@@ -2224,7 +2224,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             } else if sh.jump == 0 {
                 sh.status = 1
                 restore(mut sh, mark)
-                check(mut sh)
+                check(mut sh, false)
             }
             restore(mut sh, mark)
             close_procs(mut sh, procs)
@@ -2233,7 +2233,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             sh.line = line_at(sh, n)
             sh.status = 0
             define(mut sh, sh.c.at(n + 2), n)
-            check(mut sh)
+            check(mut sh, false)
         }
         C_BG => if !dying(mut sh) { background(mut sh, n) }
         C_TIME => if !dying(mut sh) { timed(mut sh, n) }
@@ -2268,14 +2268,16 @@ pub fn one_status(mut sh: Sh) {
 
 /// `set -e` and the ERR trap, after a command whose status nobody tests.
 @inline
-pub fn check(mut sh: Sh) needs { Sys } {
-    if sh.status != 0 && sh.jump == 0 && ((sh.quiet == 0 && (sh.o.errexit || sh.err_trap)) || (sh.err_trap && sh.quiet <= sh.err_quiet)) { failed(mut sh) }
+pub fn check(mut sh: Sh, simple: bool) needs { Sys } {
+    if sh.status != 0 && sh.jump == 0 && ((sh.quiet == 0 && (sh.o.errexit || sh.err_trap)) || (sh.err_trap && sh.quiet <= sh.err_quiet)) { failed(mut sh, simple) }
 }
 
 @cold
-priv fn failed(mut sh: Sh) needs { Sys } {
+priv fn failed(mut sh: Sh, simple: bool) needs { Sys } {
     if sh.err_trap && !sh.in_trap && (sh.depth <= sh.err_at || sh.o.errtrace) { special_trap(mut sh, 65) }
-    if sh.o.errexit && sh.quiet == 0 && sh.jump == 0 { end_by_e(mut sh) }
+    // A failed simple command unwinds the nearest redirected call before EXIT.
+    // A pipeline, subshell or compound test keeps that call's redirections.
+    if sh.o.errexit && sh.quiet == 0 && sh.jump == 0 { end_by_e(mut sh, simple && sh.redirected > 0) }
 }
 
 /// The line that a command notes.
@@ -3440,7 +3442,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         }
         if !sh.subst_status { sh.status = 0 }
         one_status(mut sh)
-        if sh.solo != n { check(mut sh) }
+        if sh.solo != n { check(mut sh, true) }
         return
     }
     sh.subst_status = false
@@ -3461,7 +3463,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.tmp.truncate(tm)
         close_procs(mut sh, procs)
         one_status(mut sh)
-        if sh.solo != n { check(mut sh) }
+        if sh.solo != n { check(mut sh, true) }
         return
     }
     let id = sh.c.at(n + 2)
@@ -3481,7 +3483,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.tmp.truncate(tm)
         if sh.jump == 0 {
             one_status(mut sh)
-            if sh.solo != n { check(mut sh) }
+            if sh.solo != n { check(mut sh, true) }
         }
         return
     }
@@ -3537,9 +3539,9 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     if sh.err_trap && !trap {
         // A trap that the command itself has set isn't for its own status.
         sh.err_trap = false
-        if sh.solo != n { check(mut sh) }
+        if sh.solo != n { check(mut sh, true) }
         sh.err_trap = true
-    } else if sh.solo != n { check(mut sh) }
+    } else if sh.solo != n { check(mut sh, true) }
 }
 
 /// Before a command that does something of its own first, such as opening a file: whether a signal ends the shell here.
@@ -3657,6 +3659,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         if b >= B_FORK && !fun && sh.virt != 0 && needs_process(sh, b, am) && !go_real(mut sh) { return }
         let mark = sh.moved.len()
         let lost = false
+        let redirected = false
         if nr > 0 && !redirect(mut sh, redirs, nr, !fun && b == B_EXEC && (sh.args.len() == am + 1 || (sh.args.len() == am + 2 && std.bytes.eq(arg(sh, am + 1), b"--")))) {
             // `command prog` is as good as the program.
             if !fun && sh.jump != 0 && sh.args.len() > am + 1 && std.bytes.eq(sh.c.name(id), b"command") {
@@ -3671,23 +3674,26 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
                 sh.status = 1
                 if is_special(b) && !fun && !sh.interactive && sh.o.posix && !sh.tame { end_script(mut sh, 1, false) }
             }
-        } else if later && !assign_for(mut sh, n, ns, fun, id, am) { } else if fun {
+        } else if later && !assign_for(mut sh, n, ns, fun, id, am) { } else {
             if stage { sh.words_of -= 1 }
-            if nr > 0 { sh.redirected += 1 }
-            sh.whole = sh.solo == n
-            call(mut sh, id, am)
-            if nr > 0 && sh.redirected > 0 { sh.redirected -= 1 }
-        } else {
-            if stage { sh.words_of -= 1 }
-            // A test of `builtin` doesn't test the commands in its eval. An enclosing
-            // tested eval or sourced file still suppresses failures throughout its text.
-            let inner_quiet = if b == B_BUILTIN && sh.quiet > sh.text_quiet { sh.text_quiet } else if spare { 0 } else { sh.quiet }
-            let st = builtin(mut sh, b, am, tail, inner_quiet)
-            if sh.jump != J_AWAY { sh.status = after_output(mut sh, id, st) }
+            // Functions, eval and sourced files can run more commands, including through command or builtin.
+            redirected = sh.moved.len() > mark && (fun || (b >= B_EVAL && b <= B_BUILTIN))
+            if redirected { sh.redirected += 1 }
+            if fun {
+                sh.whole = sh.solo == n
+                call(mut sh, id, am)
+            } else {
+                // A test of `builtin` doesn't test the commands in its eval. An enclosing
+                // tested eval or sourced file still suppresses failures throughout its text.
+                let inner_quiet = if b == B_BUILTIN && sh.quiet > sh.text_quiet { sh.text_quiet } else if spare { 0 } else { sh.quiet }
+                let st = builtin(mut sh, b, am, tail, inner_quiet)
+                if sh.jump != J_AWAY { sh.status = after_output(mut sh, id, st) }
+            }
+            if redirected && sh.redirected > 0 { sh.redirected -= 1 }
         }
         if nr > 0 && is_stage(sh, n) { leave_process(mut sh) }
         if sh.moved.len() > mark { restore(mut sh, mark) }
-        if fun && nr > 0 && sh.by_e && sh.jump == J_EXIT { end_by_e(mut sh) }
+        if redirected && sh.by_e && sh.jump == J_EXIT { end_by_e(mut sh, false) }
     } else if b != 0 {
         if nr == 0 {
             if stage { sh.words_of -= 1 }
@@ -4350,7 +4356,7 @@ priv fn select(mut sh: Sh, n: u32) needs { Sys } {
         sh.args.truncate(am)
         sh.tmp.truncate(tm)
         sh.status = 1
-        check(mut sh)
+        check(mut sh, false)
         return
     }
     show_command(mut sh, n, CP_HEAD)

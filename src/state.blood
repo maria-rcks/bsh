@@ -462,7 +462,7 @@ pub struct Sh {
     level_at: u64 // where SHLVL stands in the environment
     level: std.bytes.Bytes
     felled: i32 // the signal that the shell ends by, once its EXIT trap has run
-    redirected: u32 // how many of the running functions have redirections of their own
+    redirected: u32 // running functions and text builtins with redirections of their own
     left: bool // this process is one background command: if that is a program, Ctrl+C doesn't reach it
     flat: bool // this subshell is a $( ) or <( ) or a stage of a pipeline that is a simple command, where `set -e` ends the functions before the EXIT trap runs
     flat_at: u32 // how many functions were running when it began

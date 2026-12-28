@@ -300,7 +300,9 @@ pub fn special_trap(mut sh: Sh, i: u64) needs { Sys } {
     run_text(mut sh, move text, if i >= 65 { line } else { 1 }, "trap")
     sh.level_x -= 1
     sh.sig_trap = outer
-    sh.in_trap = inside
+    // When errexit interrupts ERR, restoring a caller's descriptors must not
+    // let a failure in EXIT enter the interrupted trap again.
+    sh.in_trap = inside || (i == TR_ERR && sh.jump == J_EXIT && sh.by_e && ends_here(sh))
     // A trap that has sent the shell a deadly signal: the EXIT trap sees how that went.
     if sig_doomed() != 0 { status = sh.status }
     if i == TR_RETURN { sh.in_return = false }
@@ -392,9 +394,16 @@ pub fn leave_text(mut sh: Sh) needs { Sys } {
 }
 
 /// The end by `set -e`. Of a function only its arguments are left then, and in ( ) its variables too.
-pub fn end_by_e(mut sh: Sh) needs { Sys } {
-    if ends_here(sh) && sh.redirected == 0 {
+pub fn end_by_e(mut sh: Sh, wait_for_restore: bool) needs { Sys } {
+    if !wait_for_restore && ends_here(sh) {
         if !sh.real || sh.flat || sh.text_moved != NO_TEXT { end_locals(mut sh, 0, false) }
+        if sh.inside > 1 && sh.depth > 0 {
+            // The call has unwound as far as errexit takes it. Let text_over
+            // finish the nested texts and run EXIT in the outermost one.
+            sh.jump = J_EXIT
+            sh.by_e = false
+            return
+        }
         leave_text(mut sh)
         leave_shell(mut sh, sh.status)
     }
