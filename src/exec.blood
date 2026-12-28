@@ -4010,10 +4010,12 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
     let end = sh.c.at(n + 1 + k)
     let end_node = if (sh.c.at(end) & 0xff) == C_REDIR { sh.c.at(end + 2) } else { end }
     let kind = sh.c.at(end_node) & 0xff
-    let final_test = kind == C_ARITH || kind == C_COND
-    // The parent keeps the preceding command when a test runs in a child,
-    // and the preceding simple command for a final ( ) with EXIT alone.
-    let remember = !bg && !sh.hold && (final_test || (kind == C_SUB && !sh.err_trap && ends_here(sh)))
+    // The parent keeps the preceding command when a test or redirected
+    // brace group runs in a child. With lastpipe it stays visible only
+    // until the last stage starts, so a failed redirect still sees it.
+    let keep_previous = kind == C_ARITH || kind == C_COND || (kind == C_GROUP && end_node != end)
+    // For a final ( ) with EXIT alone, keep the preceding simple command.
+    let remember = !bg && !sh.hold && (keep_previous || (kind == C_SUB && !sh.err_trap && ends_here(sh)))
     // With `lastpipe` the last stage is this subshell itself. Should it need a process, that one has to be the parent of
     // the other stages.
     if sh.virt != 0 && !bg && sh.o.lastpipe && !go_real(mut sh) { return }
@@ -4039,7 +4041,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
         if remember && !last {
             if (sh.c.at(cmd) & 0xff) == C_SIMPLE {
                 show_command(mut sh, cmd, CP_ALL)
-            } else if final_test && sh.err_trap {
+            } else if keep_previous && sh.err_trap {
                 // |& wraps the subshell outside any redirects in its source.
                 let both = sh.c.at(cmd) == (C_REDIR | CF_PIPE_STDERR)
                 let src = if both { sh.c.at(cmd + 2) } else { cmd }
@@ -4162,7 +4164,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
             } else {
                 if sh.virt == v.id { restore(mut sh, mark) }
                 leave(mut sh, v)
-                if final_test {
+                if keep_previous {
                     sh.cmd_node = shown.0
                     sh.cmd_part = shown.1
                     sh.cmd_unit = shown.2

@@ -197,6 +197,39 @@ trap 'echo "debug $BASH_COMMAND"' DEBUG
 trap 'echo "err $? $BASH_COMMAND"' ERR
 /bin/true |& ((0)) >out
 true | ((0)) >out
+### pipeline traps keep the preceding command for a redirected brace group
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | { false; } >out
+### pipeline traps keep the inherited ERR inside a redirected brace group
+set -eE
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+(echo once) >src |& { echo ran; false; } >$(echo target >>count; echo out)
+echo bad >published
+### pipeline traps with pipefail and a successful redirected brace group
+set -o pipefail
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+false |& { echo done; } >out
+### pipeline traps with lastpipe see the failure inside the redirected brace group
+shopt -s lastpipe
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true |& { echo ran; false; } >out
+### pipeline traps keep the preceding command if lastpipe cannot redirect a brace group
+shopt -s lastpipe
+set -eE
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true |& { echo bad >started; } >missing/out
+echo bad >published
+### pipeline traps run cleanup once when a brace group cannot redirect
+set -eE
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND" >>events' ERR
+trap 'echo "exit $? $BASH_COMMAND" >>events' EXIT
+true | { echo bad >started; } >missing/out
+echo bad >published
 ### stdin traps show a failing arithmetic command
 /proc/$$/exe -s <<'SCRIPT'
 trap 'echo "err $? $BASH_COMMAND"' ERR
