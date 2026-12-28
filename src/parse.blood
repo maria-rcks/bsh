@@ -2024,6 +2024,8 @@ priv fn pipeline(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if p.err != 0 { return if c.track { NONE } else { n } }
     let k = c.at(n) & 0xff
     let node = if k == C_REDIR { c.at(n + 2) } else if k == C_NOT { c.at(n + 1) } else { n }
+    // For `! (cmd) >file` the subshell's text includes both the ! and the redirection.
+    if k == C_NOT && (c.at(node) & 0xff) == C_REDIR && (c.at(c.at(node + 2)) & 0xff) == C_SUB { node = c.at(node + 2) }
     // What a ( ) is made of is asked for when a signal ends it.
     if !c.track && (c.at(node) & 0xff) != C_SUB { return n }
     let inner = c.at(node) & 0xff

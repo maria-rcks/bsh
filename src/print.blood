@@ -153,7 +153,7 @@ priv fn function_text(c: Code, mut t: Printer2, body: u32) {
     new_line(mut t)
     t.o.push_byte('}')
     t.broken = false
-    for i in 0..redirs { redir_text(c, mut t, c.at(body + 4 + i)) }
+    for i in 0..redirs { redir_text(c, mut t, c.at(body + 4 + i), true) }
     let _ = flush_docs(c, mut t)
 }
 
@@ -186,12 +186,12 @@ priv fn flush_docs(c: Code, mut t: Printer2) -> bool {
     true
 }
 
-priv fn redir_text(c: Code, mut t: Printer2, r: u32) {
+priv fn redir_text(c: Code, mut t: Printer2, r: u32, space: bool) {
     let op = c.at(r) & 0xff
     let fd = c.at(r + 1)
     let w = c.at(r + 2)
     let usual: u32 = if op == R_RW { 99 } else if op == R_OUT || op == R_APP || op == R_CLOB || op == R_DUPOUT || op == R_BOTH || op == R_BOTHA { 1 } else { 0 }
-    t.o.push_byte(' ')
+    if space { t.o.push_byte(' ') }
     if (c.at(r) & 0x100) != 0 {
         t.o.push_byte('{')
         t.o.push_bytes(c.name(fd))
@@ -308,7 +308,7 @@ priv fn command_text(c: Code, mut t: Printer2, n: u32) {
                 if i > 0 { t.o.push_byte(' ') }
                 raw(c, mut t, c.at(n + 8 + i))
             }
-            for i in 0..c.at(n + 5) { redir_text(c, mut t, c.at(n + 8 + ns + nw + i)) }
+            for i in 0..c.at(n + 5) { redir_text(c, mut t, c.at(n + 8 + ns + nw + i), ns + nw + i > 0) }
         }
         C_SUB => {
             t.o.push_str("( ")
@@ -434,7 +434,7 @@ priv fn command_text(c: Code, mut t: Printer2, n: u32) {
         C_REDIR => {
             command_text(c, mut t, c.at(n + 2))
             t.broken = false
-            for i in 0..c.at(n + 3) { redir_text(c, mut t, c.at(n + 4 + i)) }
+            for i in 0..c.at(n + 3) { redir_text(c, mut t, c.at(n + 4 + i), true) }
         }
         C_TIME => {
             t.o.push_str(if (head & 0x100) != 0 { "time -p " } else { "time " })

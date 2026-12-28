@@ -612,8 +612,9 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
         sh.floor = (sh.c.ops.len(), sh.c.text.len())
         run(mut sh, n, false)
         retire_jobs(mut sh)
-        // The next read can reach EOF after throwing away this line.
-        if sh.cmd_node != NONE && ends_here(sh) {
+        // The next read discards this line, including the previous simple
+        // command that an EXIT trap can still see after a subshell.
+        if (sh.cmd_node != NONE || sh.cmd_unit == 0) && ends_here(sh) {
             let last = command_shown(mut sh)
             sh.cmd_len = last.len().to_u32()
             if sh.cmd.len() == 0 { sh.cmd.push(std.bytes.Bytes.new()) }

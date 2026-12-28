@@ -41,6 +41,45 @@ trap 'echo "err $? $BASH_COMMAND"' ERR
 trap 'echo "exit $? $BASH_COMMAND"' EXIT
 (false)
 [[ x == y ]]
+### redirected subshell shows its full command in ERR and EXIT
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(false) >out
+### redirected subshell keeps the order of the redirections
+set -eE
+trap 'echo "err $? $BASH_COMMAND" >&2' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(echo before; false) 2>&1 >out
+echo bad >published
+### redirected subshell with a leading redirect inside its body
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(>out false) 2>&1
+### redirected subshell with EXIT alone leaves the previous command
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+echo previous
+(false) >out 2>&1
+### redirected subshell after a standalone redirect with EXIT alone
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+>first 2>&1
+(false) >out
+### redirected subshell as the only command of another subshell
+set -eE
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+( (false) >inner ) >out
+### redirected subshell leaves no file on a syntax error
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+>out (false)
+### redirected subshell preserves the command even when successful
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(true) >out
+### redirected subshell under negation suppresses ERR
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+! (false) >out
 ### EXIT command after errexit inside eval
 set -eE
 trap 'echo "err $? $BASH_COMMAND"' ERR

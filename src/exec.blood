@@ -2084,6 +2084,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             // As the last command nothing comes after it in here that could be lost.
             if !tail && (!takes_time(mut sh) || !stands_apart(mut sh)) { return }
             if sh.sub == 0 { sh.lone = false }
+            let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
             let ends = sh.ends_at
             sh.ends_at = killed_line(sh)
             let v = enter(mut sh)
@@ -2104,6 +2105,16 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             sh.mute = mute
             sh.mute_around = around
             leave(mut sh, v)
+            // With ERR installed bash records the whole subshell, even on success.
+            // Otherwise the parent keeps the command from before the subshell.
+            if sh.solo != n {
+                sh.cmd_node = shown.0
+                sh.cmd_part = shown.1
+                sh.cmd_unit = shown.2
+                sh.cmd_at = shown.3
+                sh.cmd_len = shown.4
+                if sh.traps.len() > TR_ERR && sh.traps[TR_ERR] != NONE { show_command(mut sh, n, CP_ALL) }
+            }
             sh.ends_at = ends
             waiting_traps(mut sh)
             if sig_doomed() != 0 {
@@ -2113,7 +2124,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             one_status(mut sh)
             if sh.err_trap && sh.status != 0 {
                 sh.line = line_near(sh, n, sh.line)
-                show_command(mut sh, n, CP_ALL)
+                if sh.solo == n { show_command(mut sh, n, CP_ALL) }
             }
             // As the only command of another ( ) it is that one's end too.
             if sh.sole != n { check(mut sh, false) }
@@ -2186,6 +2197,7 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
             let what = sh.c.at(n + 2)
             if (sh.c.at(what) & 0xff) == C_SUB && !has_jobs(sh) {
                 if !stands_apart(mut sh) { return }
+                let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
                 // The redirections of ( ) belong to the subshell: what goes wrong in them ends only that.
                 let ends = sh.ends_at
                 sh.ends_at = killed_line(sh)
@@ -2205,11 +2217,21 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                     sh.sole = sole
                 } else if sh.jump == 0 { sh.status = 1 }
                 leave(mut sh, v)
+                // The parser keeps the redirects with the subshell's text.
+                if sh.solo != n {
+                    sh.cmd_node = shown.0
+                    sh.cmd_part = shown.1
+                    sh.cmd_unit = shown.2
+                    sh.cmd_at = shown.3
+                    sh.cmd_len = shown.4
+                    if sh.traps.len() > TR_ERR && sh.traps[TR_ERR] != NONE { show_command(mut sh, what, CP_ALL) }
+                }
                 sh.ends_at = ends
                 close_procs(mut sh, procs)
                 one_status(mut sh)
                 if sh.err_trap && sh.status != 0 { sh.line = line_near(sh, what, sh.line) }
-                check(mut sh, false)
+                // As with a bare ( ), the outer subshell checks its only command.
+                if sh.sole != n { check(mut sh, false) }
                 return
             }
             // At the end of a process nothing is put back, and bash doesn't put it aside either.
