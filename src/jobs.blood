@@ -126,6 +126,11 @@ pub fn trap(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if n == 2 && reset { let _ = sig_set(2, 4) }
             continue
         }
+        if n == 13 {
+            // Pending writes belong to the old SIGPIPE disposition.
+            settle(mut sh)
+            sh.lazy = LAZY_ASK
+        }
         if sh.traps[n] != NONE { sh.trap_free.push(sh.traps[n]) }
         if reset { sh.traps[n] = NONE } else if sh.trap_free.len() > 0 {
             let k = sh.trap_free[sh.trap_free.len() - 1]

@@ -116,7 +116,7 @@ Where bsh is different:
 - `BASH_ALIASES` and `BASH_CMDS` are empty: `declare -A` lists them like bash, but aliases don't show up in them.
 - `$((k ? z : ))` with `set -u` and no `z` ends the script in bash.
 - `caller` in a trap names the script in a few places where bash names the sourced file.
-- The exit code of a command in a pipeline whose reader has gone already: which of the two is faster decides between its own code and SIGPIPE, in bash too.
+- With `set -eE -o pipefail` and an ERR trap that writes to stdout, `true | { false; } | true` can return 1 or 141 depending on whether the last stage closes the pipe before the trap writes. On one core, bsh usually returned 141 and Bash 5.2.37 returned 1. Both returned 141 when the reader had already closed and 1 with `cat` draining the pipe. Changing the SIGPIPE trap after a write now leaves that write under the previous signal handling.
 
 `test/silent.sh` holds the cases that were like this once.
 

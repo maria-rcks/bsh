@@ -273,6 +273,32 @@ shopt -s lastpipe
 trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
 true | if true; then echo once >>count; false; else echo bad >wrong; fi
+### pipeline traps write before a later trap can ignore SIGPIPE
+exec 8> >(:)
+wait "$!"
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"; trap "" PIPE; if (( BASH_SUBSHELL )); then echo bad >published; fi' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | { false; } >&8 | true
+### pipeline traps catch SIGPIPE before restoring the default
+exec 8> >(:)
+wait "$!"
+set -E -o pipefail
+trap 'if (( BASH_SUBSHELL )); then trap : PIPE; echo trap; trap - PIPE; echo done >continued; fi' ERR
+true | { false; } >&8 | true
+echo "$? [${PIPESTATUS[*]}]"
+### pipeline traps keep SIGPIPE when the reader has already exited
+exec 8> >(:)
+wait "$!"
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | { false; } >&8 | true
+### pipeline traps deliver inherited ERR output to a draining reader
+set -eE -o pipefail
+trap 'echo "err $? $BASH_SUBSHELL [${PIPESTATUS[*]}] $BASH_COMMAND"; trap "" PIPE' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | { false; } | /bin/cat >data
 ### stdin traps show a failing arithmetic command
 /proc/$$/exe -s <<'SCRIPT'
 trap 'echo "err $? $BASH_COMMAND"' ERR

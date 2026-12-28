@@ -9,7 +9,12 @@ namespace bsh
 priv fn classify(mut sh: Sh) needs { Sys } {
     let st = stat_fd(1)
     let k = st.kind()
-    sh.lazy = if k == 0x1000 || k == 0xc000 { if sig_ignored(13) == 0 && sig_blocked(13) == 0 { 1 } else { 0 } } else if k == 0x8000 { 2 } else if k == 0x2000 { if st.rdev == 0x103 || (st.rdev >> 8 >= 0x88 && st.rdev >> 8 < 0x90) { 1 } else { 0 } } else { 0 }
+    sh.lazy = if k == 0x1000 || k == 0xc000 {
+        let trapped = sh.traps.len() > 13 && sh.traps[13] != NONE
+        if !trapped && sig_ignored(13) == 0 && sig_blocked(13) == 0 { 1 } else { 0 }
+    } else if k == 0x8000 { 2 } else if k == 0x2000 {
+        if st.rdev == 0x103 || (st.rdev >> 8 >= 0x88 && st.rdev >> 8 < 0x90) { 1 } else { 0 }
+    } else { 0 }
 }
 pub const LAZY_ASK: u32 = 9
 
