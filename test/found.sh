@@ -114,6 +114,38 @@ set -o pipefail
 trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
 trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
 (exit 7) | true
+### pipeline traps keep the preceding simple command for a final arithmetic test
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | ((0)) >out
+### pipeline traps distinguish an inherited conditional failure from the parent
+set -E
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+(exit 4) | true
+true | [[ 1 == 2 ]] >out
+### pipeline traps keep the preceding subshell before a final test
+trap 'echo "err $? $BASH_COMMAND"' ERR
+trap 'echo "exit $? $BASH_COMMAND"' EXIT
+(true) | ((0)) >out
+### pipeline traps see the conditional itself with lastpipe
+shopt -s lastpipe
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+true | [[ 1 == 2 ]] >out
+### pipeline traps with lastpipe and errexit evaluate the arithmetic and target once
+shopt -s lastpipe
+set -e
+i=0
+trap 'echo "err $? $i $BASH_COMMAND"' ERR
+trap 'echo "exit $? $i $BASH_COMMAND"' EXIT
+true | ((i++)) >$(echo ran >> count; echo out)
+echo bad >published
+### pipeline traps with pipefail and a successful final test
+set -o pipefail
+trap 'echo "err $? [${PIPESTATUS[*]}] $BASH_COMMAND"' ERR
+trap 'echo "exit $? [${PIPESTATUS[*]}] $BASH_COMMAND"' EXIT
+false | ((1)) >out
 ### stdin traps show a failing arithmetic command
 /proc/$$/exe -s <<'SCRIPT'
 trap 'echo "err $? $BASH_COMMAND"' ERR

@@ -2164,8 +2164,9 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 sh.cond_err = false
                 sh.status = 2
             } else { sh.status = if r { 0 } else { 1 } }
-            one_status(mut sh)
+            // ERR sees the previous PIPESTATUS until the test finishes.
             check(mut sh, false)
+            if sh.jump == 0 { one_status(mut sh) }
         }
         C_ARITH => {
             if sig_pending() != 0 && sh.virt == 0 {
@@ -2189,8 +2190,8 @@ priv fn run_one(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
                 sh.aerr = false
                 sh.status = 1
             } else { sh.status = if v != 0 { 0 } else { 1 } }
-            one_status(mut sh)
             check(mut sh, false)
+            if sh.jump == 0 { one_status(mut sh) }
         }
         C_REDIR => {
             if dying(mut sh) { return }
@@ -4015,9 +4016,13 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
     // With lastpipe the final command can change pipefail for later pipelines.
     let pipefail = sh.o.pipefail
     let k = sh.c.at(n + 1)
-    // With EXIT alone a final ( ) leaves the preceding simple command visible,
-    // even when that command runs in a separate process.
-    let remember = !bg && !sh.hold && !sh.err_trap && ends_here(sh) && is_sub(sh, sh.c.at(n + 1 + k))
+    let end = sh.c.at(n + 1 + k)
+    let end_node = if (sh.c.at(end) & 0xff) == C_REDIR { sh.c.at(end + 2) } else { end }
+    let kind = sh.c.at(end_node) & 0xff
+    let final_test = kind == C_ARITH || kind == C_COND
+    // The parent keeps the preceding command when a test runs in a child,
+    // and the preceding simple command for a final ( ) with EXIT alone.
+    let remember = !bg && !sh.hold && (final_test || (kind == C_SUB && !sh.err_trap && ends_here(sh)))
     // With `lastpipe` the last stage is this subshell itself. Should it need a process, that one has to be the parent of
     // the other stages.
     if sh.virt != 0 && !bg && sh.o.lastpipe && !go_real(mut sh) { return }
@@ -4040,11 +4045,15 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
         let cmd = sh.c.at(n + 2 + i)
         if sh.sub == 0 { sh.lone = (sh.c.at(cmd) & 0xff) == C_SIMPLE }
         let last = i + 1 == k
-        if remember && !last && (sh.c.at(cmd) & 0xff) == C_SIMPLE {
-            sh.cmd_node = NONE
-            sh.cmd_unit = sh.unit
-            sh.cmd_at = sh.c.at(cmd + 6)
-            sh.cmd_len = sh.c.at(cmd + 7)
+        if remember && !last {
+            if (sh.c.at(cmd) & 0xff) == C_SIMPLE {
+                sh.cmd_node = NONE
+                sh.cmd_unit = sh.unit
+                sh.cmd_at = sh.c.at(cmd + 6)
+                sh.cmd_len = sh.c.at(cmd + 7)
+            } else if final_test && sh.err_trap && is_sub(sh, cmd) {
+                show_command(mut sh, if (sh.c.at(cmd) & 0xff) == C_REDIR { sh.c.at(cmd + 2) } else { cmd }, CP_ALL)
+            }
         }
         // Every stage starts with the status from before the pipeline.
         sh.status = before
@@ -4151,6 +4160,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
                 sh.flat_at = sh.depth
                 sh.fed = true
             } else { sh.solo = NONE }
+            let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
             run(mut sh, cmd, true)
             if lasting {
                 restore(mut sh, mark)
@@ -4158,6 +4168,13 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
             } else {
                 if sh.virt == v.id { restore(mut sh, mark) }
                 leave(mut sh, v)
+                if final_test {
+                    sh.cmd_node = shown.0
+                    sh.cmd_part = shown.1
+                    sh.cmd_unit = shown.2
+                    sh.cmd_at = shown.3
+                    sh.cmd_len = shown.4
+                }
             }
             status = sh.status
         } else {
