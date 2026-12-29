@@ -2226,7 +2226,15 @@ priv fn type_all(mut sh: Sh, first: u64, f: std.bytes.Bytes) -> i32 needs { Sys 
 /// current directory, leaving the stored spelling alone for a table listing.
 pub fn seen_path(mut sh: Sh, slot: u32) -> std.bytes.Bytes needs { Sys } {
     let at = slot.to_u64()
-    if at >= sh.paths_at { sh.hits[at] += 1 }
+    if sh.virt != 0 && at < sh.paths_at {
+        // Keep the entry in its original listing order. Only the count is local.
+        let saved = false
+        for i in sh.virt_at..sh.saves.len() {
+            if sh.saves[i].kind == SV_HITS && sh.saves[i].at == slot { saved = true; break }
+        }
+        if !saved { sh.saves.push(Save { kind: SV_HITS, id: 0, var: NO_VAR, at: slot, was: sh.hits[at] }) }
+    }
+    sh.hits[at] += 1
     let p = sh.paths[at].view_of()
     if p[0] != '/' && !p.starts_with(b"./") && stat_path(p, true).kind() == 0x8000 && may_run(p) {
         return join_bytes(b"./", p)

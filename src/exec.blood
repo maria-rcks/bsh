@@ -944,7 +944,7 @@ pub fn go_real(mut sh: Sh) -> bool needs { Sys } {
     // What was put aside for the shell stays the shell's. A function that is running must not put it back when it returns.
     for i in 0..sh.saves.len() {
         let kind = sh.saves[i].kind
-        if kind == SV_VIRT || kind == SV_FUNC || kind == SV_PATH || kind == SV_FD || (kind & 0xff) == SV_BACK { sh.saves[i].kind = SV_DEAD }
+        if kind == SV_VIRT || kind == SV_FUNC || kind == SV_PATH || kind == SV_HITS || kind == SV_FD || (kind & 0xff) == SV_BACK { sh.saves[i].kind = SV_DEAD }
         sh.saves[i].orig = NONE
     }
     if seeded { sh.seed_of = 0 }
@@ -1657,7 +1657,8 @@ priv fn swap_vars(mut sh: Sh, own: (u64, u64), aside: bool) needs { Sys } {
         sh.saves[i].var = now
         sh.vars[s.id.to_u64()] = s.var
         sh.env_old = true
-        if ((now.flags | s.var.flags) & F_HOOK) != 0 { hook(mut sh, s.id) }
+        // Hiding and restoring the program's PATH must leave the shell's cache alone.
+        if s.id != V_PATH && ((now.flags | s.var.flags) & F_HOOK) != 0 { hook(mut sh, s.id) }
     }
 }
 
@@ -3389,6 +3390,7 @@ priv fn assign_for(mut sh: Sh, n: u32, k: u32, fun: bool, cmd: u32, am: u64) -> 
     let command = !fun && std.bytes.eq(sh.c.name(cmd), b"command") && am + 1 < sh.args.len() && runs_text(arg(sh, am + 1))
     // Behind `command` only where the function has the variable already.
     let behind = command && sh.depth > 0
+    let paths_from: Option<u64> = .None
     for i in 0..k {
         let a = sh.c.at(n + 8 + i)
         let id = sh.c.at(a + 1)
@@ -3457,9 +3459,15 @@ priv fn assign_for(mut sh: Sh, n: u32, k: u32, fun: bool, cmd: u32, am: u64) -> 
         t.mark = sh.virt
         t.val = x
         sh.vars[id.to_u64()] = t
-        if (t.flags & F_HOOK) != 0 { hook(mut sh, id) }
+        if id == V_PATH && !fun && sh.c.names[cmd.to_u64()].builtin == 0 {
+            // Hide old entries during later assignments without discarding them.
+            // find_program bypasses the cache and unwind clears it after the command.
+            if paths_from is .None { paths_from = .Some(sh.paths_from) }
+            sh.paths_from = sh.paths.len()
+        } else if (t.flags & F_HOOK) != 0 { hook(mut sh, id) }
         sh.env_old = true
     }
+    if paths_from is .Some(start) { sh.paths_from = start }
     if words > 0 { trace_words(mut sh, words - 1) }
     true
 }

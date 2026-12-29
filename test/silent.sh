@@ -815,6 +815,82 @@ pick third <$(/bin/mv bin/pick bin/old; echo /dev/null)
 echo "$?"
 hash
 
+### temporary program PATH selects the executable but redirects see the old cache
+mkdir a b
+ln -s /bin/echo a/pick
+ln -s /bin/true b/pick
+PATH=b
+x=old
+hash -p b/pick pick
+hash
+PATH=a x=new pick selected <$(echo "$PATH $x" >during; hash >>during; echo /dev/null)
+echo "$? $PATH $x"
+hash
+hash -d pick
+echo "$?"
+pick restored
+hash
+
+### temporary program PATH clears the cache after a failed redirect
+mkdir a b
+ln -s /bin/echo a/pick
+ln -s /bin/true b/pick
+PATH=b
+hash pick
+hash
+PATH=a pick skipped 2>diag <$(echo "$PATH" >during; hash >>during; echo missing)
+echo "$? $PATH"
+hash
+hash -d pick
+echo "$?"
+
+### temporary program PATH and permanent changes in a subshell
+mkdir a b
+ln -s /bin/echo a/pick
+ln -s /bin/true b/pick
+PATH=b
+hash pick
+(
+  PATH=b PATH=a pick temporary <$(hash >during; echo /dev/null)
+  echo "$? $PATH"
+  hash
+  PATH=a
+  pick permanent <$(hash >changed; echo /dev/null)
+  echo "$? $PATH"
+  hash
+)
+echo "$? $PATH"
+hash
+x=new pick original <$(hash >ordinary; echo /dev/null)
+hash
+
+### temporary program PATH is exported while redirection uses the original variables
+mkdir a
+ln -s /usr/bin/printenv a/show
+PATH=b
+x=old
+hash -p /bin/false show
+PATH=a x=$PATH show PATH x <$(echo "$PATH $x" >during; hash >>during; echo /dev/null)
+echo "$? $PATH $x"
+hash
+
+### temporary program PATH leaves inherited hits local to redirect substitutions
+mkdir a b
+ln -s /bin/echo a/pick
+ln -s /bin/true b/pick
+PATH=b
+hash pick
+(
+  pick
+  hash
+  PATH=a pick selected <$(pick; hash >during; hash -t pick >>during; hash >>during; echo /dev/null) 2>diag
+  echo "$?"
+  hash
+)
+hash
+PATH=a x=$(echo value; hash >prefix) pick selected <$(pick; hash >again; echo /dev/null)
+hash
+
 ### missing cached launch writes to redirected stderr until the path is refreshed
 mkdir a b
 ln -s /bin/true a/pick

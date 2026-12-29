@@ -180,6 +180,7 @@ pub const SV_OPTIONS: u32 = 7 // `local -`: the options are in `kept_options` at
 pub const SV_SELF: u32 = 8 // as SV_LOCAL or SV_TEMP (that is in `var.depth`), but the variable lives on under the number `at`: a reference with its own name leads there
 pub const SV_PATH: u32 = 9 // where a hashed program was, a place in `paths`
 pub const SV_FD: u32 = 10 // the descriptor `at`, which `{x}>file` has opened in a subshell
+pub const SV_HITS: u32 = 11 // the hit count of an inherited path at `at`
 pub const SV_BACK: u32 = 6 // a subshell has changed the entry `at`, which comes back with it; its kind is above bit 8, and `was` is its own `at`. With SECONDS, `was` is where the clock stood
 
 /// A piece of `Sh.tmp`, one argument of a command.

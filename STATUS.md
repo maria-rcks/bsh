@@ -197,7 +197,7 @@ All 309 focused cases matched Bash. Another 114 comparisons were unchanged from 
 
 At `1709ba5`, `hash -l` printed an extra line for an empty table and `hash -d nosuch` failed in a fresh shell. Both now succeed silently there. Plain `hash` still prints `hash: hash table empty`. Once the shell has cached a command, a missing name gives status 1 and a diagnostic even after `hash -r`, deleting the last entry or assigning PATH. Running a command with a temporary PATH bypasses the cache and leaves a fresh table uninitialized.
 
-All four new cases differed from Bash on the old build. All 317 focused cases matched Bash 5.2.37 after the change. Of 599 comparisons of status, output, diagnostics and file effects, 302 now match and the other 297 still match. Another 164 of 165 checks matched. The remaining difference predates this change. With a cached `pick`, the substitution in `PATH=a pick <$(hash >during; echo /dev/null)` sees the original entry in Bash and an empty table in both bsh builds.
+All four new cases differed from Bash on the old build. All 317 focused cases matched Bash 5.2.37 after the change. Of 599 comparisons of status, output, diagnostics and file effects, 302 now match and the other 297 still match. Another 164 of 165 checks matched. The remaining difference involved a temporary PATH during redirection, covered below.
 
 On December 29, 2026, two static musl builds of each revision were byte-identical within each pair. Stripped size grew from 1,631,408 to 1,632,496 bytes. With shell names shadowed by `false`, tracing showed no child for the builtins and exactly 128 executions of `/usr/bin/cat` for the cached loop. Both revisions made one PATH search for that loop. The two corrected commands no longer issue a write.
 
@@ -214,6 +214,29 @@ Six blocks on one shared core balanced the order of the four builds, Bash and, f
 | 256 × `hash -t pick` after `hash -p /usr/bin/true pick` | 1.106/0.974 | 1242 → 1248 | −1.54/+0.16 | −2.25/−3.00 | 13/30 |
 
 Plain `hash` used 64 KiB more resident executable pages in both new builds. Fresh deletion used 128 KiB fewer. Startup and the cached loop showed no clear speed change. Comparing identical new builds gave +1.51% and −0.14% wall time respectively. The cached loop's middle half spanned −1.56% to +2.74% in the first pair. Bash took 1.799/1.636 ms for startup and 176.060/169.234 ms for the cached loop. Dash took 0.844/0.721 and 136.454/131.115 ms.
+
+### Temporary PATH during redirection
+
+At `826f197`, `PATH=a pick <$(hash >during; echo /dev/null)` selected `a/pick` but wrote an empty table to `during` even with a cached `b/pick`. The redirect now sees the original PATH and cache. Lookup still uses the temporary PATH before opening the input. Restoring PATH clears the table even if the input cannot open. A nested lookup increments the inherited hit count only in its own subshell.
+
+All five new cases failed on the old build. All 322 focused cases and 568 direct comparisons matched Bash 5.2.37, including status, output, diagnostics and file effects. The first attempt missed a hit when the redirect itself ran a cached command. After fixing that, 303 of 324 extra checks matched. All 21 remaining differences also occurred at `826f197`. Six involved redirects on builtins or functions with a temporary PATH. The other 15 involved command substitutions inside a later assignment such as `PATH=a x=$(hash >prefix; echo "$PATH") show PATH x`.
+
+With fallback shells shadowed by `false`, tracing showed just the selected `/usr/bin/echo` on success and no child on a missing input. In both builds the 128-command loop launched `/usr/bin/cat` 128 times. A separate syscall trace with the normal PATH counted one file status check and one access check in the shell for that loop.
+
+On December 29, 2026, the stripped static musl binary grew from 1,632,496 to 1,633,680 bytes. Two builds of each revision matched byte for byte. Six blocks on one shared core rotated launch positions and reversed each order in the next block. Samples averaged 12 launches or one cached loop. Every launch checked status, both streams and files against the expected behavior for that revision.
+
+Times are median wall/CPU milliseconds. Changes are median paired wall/CPU percentages against `826f197` for the two pairs of builds. Losses count slower wall times in the first pair. RSS is median peak shell KiB across six separate traces per build in that pair.
+
+| Command | New ms | RSS | First pair | Second pair | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `:` | 0.465/0.357 | 856 → 864 | +0.55/+2.05 | +0.76/+1.49 | 20/36 |
+| `/usr/bin/true; exit $?` | 1.209/1.066 | 1184 → 1192 | −0.50/−1.11 | −0.94/−1.59 | 17/36 |
+| 128 × `cat /dev/null` | 135.128/130.276 | 1192 → 1200 | +0.99/+1.03 | −0.15/−0.31 | 22/36 |
+| Temporary PATH with input from `/dev/null` | 1.726/1.562 | 1384 → 1462 | +3.50/+3.67 | +2.25/+2.44 | 23/30 |
+| Temporary PATH with missing input and redirected stderr | 0.628/0.512 | 1384 → 1464 | +5.36/+4.36 | +3.19/+2.29 | 19/30 |
+| `hash -l; hash -d no; hash` | 0.507/0.395 | 1120 → 1128 | +0.29/+0.94 | −1.56/−0.31 | 15/30 |
+
+Both redirect cases were slower in both pairs. They now write the populated listing and used 68 KiB more resident executable pages. On startup and the cached loop, comparing the identical new builds gave +1.92% and +0.90% wall time respectively. The first pair's middle half spanned −2.57% to +5.45% on startup and −1.66% to +4.11% on the loop. Bash took 1.866/1.702 ms and 176.235/168.789 ms on those two controls. Dash took 0.859/0.740 ms and 134.308/129.316 ms.
 
 ### Redirected errors when a program cannot start
 

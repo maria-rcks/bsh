@@ -294,6 +294,10 @@ pub fn unwind(mut sh: Sh, mark: u64, out: bool) needs { Sys } {
             sh.c.names[s.id.to_u64()].path = s.at
             continue
         }
+        if s.kind == SV_HITS {
+            sh.hits[s.at.to_u64()] = s.was
+            continue
+        }
         if s.kind == SV_FUNC {
             let now = sh.c.names[s.id.to_u64()].func
             for f in [now, s.var.flags] { if f != NONE && (sh.funcs[f.to_u64()].flags & 1) != 0 { sh.env_old = true } }
