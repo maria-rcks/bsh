@@ -59,6 +59,19 @@ trap 'echo t; exit 3' TERM; kill $$; echo no
 (exit 3) & wait -n; echo $?; wait -n; echo $?
 ### background output
 { sleep 0.05; echo late; } & echo early; wait; echo end
+### exec without a program keeps its descriptors and reports failures
+exec 8>received
+echo "$?"
+echo first >&8
+exec -- 9>&8
+exec 8>&-
+printf 'second\n' >&9
+exec 9>&-
+echo "$?"
+exec 8>missing/target
+echo "$?"
+exec
+echo "$?"
 ### command, builtin and exec
 command -v nosuch; echo $?; builtin echo b; echo() { builtin echo "my $*"; }; echo x; command echo y; unset -f echo; (exec echo z); exec 2>&1; ls /nope; exec echo last; echo no
 ### shell variables

@@ -241,6 +241,99 @@ The standalone redirect cost 62 KiB more than B and measured 2.10% slower on wal
 
 Each timed launch checked exit status, empty output and diagnostics, the exact output file where expected and absence of `published`. The closed pipe still returned 141. Separate traces checked SIGPIPE and native execution with a shell lookup guard. All 218 focused differential cases, 77 with `tee`, `memfd_create` and `pidfd_open` unavailable, and 96 comparisons of traps, depth, `lastpipe`, `pipefail`, error handling and file effects matched Bash 5.2.37.
 
+### Standalone redirection and startup memory
+
+On December 29, 2026, `exec 8>received; echo ok >&8` reproduced the memory increase above. The timing loss was less consistent. Two byte-identical builds of `0013909` measured −0.04%/+0.03% and +1.93%/+1.84% against `f638c87` (paired wall/CPU). Both used 1,244 KiB at exit versus 1,184 KiB for `f638c87`. The shell reading its own peak also showed a 60 KiB increase.
+
+The descriptor operations were the same. The shell opened the file, duplicated its descriptor onto 8, closed the original, checked 8 and wrote three bytes. The linker map and disassembly showed that the no-program path through `exec` ended in the same 64 KiB region as its entry at `f638c87`, but crossed into the next region at `0013909`. The latter had 16 additional resident pages there and one fewer elsewhere. These boundaries depend on the build and kernel.
+
+Moving `exec` next to the file-opening code recovered 64 KiB at exit but added 64 KiB to `:` and 66 KiB to the loop. A separate argument check in builtin dispatch recovered the memory without that shift but added 64 bytes to the binary. The final version reuses the existing decision to keep redirections for `exec` or `exec --` without a program. Once redirection and assignment succeed there is no option or program left to process. The stripped build is 1,631,184 bytes, down 64 from `0013909`, 960 from `f638c87` and 109,344 from `3f97d34`.
+
+The final redirect used 16 fewer resident executable pages and averaged about one fewer minor fault per launch. Both median times improved in all four blocks against `0013909`, by 1.26% wall and 1.51% CPU overall. The middle half of the pairs spanned −3.77% to +2.25% and −3.67% to +1.71% respectively. The memory saving is clearer than the timing gain. The 160-pipeline loop stayed within 0.12% of `0013909` on both measures and retained its gain over `f638c87`. One pipeline and the `exec --` redirect took 0.81% and 1.36% more wall time than `0013909`, with lower CPU time. Every control’s middle half crossed zero against that revision.
+
+Median peak resident memory in KiB over 12 launches, measured from `VmHWM` both by the shell as above and separately at a traced exit without the extra shell code. The single pipeline and Bash loop have only the in-shell measurement.
+
+| Command and measurement | `3f97d34` | `f638c87` | `0013909` | Final | Bash 5.2.37 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Redirect at exit | 1,448 | 1,184 | 1,244 | 1,178 | 3,174 |
+| Redirect in shell | 1,484 | 1,348 | 1,408 | 1,344 | 3,210 |
+| `:` at exit | 1,060 | 924 | 856 | 854 | 3,170 |
+| `:` in shell | 1,412 | 1,280 | 1,276 | 1,276 | 3,210 |
+| One pipeline in shell | 1,616 | 1,542 | 1,540 | 1,540 | 3,198 |
+| 160 pipelines at exit | 1,588 | 1,388 | 1,384 | 1,384 | — |
+| 160 pipelines in shell | 1,620 | 1,480 | 1,480 | 1,480 | 3,218 |
+
+Median wall/CPU microseconds per launch in the final run, using the commands from the size comparison above. The extra redirect control inserts `--` after `exec`.
+
+| Command | `3f97d34` | `f638c87` | `0013909` | Final | Bash 5.2.37 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Redirect | 532/428 | 502/401 | 509/406 | 507/403 | 1,368/1,232 |
+| `:` | 461/364 | 442/347 | 436/340 | 434/335 | 1,368/1,231 |
+| `/bin/true` | 1,062/936 | 1,057/922 | 1,056/919 | 1,049/917 | 1,924/1,756 |
+| One pipeline | 857/732 | 824/707 | 845/727 | 816/698 | 2,375/2,193 |
+| Closed pipe | 1,399/1,243 | 1,381/1,224 | 1,360/1,215 | 1,362/1,216 | 3,330/3,095 |
+| 160 pipelines | 4,117/3,882 | 4,149/3,934 | 3,910/3,694 | 3,879/3,676 | 153,594/146,883 |
+| `exec /bin/true` | 1,077/940 | 1,084/953 | 1,055/919 | 1,070/932 | 1,996/1,817 |
+| `exec --` redirect | 538/432 | 510/405 | 515/412 | 509/404 | 1,429/1,282 |
+
+<details>
+<summary>Paired results for all redirect blocks and controls</summary>
+
+Each run used four blocks on one low-priority core. Each block tried all 24 orders of four bsh binaries for the redirect, with Bash alternating first and last. Each round averaged 50 launches per shell. Controls used six rounds per block, covering all orders over the run, with 20 launches per shell except one for the Bash loop. Warmups and tracing were separate. Every launch checked status, output, diagnostics, the expected file bytes and the absence of `published`.
+
+Cells give median percentage changes within pairs (wall/CPU). Positive means slower. A is `3f97d34`, B is `f638c87`, C is `0013909` and D is the indicated comparison build. Duplicate independently rebuilt C. Layout moved `exec` in the link order. Dispatch checked the argument count in the builtin dispatcher. Reuse is the final version. Numbered blocks are for the standalone redirect. Other rows give all rounds of the named command.
+
+| Run and command | C vs B | D vs B | D vs C | D vs A |
+| --- | ---: | ---: | ---: | ---: |
+| Duplicate Block 1 | −0.28/−0.31 | +1.52/+2.33 | −0.17/+0.95 | −3.48/−4.34 |
+| Duplicate Block 2 | −0.65/−1.19 | +1.74/+1.62 | +0.54/+0.79 | −4.02/−4.78 |
+| Duplicate Block 3 | +0.32/+0.49 | +0.73/+1.23 | +0.11/+0.86 | −5.11/−6.01 |
+| Duplicate Block 4 | +2.59/+1.71 | +2.31/+2.75 | +0.39/+0.03 | −3.20/−4.33 |
+| Duplicate Redirect | −0.04/+0.03 | +1.93/+1.84 | +0.11/+0.37 | −4.02/−4.60 |
+| Duplicate `:` | −0.99/−0.83 | −0.23/−1.72 | −0.20/+0.32 | −6.26/−6.04 |
+| Duplicate `/bin/true` | −2.35/−1.54 | −0.64/−1.31 | +0.21/+0.53 | −2.11/−1.94 |
+| Duplicate One pipeline | −0.08/−0.53 | −1.25/−0.30 | −0.37/−0.61 | −1.32/−2.47 |
+| Duplicate Closed pipe | +0.66/+0.03 | −0.64/−0.89 | −0.68/−0.09 | −1.26/−1.07 |
+| Duplicate 160 pipelines | −5.92/−6.05 | −5.01/−5.16 | +0.25/−0.22 | −2.09/−2.60 |
+| Layout Block 1 | +0.89/+0.66 | +1.80/+1.73 | −0.21/−0.45 | −2.57/−3.56 |
+| Layout Block 2 | +0.85/+1.05 | +0.04/+0.62 | −0.96/−1.01 | −5.48/−6.59 |
+| Layout Block 3 | +1.91/+1.83 | −0.57/+0.34 | −1.72/−2.06 | −6.00/−7.51 |
+| Layout Block 4 | −1.77/−0.35 | +1.36/+0.93 | +1.22/+0.57 | −3.62/−4.42 |
+| Layout Redirect | +0.76/+0.66 | +0.90/+0.84 | −0.39/−0.40 | −5.04/−5.67 |
+| Layout `:` | −0.63/−1.70 | −0.22/−0.08 | +2.65/+2.30 | −2.48/−2.73 |
+| Layout `/bin/true` | +0.35/+0.24 | +0.24/+0.22 | −0.49/−0.43 | −0.51/−0.86 |
+| Layout One pipeline | −0.68/−0.73 | +1.03/+1.01 | +2.86/+3.07 | +1.47/+0.72 |
+| Layout Closed pipe | −1.60/−1.66 | −0.02/−0.66 | −0.11/+0.58 | −2.24/−1.29 |
+| Layout 160 pipelines | −4.17/−4.55 | −5.47/−5.66 | −0.44/−0.68 | −4.64/−4.47 |
+| Dispatch Block 1 | +2.75/+3.17 | +0.26/+1.16 | −1.65/−1.78 | −5.20/−5.96 |
+| Dispatch Block 2 | +0.74/+1.30 | −0.89/−0.16 | −1.96/−1.93 | −5.65/−6.13 |
+| Dispatch Block 3 | −0.65/+0.67 | −0.24/−0.63 | −0.83/−1.29 | −5.90/−6.36 |
+| Dispatch Block 4 | +0.36/+0.05 | −1.19/−0.70 | −1.40/−1.22 | −4.84/−5.07 |
+| Dispatch Redirect | +0.70/+1.36 | −0.01/−0.14 | −1.38/−1.55 | −5.41/−5.89 |
+| Dispatch `:` | −0.57/−1.31 | −0.47/−1.02 | +0.50/+0.66 | −5.32/−5.87 |
+| Dispatch `/bin/true` | −0.43/−0.68 | +3.02/+2.77 | +2.30/+1.91 | +0.97/+0.49 |
+| Dispatch One pipeline | +0.15/−0.26 | +2.12/+2.13 | +2.84/+2.72 | +0.85/−0.43 |
+| Dispatch Closed pipe | +1.15/+0.79 | −1.58/−1.40 | −2.47/−2.26 | −0.24/−0.02 |
+| Dispatch 160 pipelines | −6.01/−5.78 | −4.29/−4.72 | +0.86/+0.74 | −3.89/−4.23 |
+| Dispatch `exec /bin/true` | +0.67/+0.71 | +1.78/+0.90 | +0.12/−0.48 | +0.67/−0.02 |
+| Dispatch `exec --` redirect | −0.31/−0.51 | +0.05/+0.63 | −0.04/−0.34 | −2.51/−3.29 |
+| Reuse Block 1 | +1.34/+1.07 | +0.20/+1.09 | −1.26/−1.51 | −4.76/−6.02 |
+| Reuse Block 2 | +1.18/+1.14 | −0.91/−0.36 | −1.05/−1.92 | −5.20/−6.11 |
+| Reuse Block 3 | +2.05/+2.14 | −0.14/+0.21 | −2.22/−1.88 | −4.72/−6.41 |
+| Reuse Block 4 | +0.02/−0.23 | −1.02/−1.09 | −0.10/−0.25 | −4.67/−5.89 |
+| Reuse Redirect | +1.21/+1.30 | −0.32/−0.13 | −1.26/−1.51 | −4.90/−6.12 |
+| Reuse `:` | −0.10/−0.81 | −0.03/−3.15 | −0.51/+0.15 | −6.24/−7.03 |
+| Reuse `/bin/true` | +0.73/−0.23 | −0.17/−0.19 | −0.26/−0.14 | −1.64/−2.26 |
+| Reuse One pipeline | +0.32/+0.25 | −0.90/−1.49 | +0.81/−1.00 | −3.17/−3.60 |
+| Reuse Closed pipe | −1.91/−1.45 | −1.43/−0.68 | −0.63/+0.03 | −3.42/−2.18 |
+| Reuse 160 pipelines | −5.66/−5.66 | −7.04/−6.83 | −0.05/−0.12 | −4.12/−4.12 |
+| Reuse `exec /bin/true` | −1.61/−0.91 | −2.04/−1.87 | +0.29/+0.03 | −2.63/−1.84 |
+| Reuse `exec --` redirect | +0.75/+1.62 | +0.52/+0.49 | +1.36/−1.36 | −4.86/−6.43 |
+
+</details>
+
+All 183 focused differential cases and 128 combinations of pipe state, traps, subshell depth, shell options and file effects matched Bash. Separate traces with a shell lookup guard confirmed that the standalone redirect and loop ran without forks or external programs. The redirected builtin writing to a closed pipe still received SIGPIPE, returned 141 to the parent and left `published` absent.
+
 ### A builtin writing to a closed pipe
 
 On `8c0096e`, `true | (echo data >&8; echo bad >published)` killed the shell when the reader on descriptor 8 had already exited. Tracing process creation and exit on Linux showed the corrected shell forked once more for that write. The child died from SIGPIPE and the shell returned 141. An open pipe, ignored SIGPIPE and a builtin that wrote nothing kept their previous fork counts. The shell ran the test without executing another program.

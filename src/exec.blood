@@ -3722,7 +3722,9 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         let mark = sh.moved.len()
         let lost = false
         let redirected = false
-        if nr > 0 && !redirect(mut sh, redirs, nr, !fun && b == B_EXEC && (sh.args.len() == am + 1 || (sh.args.len() == am + 2 && std.bytes.eq(arg(sh, am + 1), b"--")))) {
+        // For exec with no program, applying the redirections is the entire command.
+        let keep = !fun && b == B_EXEC && (sh.args.len() == am + 1 || (sh.args.len() == am + 2 && std.bytes.eq(arg(sh, am + 1), b"--")))
+        if nr > 0 && !redirect(mut sh, redirs, nr, keep) {
             // `command prog` is as good as the program.
             if !fun && sh.jump != 0 && sh.args.len() > am + 1 && std.bytes.eq(sh.c.name(id), b"command") {
                 let s = sh.args[am + 1]
@@ -3748,7 +3750,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
                 // A test of `builtin` doesn't test the commands in its eval. An enclosing
                 // tested eval or sourced file still suppresses failures throughout its text.
                 let inner_quiet = if b == B_BUILTIN && sh.quiet > sh.text_quiet { sh.text_quiet } else if spare { 0 } else { sh.quiet }
-                let st = builtin(mut sh, b, am, tail, inner_quiet)
+                let st = if keep { 0 } else { builtin(mut sh, b, am, tail, inner_quiet) }
                 if sh.jump != J_AWAY { sh.status = after_output(mut sh, id, st, nr > 0) }
             }
             if redirected && sh.redirected > 0 { sh.redirected -= 1 }
