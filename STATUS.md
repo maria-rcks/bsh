@@ -219,7 +219,7 @@ Plain `hash` used 64 KiB more resident executable pages in both new builds. Fres
 
 At `826f197`, `PATH=a pick <$(hash >during; echo /dev/null)` selected `a/pick` but wrote an empty table to `during` even with a cached `b/pick`. The redirect now sees the original PATH and cache. Lookup still uses the temporary PATH before opening the input. Restoring PATH clears the table even if the input cannot open. A nested lookup increments the inherited hit count only in its own subshell.
 
-All five new cases failed on the old build. All 322 focused cases and 568 direct comparisons matched Bash 5.2.37, including status, output, diagnostics and file effects. The first attempt missed a hit when the redirect itself ran a cached command. After fixing that, 303 of 324 extra checks matched. All 21 remaining differences also occurred at `826f197`. Six involved redirects on builtins or functions with a temporary PATH. The other 15 involved command substitutions inside a later assignment such as `PATH=a x=$(hash >prefix; echo "$PATH") show PATH x`.
+All five new cases failed on the old build. All 322 focused cases and 568 direct comparisons matched Bash 5.2.37, including status, output, diagnostics and file effects. The first attempt missed a hit when the redirect itself ran a cached command. After fixing that, 303 of 324 extra checks matched. All 21 remaining differences also occurred at `826f197`. Six involved redirects on builtins or functions with a temporary PATH. The other 15 involved command substitutions inside later assignments, covered below.
 
 With fallback shells shadowed by `false`, tracing showed just the selected `/usr/bin/echo` on success and no child on a missing input. In both builds the 128-command loop launched `/usr/bin/cat` 128 times. A separate syscall trace with the normal PATH counted one file status check and one access check in the shell for that loop.
 
@@ -237,6 +237,34 @@ Times are median wall/CPU milliseconds. Changes are median paired wall/CPU perce
 | `hash -l; hash -d no; hash` | 0.507/0.395 | 1120 → 1128 | +0.29/+0.94 | −1.56/−0.31 | 15/30 |
 
 Both redirect cases were slower in both pairs. They now write the populated listing and used 68 KiB more resident executable pages. On startup and the cached loop, comparing the identical new builds gave +1.92% and +0.90% wall time respectively. The first pair's middle half spanned −2.57% to +5.45% on startup and −1.66% to +4.11% on the loop. Bash took 1.866/1.702 ms and 176.235/168.789 ms on those two controls. Dash took 0.859/0.740 ms and 134.308/129.316 ms.
+
+### Earlier assignments in a command substitution
+
+With PATH set to `b` and `b/pick` cached, `PATH=a x=$(hash >prefix; echo "$PATH") show PATH x` used to write an empty table and pass `a` twice to `show`. Bash 5.2.37 lets the first command in the substitution see the temporary variables and the inherited cache. When that command ends, PATH returns to `b` inside the substitution and the cache clears. The outer program still runs from `a`. The file now lists `b/pick` with zero hits and `show` prints `a` then `b`.
+
+All five new cases failed at `0a087a4`. The new build matched Bash in all 327 focused cases, all 568 direct comparisons and 318 of 324 additional checks. The 15 assignment differences are fixed. Another 445 comparisons of output, diagnostics, exit status and file effects matched, including repeated substitutions, hit counts, lookup failures and restored variables. Of those, 378 differed before the fix.
+
+The six remaining cases gave identical results on both bsh revisions. In four redirects on `echo` and `command pick`, bsh writes the inherited listing where Bash writes an empty table. In two failed function redirects, bsh also retains the entry afterwards. The final `hash -d pick` then succeeds in bsh, while Bash reports the missing entry and exits 1.
+
+With shell names shadowed by `false`, the example executed only `/usr/bin/printenv` as `show`. The successful and failed redirect controls kept the populated listings. They executed only `/usr/bin/echo` and no program respectively. The cached loop still took one PATH search for 128 launches of `/usr/bin/cat`.
+
+The heap and subshell checks caught a temporary assignment range that was restored too late in the first build. Restoring it with the other subshell state passed all 14 checked cases, including a pipeline. The stripped static musl binary grew from 1,633,680 to 1,636,560 bytes. Two builds of each revision matched byte for byte.
+
+The December 29 rerun used the same six interleaved blocks and reversed orders on one shared core, averaging 12 launches per sample or one cached loop. All launches checked status, output, diagnostics and files. Times are median wall/CPU milliseconds. Both pairs show median paired wall/CPU percentage changes from `0a087a4`. Losses count slower wall times in each pair. RSS is median peak shell KiB over six separate traces per build in the first pair.
+
+| Command | New ms | RSS | First pair | Second pair | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `:` | 0.463/0.360 | 864 → 864 | −0.61/−0.50 | −0.05/−1.51 | 15, 18 of 36 |
+| `/usr/bin/true; exit $?` | 1.197/1.056 | 1190 → 1190 | −2.75/−3.27 | −1.85/−1.74 | 12, 12 of 36 |
+| 128 × `cat /dev/null` | 132.236/127.150 | 1198 → 1256 | −0.73/−0.58 | +0.11/−0.18 | 16, 19 of 36 |
+| Temporary PATH with input from `/dev/null` | 1.659/1.507 | 1464 → 1518 | −0.25/−0.69 | −0.43/−0.16 | 14, 14 of 30 |
+| Temporary PATH with missing input and redirected stderr | 0.627/0.519 | 1466 → 1520 | −3.01/−3.05 | −3.09/−2.87 | 11, 12 of 30 |
+| `hash -l; hash -d no; hash` | 0.509/0.401 | 1128 → 1120 | −0.26/−0.69 | +0.07/+1.45 | 13, 15 of 30 |
+| Later assignment with `hash >prefix` | 1.690/1.535 | 1398 → 1516 | −0.86/−0.98 | +1.77/+1.91 | 13, 17 of 30 |
+
+The assignment timings changed direction between pairs. Bash took 4.066/3.813 ms there. On the two redirects the first pair's middle half ranged from −3.02% to +1.63% and −5.70% to +3.00% wall time. Comparing identical new builds gave −0.38% and +0.98% respectively. These noisy results do not establish that the previous slowdown is gone.
+
+Memory grew again. Across both pairs the redirects used another 54–60 KiB of peak RSS and the cached loop used 58–60 KiB more. All three touched another 64 KiB of executable pages. The corrected assignment used 118–120 KiB more peak RSS and 128 KiB more resident code.
 
 ### Redirected errors when a program cannot start
 

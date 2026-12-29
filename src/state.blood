@@ -534,4 +534,5 @@ pub struct Sh {
     swap_old: std.bytes.Bytes // of the last `:s/old/new/`, for `:&`
     swap_new: std.bytes.Bytes
     past_from: u64 // how many older ones are gone
+    prefix_vars: (u64, u64) // earlier temporary assignments while expanding a later one
 }

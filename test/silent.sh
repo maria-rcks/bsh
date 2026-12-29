@@ -891,6 +891,65 @@ hash
 PATH=a x=$(echo value; hash >prefix) pick selected <$(pick; hash >again; echo /dev/null)
 hash
 
+### later assignment lists the original cache and sees PATH restored
+mkdir a b
+ln -s /usr/bin/printenv a/show
+ln -s /bin/true b/pick
+PATH=b
+hash pick
+PATH=a x=$(hash >prefix; echo "$PATH") show PATH x
+echo "$? $PATH"
+hash
+hash -d pick
+echo "$?"
+
+### later assignment restores temporary variables after the first command
+mkdir a b
+ln -s /usr/bin/printenv a/show
+PATH=b
+q=old
+hash -p /bin/false show
+PATH=a q=new x=$(echo "$PATH $q" >"$q"; hash >prefix; echo "$PATH $q") show PATH q x
+echo "$? $PATH $q"
+hash
+PATH=a q=new x=$(q=changed; echo "$PATH $q") show PATH q x
+echo "$? $PATH $q"
+PATH=a q=new x=$(echo "$PATH $q" | /bin/cat; echo "$PATH $q") show PATH q x
+echo "$? $PATH $q"
+
+### later assignment searches temporary PATH once then uses the original PATH
+mkdir a b
+ln -s /usr/bin/printenv a/show
+ln -s /bin/echo a/pick
+ln -s /bin/true b/pick
+PATH=b
+hash pick
+PATH=a x=$(pick first; hash >prefix; pick second; hash >>prefix; echo "$PATH") show PATH x <$(hash >during; echo /dev/null)
+echo "$? $PATH"
+hash
+
+### later assignment substitutions each inherit the prefix even if input fails
+mkdir a b
+ln -s /usr/bin/printenv a/show
+PATH=b
+hash -p /bin/true pick
+PATH=a x=$(hash >first; echo "$PATH") y=$(hash >second; echo "$PATH") show PATH x y 2>diag <$(hash >during; echo missing)
+echo "$? $PATH"
+hash
+
+### later assignment lookup and hits stay inside the substitution
+mkdir a b
+ln -s /usr/bin/printenv a/show
+ln -s /bin/true b/pick
+PATH=b
+hash pick
+(
+  PATH=a x=$(hash -t pick; echo "$? $PATH"; hash >prefix) show PATH x
+  echo "$? $PATH"
+  hash
+)
+hash
+
 ### missing cached launch writes to redirected stderr until the path is refreshed
 mkdir a b
 ln -s /bin/true a/pick
