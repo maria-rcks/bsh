@@ -168,6 +168,31 @@ Separate traces with shell names shadowed by `false` verified exactly 20 repetit
 
 With the timed PATH, both bsh builds made 160 `vfork`, 160 `wait4`, 48 `newfstatat`, eight `faccessat` and 41 `openat` calls. Children made 40 `dup2` calls for input. Dash used 160 `vfork`, 320 `wait4` and 80 parent `dup2` calls. Bash forked 160 times and opened the 40 inputs in children. Across six separate traces, median shell peak RSS at exit rose from 1,188 to 1,256 KiB on the row, 1,178 to 1,246 on the redirect and 1,384 to 1,450 on the loop. Bash and dash used 3,480 and 1,818 KiB on the row. Stripped bsh shrank from 1,631,184 to 1,630,416 bytes.
 
+### Why the small-file run used another 64 KiB
+
+On December 29, 2026, two independent builds each of `c5414a5` and `c6bc10c` reproduced the extra 16 executable pages, even for `:`. Each pair was byte-identical. With the redirect, single-stepping the shell found just one function executing in the extra 64 KiB region. The 62-byte `std.rt.rt_host_alloc_aligned` ran 60 times there. It had moved from 0x380240 to 0x37ff80. The kernel also brought in 15 neighboring pages. The two builds had the same live allocator capacity at exit for the small file (102,400 bytes), redirect (95,232) and loop (96,336), counting small blocks outside the free lists.
+
+The startup order now includes this allocator between its first caller, `std.rt.buf_alloc_class_slow`, and `malloc`. All three fit on one page in both revisions with that order. In six traces per shell and command, both new builds matched the executable pages of `c5414a5` exactly. Applying the order to `c5414a5` itself left those pages unchanged. The redirect averaged about one fewer minor fault per launch against `c6bc10c`. The closed pipe already used that region. Stripped size stayed at 1,630,416 bytes with Blood 0.0.23, clang and lld 19.1.7 and musl.
+
+The first four blocks compared the two independent pairs. On the small file, `c6bc10c` changed paired wall/CPU time by +0.07%/−0.08% and +1.78%/+1.70% against `c5414a5`. The redirects cost +3.03%/+2.80% and +2.06%/+1.53%. The two identical builds of `c6bc10c` differed by +1.26%/+1.11% on the small file.
+
+The final six blocks balanced shell positions on one shared core at low priority. Each command ran once per sample for the file and the Bash loop, 12 times otherwise. Warmups were excluded. The table gives median peak shell RSS in KiB at traced exit, then untraced median wall/CPU milliseconds and median paired percentage changes. A is `c5414a5`, B is `c6bc10c`, C is the new order and D is its byte-identical rebuild. The last column counts pairs where C took longer than B in wall time.
+
+| Command | RSS A / B / C | C ms | C vs B | D vs B | C vs A | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small file | 1188 / 1256 / 1192 | 195.326/187.996 | −0.42/−0.44 | +1.09/+1.05 | +1.06/+1.12 | 20/42 |
+| Redirect | 1180 / 1246 / 1184 | 0.508/0.403 | −0.79/−0.48 | +0.97/−0.51 | −0.39/+1.08 | 19/42 |
+| One pipeline | 1508 / 1572 / 1510 | 0.818/0.703 | −1.03/−1.36 | −1.85/−1.81 | −0.76/−1.78 | 15/42 |
+| 160 pipelines | 1384 / 1456 / 1388 | 3.848/3.624 | −0.71/−0.47 | −0.17/−0.45 | +1.31/+1.54 | 17/36 |
+| Closed pipe | 1570 / 1574 / 1576 | 1.349/1.214 | −0.85/−0.77 | +0.74/+0.55 | +0.96/+1.45 | 17/36 |
+| `:` | 856 / 924 / 860 | 0.445/0.345 | −0.80/+0.30 | −0.67/−0.67 | +0.68/+1.04 | 19/42 |
+
+On the small file, Bash measured 249.10/240.28 ms and 3,480 KiB, dash 195.29/188.39 ms and 1,786 KiB. The middle half of C's wall time changes against B ranged from −2.90% to +2.56%. Reordering A alone gave +1.03%/+1.14% on that row. The memory saving reproduced here. There is no clear timing gain.
+
+Two consecutive `cat /dev/null` commands still made one search and one cache hit. With shell names shadowed by `false`, the row launched exactly the same 160 tools. The redirect and 160-pipeline loop started no child, the single pipeline forked once without an external program, and the closed pipe still produced SIGPIPE and status 141. All timed launches checked output, diagnostics, status and files.
+
+All 309 focused cases matched Bash. Another 114 comparisons were unchanged from B, including file contents and symlink targets. Four still differ from Bash 5.2.37. With an empty table, `hash -l` prints an extra line and `hash -d NAME` reports a missing entry. A missing cached executable and a non-executable file give the expected statuses 127 and 126, but their messages were missing from redirected stderr.
+
 ### Stripped size and startup on Linux
 
 On December 29, 2026, the optimized static musl build went from 1,740,528 bytes at `3f97d34` to 1,632,144 bytes, down 108,384 bytes (6.23%). The code shrank by 72,394 bytes and read-only data by 35,968 bytes. Both builds used Blood 0.0.23, clang and lld 19.1.7, full LTO and the same CPU target.

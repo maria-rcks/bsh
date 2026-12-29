@@ -24,6 +24,7 @@ std.rt.buf_regrow_u8_val
 std.rt.buf_regrow_u8_val_slow
 std.rt.buf_resize_aligned
 std.rt.buf_alloc_class_slow
+std.rt.rt_host_alloc_aligned
 malloc
 bsh.more_memory
 std.rt.block_new
