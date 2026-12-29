@@ -142,6 +142,32 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 
 [docs/numbers.md](docs/numbers.md) has every test, every shell, the machine, the noise and the commands to repeat it.
 
+### Looking up programs and redirecting their input
+
+On December 29, 2026, five cases in `test/silent.sh` differed from Bash 5.2.37 at `c5414a5`. With hashing disabled, bsh could still run a cached program or fail with status 127 after it moved. Now `set +h` bypasses the table until hashing resumes. `hash NAME` searches again, and a failed refresh drops the stale entry. Looking up a relative executable can add `./` without changing the table listing. Program lookup precedes redirection, so a failed redirect counts the lookup and its error still takes precedence.
+
+All five cases and 304 other focused cases matched Bash on stdout, stderr, status and files. Of 80 additional checks of lookup, failures, subshells, overrides and traps, 35 matched before and all 80 matched after. Each of the eight names in the small-file row also ran a replacement earlier on PATH.
+
+The original [small-file result](docs/numbers.md) was 99.3 ms for bsh, 95.9 for dash and 49.5 for BusyBox ash. Neither ash nor BusyBox was installed here. The first run rebuilt the original `0475ef1` source with the TLS build adjustment from `3f97d34` for Blood 0.0.23. The original VM used 0.0.22. That rebuild took 201.14 ms, `c5414a5` 197.48, Bash 259.32 and dash 201.98. Median paired wall/CPU differences against dash were +0.18%/−0.01% for the rebuild and −0.87%/−0.74% for `c5414a5`. The earlier dash lead did not reproduce consistently.
+
+Each run used one shared core at low priority. The file row from `bench/rows.txt` ran once per shell per round with `PATH=/usr/bin:/bin` and `LC_ALL=C.UTF-8`. Four blocks of 12 rounds covered all 24 orders twice, excluding warmups. The table gives final medians in milliseconds, wall/CPU including children from `wait4`. Changes are medians of paired percentages against `c5414a5`. Losses count slower wall times.
+
+| Command | c5414a5 | New bsh | Bash 5.2.37 | dash 0.5.12 | Change | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small file, 160 programs | 195.23/187.84 | 197.93/190.62 | 253.90/244.55 | 197.46/190.44 | +1.80%/+1.69% | 30/48 |
+| Redirected echo | 0.507/0.400 | 0.513/0.409 | 1.760/1.608 | 0.822/0.706 | +1.80%/+2.11% | 15/24 |
+| One pipeline to a file | 0.825/0.707 | 0.851/0.738 | 2.795/2.586 | 1.410/1.274 | +2.18%/+3.31% | 16/24 |
+| Loop of 160 pipelines | 3.902/3.685 | 3.822/3.594 | 158.29/152.33 | — | −2.02%/−1.53% | 9/24 |
+| Closed pipe | 1.364/1.222 | 1.363/1.221 | 3.739/3.491 | — | +2.05%/+1.54% | 17/24 |
+
+The controls use the commands in the next section, with 15 launches per sample except one for the Bash loop. The loop wrote exactly 480 bytes. The closed pipe returned 141 without creating `published`. Dash lacks the syntax for those two controls.
+
+An intermediate build still differed in six lookup checks. Its small-file change was +0.58%/+0.41%. The final build's four wall time changes were +2.78%, +2.61%, +2.71% and −0.88%. The middle half of all pairs spanned −2.36% to +4.14%. Against dash the final wall/CPU change was −0.06%/−0.17% with 24 wall losses. Against Bash it was −21.45%/−21.44% with no wall losses. These runs show no speed gain from the fix.
+
+Separate traces with shell names shadowed by `false` verified exactly 20 repetitions of the same eight GNU executables, all exiting zero. The 474-byte input stayed intact. Output matched Bash byte for byte (31,600 bytes), with status zero, empty stderr and no extra files. Neither the redirected builtin nor the bsh loop launched another process.
+
+With the timed PATH, both bsh builds made 160 `vfork`, 160 `wait4`, 48 `newfstatat`, eight `faccessat` and 41 `openat` calls. Children made 40 `dup2` calls for input. Dash used 160 `vfork`, 320 `wait4` and 80 parent `dup2` calls. Bash forked 160 times and opened the 40 inputs in children. Across six separate traces, median shell peak RSS at exit rose from 1,188 to 1,256 KiB on the row, 1,178 to 1,246 on the redirect and 1,384 to 1,450 on the loop. Bash and dash used 3,480 and 1,818 KiB on the row. Stripped bsh shrank from 1,631,184 to 1,630,416 bytes.
+
 ### Stripped size and startup on Linux
 
 On December 29, 2026, the optimized static musl build went from 1,740,528 bytes at `3f97d34` to 1,632,144 bytes, down 108,384 bytes (6.23%). The code shrank by 72,394 bytes and read-only data by 35,968 bytes. Both builds used Blood 0.0.23, clang and lld 19.1.7, full LTO and the same CPU target.

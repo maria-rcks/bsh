@@ -2107,9 +2107,8 @@ priv fn describe(mut sh: Sh, k: u64, how: u8, cmd: str) -> bool needs { Sys } {
         sh.out.push_str(if how == 't' { "builtin\n" } else if full { if is_special(n.builtin) && sh.o.posix { " is a special shell builtin\n" } else { " is a shell builtin\n" } } else { "\n" })
         return true
     }
-    let hashed = known_path(sh, id) != NONE
-    if hashed { seen_path(mut sh, known_path(sh, id)) }
-    let p: Option<std.bytes.Bytes> = if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { if stat_path(t, true).kind() == 0x8000 && may_run(t) { Option.Some(t.clone()) } else { .None } } else if hashed { Option.Some(sh.paths[n.path.to_u64()].clone()) } else { search_path(mut sh, t, true) }
+    let hashed = sh.o.hashall && known_path(sh, id) != NONE
+    let p: Option<std.bytes.Bytes> = if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() { if stat_path(t, true).kind() == 0x8000 && may_run(t) { Option.Some(t.clone()) } else { .None } } else if hashed { Option.Some(seen_path(mut sh, n.path)) } else { search_path(mut sh, t, true) }
     if p is .Some(f) {
         if how == 't' { sh.out.push_str("file") } else if full {
             sh.out.push_bytes(t)
@@ -2223,16 +2222,25 @@ priv fn type_all(mut sh: Sh, first: u64, f: std.bytes.Bytes) -> i32 needs { Sys 
     st
 }
 
-/// bash counts every look into its table.
-priv fn seen_path(mut sh: Sh, at: u32) { if at.to_u64() >= sh.paths_at { sh.hits[at.to_u64()] += 1 } }
+/// A lookup counts as a hit. For a relative entry Bash tries ./ in the
+/// current directory, leaving the stored spelling alone for a table listing.
+pub fn seen_path(mut sh: Sh, slot: u32) -> std.bytes.Bytes needs { Sys } {
+    let at = slot.to_u64()
+    if at >= sh.paths_at { sh.hits[at] += 1 }
+    let p = sh.paths[at].view_of()
+    if p[0] != '/' && !p.starts_with(b"./") && stat_path(p, true).kind() == 0x8000 && may_run(p) {
+        return join_bytes(b"./", p)
+    }
+    sh.paths[at].clone()
+}
 
 /// `hash -l`: a line that could be read again.
-priv fn hash_line(mut sh: Sh, id: u32) {
-    sh.out.push_str("builtin hash -p ")
-    sh.out.push_bytes(sh.paths[known_path(sh, id).to_u64()])
-    sh.out.push_byte(' ')
-    sh.out.push_bytes(sh.c.name(id))
-    sh.out.push_byte('\n')
+priv fn hash_line(mut out: std.bytes.Bytes, name: [u8], path: [u8]) {
+    out.push_str("builtin hash -p ")
+    out.push_bytes(path)
+    out.push_byte(' ')
+    out.push_bytes(name)
+    out.push_byte('\n')
 }
 
 priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
@@ -2275,7 +2283,8 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if !has(f, 'l') { sh.out.push_str("hits\tcommand\n") }
         for x in known {
             if has(f, 'l') {
-                hash_line(mut sh, x.1)
+                let path = sh.paths[known_path(sh, x.1).to_u64()].view_of()
+                hash_line(mut sh.out, sh.c.name(x.1), path)
                 continue
             }
             let k = known_path(sh, x.1).to_u64()
@@ -2312,22 +2321,26 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if has(f, 't') {
             let slot = known_path(sh, id)
             if slot != NONE {
-                seen_path(mut sh, slot)
+                let path = seen_path(mut sh, slot)
                 if has(f, 'l') {
-                    hash_line(mut sh, id)
+                    hash_line(mut sh.out, sh.c.name(id), path)
                     continue
                 }
                 if sh.args.len() > i + 1 {
                     sh.out.push_bytes(t)
                     sh.out.push_byte('\t')
                 }
-                sh.out.push_bytes(sh.paths[slot.to_u64()])
+                sh.out.push_bytes(path)
                 sh.out.push_byte('\n')
                 continue
             }
-        } else if find_program(mut sh, id) is .Some(p) {
-            remember_path(mut sh, id, move p, 0)
-            continue
+        } else {
+            // hash NAME searches PATH afresh, even after hash -p.
+            if search_path(mut sh, t, true) is .Some(p) {
+                remember_path(mut sh, id, move p, 0)
+                continue
+            }
+            if known_path(sh, id) != NONE { remember_path(mut sh, id, std.bytes.Bytes.new(), 0) }
         }
         complain_at(mut sh, "hash", t, ": not found")
         st = 1

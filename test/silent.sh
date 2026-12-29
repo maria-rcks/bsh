@@ -671,6 +671,94 @@ for c in '"$0" -c trap' '/bin/sh -c "kill -INT \$\$; echo on"' 'x=1 "$0" -c trap
 t() { printf 'a=(one two three)\n%s\necho "$? [${a[*]}] ${!a[*]} [${b[*]}]"\n' "$1" >s; /proc/$$/exe s 2>&1; }; t 'a=([a b]=1 [2]=2); echo no'; t 'a=(x y [a b]=1 z); echo no'; t 'a+=(x [1/0]=1 z); echo no'; t 'declare -a a=(x [a b]=1 z); echo no'; t 'a=(x $((1/0)) z); echo no'; t 'b=(x [a b]+=1); echo no'; t 'eval "a=(x [a b]=1); echo no"; echo no'; t '(a=(x [a b]=1); echo no); echo on'
 t 'a=(x [-9]=1 z); echo on'; t 'n=-7; a=(x [$n]=1 [n]+=2 z); echo on'; t 'a+=(x [-1]=1 [-9]=2 z); echo on'; t 'declare -a a=([5]=a [-1]=b [-7]=c d); echo on'
 
+### disabled hashing bypasses old entries and leaves the hash table alone
+mkdir a b
+ln -s /bin/echo a/pick
+ln -s /bin/true b/pick
+PATH=a:b
+hash -p /bin/true pick
+set +h
+type pick
+command -v pick
+pick selected >out
+(pick sub)
+echo "$(pick substitution)"
+set -h
+pick hidden
+hash
+hash -r
+set +o hashall
+pick first
+/bin/mv a/pick a/old
+pick second
+echo "$?"
+set -o hashall
+hash
+
+### hash by name refreshes PATH and discards failures
+mkdir bin
+ln -s /bin/echo bin/pick
+printf 'plain\n' >bin/blocked
+PATH=bin
+hash -p /bin/true pick
+(hash pick; pick local; hash)
+pick hidden
+hash pick
+hash
+pick refreshed
+hash -p /bin/true gone
+hash gone
+echo "$?"
+hash blocked
+echo "$?"
+hash
+
+### a stale hash entry is forgotten after a failed lookup
+mkdir bin
+ln -s /bin/echo bin/pick
+PATH=bin
+pick first
+/bin/mv bin/pick bin/old
+shopt -s checkhash
+pick missing >out
+echo "$?"
+hash
+hash -p /missing/pick pick
+shopt -u checkhash
+set -o posix
+/bin/mv bin/old bin/pick
+pick restored
+hash
+
+### cached relative programs use the current directory without rewriting the table
+mkdir bin
+ln -s /bin/echo bin/pick
+PATH=bin
+hash pick
+hash -t pick
+hash -lt pick
+type pick
+command -v pick
+hash -l
+hash
+/bin/mv bin/pick bin/old
+hash -t pick
+hash
+
+### program lookup precedes redirection even when the input cannot open
+mkdir bin
+ln -s /bin/echo bin/pick
+PATH=bin
+pick first <missing
+echo "$?"
+hash
+pick second 2>diag <$(hash >during; echo missing)
+echo "$?"
+hash
+pick third <$(/bin/mv bin/pick bin/old; echo /dev/null)
+echo "$?"
+hash
+
 ### checkhash looks for a program again when it has gone
 mkdir p q; printf '#!/bin/sh\necho p\n' >p/t1; printf '#!/bin/sh\necho q\n' >q/t1; chmod +x p/t1 q/t1; PATH=$PWD/p:$PWD/q:$PATH; hash rm chmod
 shopt -s checkhash; echo $?; shopt checkhash; t1; chmod -x p/t1; t1; rm p/t1; t1; hash -r; mv q/t1 p; t1; mv p/t1 q; (t1); x=$(t1); echo "$x"; t1 | cat; t1 & wait; rm q/t1; t1 2>/dev/null; echo $?; shopt -u checkhash; shopt -p checkhash

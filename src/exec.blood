@@ -1486,13 +1486,16 @@ pub fn last_simple(sh: Sh, n: u32) -> u32 {
 pub fn find_program(mut sh: Sh, id: u32) -> Option<std.bytes.Bytes> needs { Sys } {
     let name = bytes_of(sh.c.name(id))
     if std.bytes.find_byte(name, 0, name.len(), '/') < name.len() { return .Some(move name) }
+    // set +h leaves the table intact for set -h, but neither reads nor updates it.
+    if !sh.o.hashall { return search_path(mut sh, name, false) }
     let slot = known_path(sh, id)
-    // With `checkhash`, a program that has gone from where it was is looked for again.
-    if slot != NONE && !(sh.o.checkhash && !(stat_path(sh.paths[slot.to_u64()], true).kind() == 0x8000 && may_run(sh.paths[slot.to_u64()]))) {
-        let p = sh.paths[slot.to_u64()].clone()
-        let n = sh.hits[slot.to_u64()] + 1
-        if slot.to_u64() >= sh.paths_at { sh.hits[slot.to_u64()] = n }
-        return .Some(move p)
+    if slot != NONE {
+        let at = slot.to_u64()
+        if !(sh.o.checkhash || sh.o.posix) || (stat_path(sh.paths[at], true).kind() == 0x8000 && may_run(sh.paths[at])) {
+            return .Some(seen_path(mut sh, slot))
+        }
+        // A failed search must not leave the stale entry visible to hash.
+        remember_path(mut sh, id, std.bytes.Bytes.new(), 0)
     }
     let .Some(p) = search_path(mut sh, name, false) else { return .None }
     let q = p.clone()
@@ -1755,6 +1758,9 @@ priv fn start_program(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, temps: (
     sh.split = 0
     sh.fifo = n > 0 && !direct
     sh.split_to = (group, tty >= 0, left)
+    // Bash looks up the program before expanding its redirections. A failed
+    // redirect still counts the lookup, but takes precedence over a missing command.
+    let path = find_program(mut sh, id)
     // What bash works out in the program's process ends with it when a signal comes.
     let early = !ahead && !direct && (sh.catches || sh.asks_pid) && runs_commands(sh, first, n)
     if early && !split_off(mut sh) {
@@ -1794,7 +1800,6 @@ priv fn start_program(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, temps: (
     let err = plan_find(p, 2)
     let e = sh.efd
     if err != 2 { sh.efd = if err < 0 { -3 } else { err } }
-    let path = find_program(mut sh, id)
     let .Some(file) = move path else {
         let m = bytes_of(sh.c.name(id))
         m.push_str(": command not found")
