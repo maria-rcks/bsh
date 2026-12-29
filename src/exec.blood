@@ -106,9 +106,10 @@ pub fn sync_in(mut sh: Sh) needs { Sys } {
     } else if sh.rkind == 2 {
         // A pipe: only looked at so far. Take what was used.
         let n = sh.rpos
-        let b = std.bytes.Bytes.zeroed(if n > 0 { n } else { 1 })
+        // The consumed prefix is scratch space until the buffer is cleared below.
+        let fd = num(sh, sh.rfd)
         while n > 0 {
-            let r = Sys.sc_read(SYS_READ, num(sh, sh.rfd), mut b.slice_mut(0, n))
+            let r = Sys.sc_read(SYS_READ, fd, mut sh.rbuf.slice_mut(0, n))
             if r <= 0 { break }
             n -= r.to_u64()
         }
@@ -4182,7 +4183,14 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
             let v = if lasting { Virt { id: 0, before: 0, single: -1, pipestatus: [], saves: 0, o: sh.o, pos_at: 0, pos_n: 0, loops: 0, home_fd: -1, status: 0, line: 0, opt_at: 0, moved: 0, err_trap: false, quiet: 0, seed: 0, in_trap: false, flat: false, text_moved: NO_TEXT, debug: false, no_exit_trap: false, drops: false, fed: false, ran: 0, solo: sh.solo, final: sh.final, last_bg: 0, pin: -1, pout: -1, nowait: false, background: false, under: std.bytes.Bytes.new(), outer_at: 0, marks: 0, words_of: 0, tmp: 0, args: 0, away_cwd: std.bytes.Bytes.new(), seed_of: 0, execfail: false, skipdots: false, funcs: 0, keep_code: false, paths: 0, paths_from: 0, paths_at: 0, lone: false, words_at: 0, seconds: 0, started: 0, strict: false, sources: 0, source: 0, joins: false, star: false, trap_status: 0, lower: false, flat_at: 0, stands: NONE, inside: 0, gave_up: false, within: false, gathers: false, left: false, text_quiet: 0, err_quiet: 0, exiting: false, in_exit: false } } else { enter(mut sh) }
             let mark = sh.moved.len()
             sh.hide = !lasting
-            let _ = move_to(mut sh, 0, num(sh, from), false)
+            // We just installed a pipe on stdin. A first read can skip
+            // checking the descriptor and looking up its type again.
+            if move_to(mut sh, 0, num(sh, from), false) && sh.rfd < 0 {
+                sh.rfd = 0
+                sh.rkind = 2
+                sh.rbuf.clear()
+                sh.rpos = 0
+            }
             sh.hide = false
             drop_fd(mut sh, from)
             from = -1

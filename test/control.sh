@@ -151,6 +151,25 @@ true | false
 printf x | { printf '%s\n' "${PIPESTATUS[*]}"; cat; }
 echo "${PIPESTATUS[*]}"
 
+### pipeline read follows changes to stdin and restores the caller's file
+printf 'outer\ntail\n' >input
+exec 0<input
+read first
+printf 'pipe\n' | (read other <input; read line; echo "$first $other $line")
+shopt -s lastpipe
+printf 'last\n' | read saved
+read tail
+echo "$saved $tail"
+
+### pipeline read after replacing or closing stdin
+printf 'file\nrest\n' >input
+printf 'pipe\n' | (exec 0<input; read line; echo "$line"; /bin/cat)
+printf 'pipe\n' | (exec 0<&-; read line; echo "$?")
+
+### pipeline read keeps the unread suffix for the next process
+printf 'one\ntwo\nthree\n' | (read first; read -n 2 part; printf '<%s> <%s>\n' "$first" "$part"; /bin/cat)
+echo "$? [${PIPESTATUS[*]}]"
+
 ### nested substitutions keep separate PIPESTATUS arrays
 false
 printf '%s\n' "$(true | false; printf '%s\n' "$(/bin/echo inner)" "${PIPESTATUS[*]}")" "${PIPESTATUS[*]}"

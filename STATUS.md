@@ -167,6 +167,80 @@ For both startup commands, the middle half of the paired wall time changes spann
 
 Across ten separate launches reading `VmHWM` from `/proc/$$/status`, median peak resident memory fell from 1,416 to 1,278 KiB for `:`, from 1,484 to 1,348 KiB for the redirected builtin and from 1,616 to 1,544 KiB for the pipeline writing to a file.
 
+### Rechecking the loop of 160 pipelines
+
+The slowdown above reproduced on December 29. Both independent builds of `f638c87` were byte-identical. Compared with `3f97d34`, each took longer in 52 of 72 wall time pairs and 53 of 72 CPU time pairs. The median changes were +2.97%/+2.85% and +2.74%/+2.85% (wall/CPU). Even the two identical builds varied from −2.93% to +4.23% in the middle half of their wall time pairs.
+
+Hardware counters were unavailable. In a separate 80,000-iteration run, 14 of 719 user-time samples landed in shared instruction sequences at `f638c87`. No single sequence had more than two samples. Pipeline dispatch, saving and restoring shell state, allocation and input handling all showed up. This does not isolate the cost of instruction sharing.
+
+The first trial saved two `PIPESTATUS` entries inline and reused consumed input buffer space when draining a pipe. It was still 0.80%/0.89% slower than `3f97d34` and its gain over `f638c87` was within duplicate-build variation. The stripped size was 1,631,952 bytes. The final trial kept buffer reuse, dropped the status change and recorded the type of stdin when the shell successfully installed the final stage’s pipe. The first read still peeks at the real pipe.
+
+In the final loop trial, median paired wall/CPU time fell 3.45%/3.55% against `3f97d34` and 4.26%/4.87% against `f638c87`. Both measures improved in all four blocks. Across 96 pairs its wall time fell in 72 against `3f97d34`, 75 against `f638c87` and 81 against the duplicate. Against `f638c87`, the middle half of paired changes was −7.75% to −1.03% for wall time and −7.89% to −1.45% for CPU. An untimed system call trace counted 2,264 calls instead of 2,584. Each iteration saved one `fcntl` and one `fstat`. Both versions made 160 `tee`, 320 `read` and 320 `write` calls, with no fork or external program.
+
+The table gives median paired percentage changes (wall/CPU). Positive means slower. A is `3f97d34`, B is `f638c87`, C is its duplicate and D is the trial in that row. The short run rotated all shells with three launches each. Later runs cycled through every ordering of bsh builds in each block, alternating Bash first and last. They averaged 15 bsh launches per loop sample for the long run and allocation trial, 30 for the final trial, and one Bash launch. Controls used 15 launches each in 16 initial and 32 trial rounds. All runs used one shared core at low priority and excluded warmups. CPU includes child user and system time from `wait4`.
+
+| Loop block or control | B vs A | C vs A | C vs B | D vs A | D vs B | D vs C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short 1 | +1.79/+2.12 | +1.83/+1.84 | −0.76/−0.94 | — | — | — |
+| Short 2 | +0.41/−0.54 | −2.02/−1.33 | +2.04/+0.02 | — | — | — |
+| Short 3 | +3.31/+4.58 | +2.68/+1.39 | −0.61/+0.19 | — | — | — |
+| Short 4 | +1.53/+0.90 | +1.03/+2.33 | +2.86/+1.89 | — | — | — |
+| Short, all 48 | +1.53/+2.01 | +1.54/+1.41 | +0.48/+0.06 | — | — | — |
+| Long 1 | +3.80/+3.97 | +4.83/+5.07 | +1.83/+1.75 | — | — | — |
+| Long 2 | +1.18/+1.18 | +0.51/+0.49 | −0.56/−0.60 | — | — | — |
+| Long 3 | +0.39/+0.13 | +2.76/+2.83 | +0.49/+0.44 | — | — | — |
+| Long 4 | +4.27/+3.85 | +2.20/+2.77 | −2.13/−2.27 | — | — | — |
+| Long, all 72 | +2.97/+2.85 | +2.74/+2.85 | −0.06/−0.12 | — | — | — |
+| Allocation trial 1 | +0.27/+0.38 | +0.06/−0.38 | −1.28/−1.24 | +0.78/+0.85 | +0.34/+0.55 | +0.87/+1.19 |
+| Allocation trial 2 | +2.91/+3.08 | +5.12/+5.26 | −0.23/+0.04 | +2.40/+2.54 | −0.17/−0.59 | −2.29/−2.37 |
+| Allocation trial 3 | −0.78/−0.33 | +1.99/+2.17 | +1.47/+1.36 | −0.45/−0.30 | +0.42/+0.25 | −1.57/−1.59 |
+| Allocation trial 4 | +2.25/+1.79 | +0.76/+0.65 | −1.32/−1.60 | −0.06/−0.07 | −1.33/−1.61 | −1.49/−1.23 |
+| Allocation trial, all 96 | +1.20/+1.43 | +0.95/+0.95 | −0.33/−0.59 | +0.80/+0.89 | −0.20/−0.59 | −0.95/−0.92 |
+| Pipe input 1 | +1.41/+1.09 | +3.21/+2.89 | −0.37/−0.44 | −3.11/−3.32 | −4.90/−5.16 | −5.52/−5.80 |
+| Pipe input 2 | −0.31/−0.15 | +2.33/+2.40 | +2.04/+2.10 | −2.57/−2.32 | −2.55/−2.99 | −4.31/−4.81 |
+| Pipe input 3 | +0.88/+1.46 | −0.45/+0.33 | +0.04/+0.43 | −4.39/−4.24 | −5.65/−6.00 | −4.78/−5.17 |
+| Pipe input 4 | +2.68/+2.17 | +0.90/+1.25 | +1.01/+1.01 | −4.27/−4.37 | −5.83/−6.30 | −5.48/−5.86 |
+| Pipe input, all 96 | +1.19/+1.11 | +1.64/+1.69 | +1.30/+1.29 | −3.45/−3.55 | −4.26/−4.87 | −5.03/−5.31 |
+| Initial `:` | −3.43/−5.80 | −2.22/−3.02 | +0.74/+1.28 | — | — | — |
+| Initial `/bin/true` | −5.40/−5.02 | −3.41/−2.69 | +0.30/−0.25 | — | — | — |
+| Initial redirect | −9.64/−9.36 | −8.23/−8.83 | +0.38/+0.42 | — | — | — |
+| Initial one pipeline | −2.66/−2.19 | −2.18/−0.74 | +1.15/+1.58 | — | — | — |
+| Initial closed pipe | −0.69/−1.75 | +3.53/+2.30 | +3.02/+2.54 | — | — | — |
+| Allocation `:` | −3.09/−4.80 | −3.53/−5.21 | −1.15/−1.06 | −4.78/−4.96 | −1.62/−1.12 | −1.02/−0.57 |
+| Allocation `/bin/true` | −1.76/−1.66 | +0.67/−1.12 | +0.12/+0.37 | −1.37/−0.85 | −1.43/−0.67 | −1.36/−0.66 |
+| Allocation redirect | −3.43/−4.09 | −5.43/−6.25 | −1.62/−1.91 | −4.37/−5.40 | −1.07/−1.46 | +0.85/+1.31 |
+| Allocation one pipeline | −1.47/−1.27 | −0.89/−1.09 | +0.06/−0.03 | −0.20/−1.18 | +0.80/+0.38 | +0.84/−0.12 |
+| Allocation closed pipe | +0.74/−0.34 | +0.39/−0.08 | +0.48/+0.38 | −0.68/−0.82 | +0.20/+0.47 | −1.28/−0.44 |
+| Final `:` | −4.44/−4.59 | −4.69/−4.81 | −0.80/−0.68 | −3.75/−3.86 | −0.54/−0.75 | +0.02/−0.61 |
+| Final `/bin/true` | −1.34/−1.80 | −2.19/−2.28 | +0.90/+0.52 | −2.05/−2.58 | +0.07/+0.83 | −0.44/−0.32 |
+| Final redirect | −5.21/−5.93 | −5.14/−6.26 | +0.70/+0.67 | −3.98/−3.86 | +2.10/+2.68 | +1.37/+1.90 |
+| Final one pipeline | −2.36/−2.34 | −0.05/−0.54 | +2.42/+1.70 | −0.08/−1.54 | +2.12/+1.52 | −0.30/+0.76 |
+| Final closed pipe | +1.64/+0.99 | +0.26/−0.01 | −1.07/−0.25 | +0.75/+0.08 | +0.04/+0.36 | +0.12/+0.28 |
+
+Median wall/CPU microseconds per launch in the final run follow. Paired changes above use individual rounds, so they can differ from ratios of these medians.
+
+| Command | A | B | C | Final | Bash |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Loop | 4,033/3,798 | 4,056/3,833 | 4,095/3,870 | 3,872/3,654 | 147,722/142,396 |
+| `:` | 465/368 | 450/353 | 446/353 | 444/350 | 1,392/1,252 |
+| `/bin/true` | 1,118/979 | 1,062/930 | 1,070/934 | 1,065/936 | 2,000/1,834 |
+| redirect | 539/438 | 509/410 | 512/411 | 520/424 | 1,466/1,319 |
+| one pipeline | 839/719 | 833/718 | 857/738 | 843/724 | 2,436/2,248 |
+| closed pipe | 1,357/1,212 | 1,352/1,210 | 1,362/1,218 | 1,367/1,218 | 3,369/3,131 |
+
+The final stripped binary is 1,631,248 bytes, down 896 from B and 109,280 from A. The table gives median peak resident memory in KiB from eight separate launches per command and shell, reading `VmHWM` as above.
+
+| Command | A | B | C | Final | Bash |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Loop | 1,620 | 1,484 | 1,484 | 1,476 | 3,216 |
+| `:` | 1,416 | 1,280 | 1,280 | 1,276 | 3,198 |
+| Redirect | 1,484 | 1,346 | 1,348 | 1,408 | 3,150 |
+| One pipeline | 1,616 | 1,544 | 1,544 | 1,540 | 3,184 |
+
+The standalone redirect cost 62 KiB more than B and measured 2.10% slower on wall time. One pipeline measured 2.12% slower than B and 0.30% faster than C. The middle half of every final control’s wall and CPU changes against B spanned zero. These results support a gain for the repeated loop only.
+
+Each timed launch checked exit status, empty output and diagnostics, the exact output file where expected and absence of `published`. The closed pipe still returned 141. Separate traces checked SIGPIPE and native execution with a shell lookup guard. All 218 focused differential cases, 77 with `tee`, `memfd_create` and `pidfd_open` unavailable, and 96 comparisons of traps, depth, `lastpipe`, `pipefail`, error handling and file effects matched Bash 5.2.37.
+
 ### A builtin writing to a closed pipe
 
 On `8c0096e`, `true | (echo data >&8; echo bad >published)` killed the shell when the reader on descriptor 8 had already exited. Tracing process creation and exit on Linux showed the corrected shell forked once more for that write. The child died from SIGPIPE and the shell returned 141. An open pipe, ignored SIGPIPE and a builtin that wrote nothing kept their previous fork counts. The shell ran the test without executing another program.
