@@ -191,7 +191,29 @@ On the small file, Bash measured 249.10/240.28 ms and 3,480 KiB, dash 195.29/188
 
 Two consecutive `cat /dev/null` commands still made one search and one cache hit. With shell names shadowed by `false`, the row launched exactly the same 160 tools. The redirect and 160-pipeline loop started no child, the single pipeline forked once without an external program, and the closed pipe still produced SIGPIPE and status 141. All timed launches checked output, diagnostics, status and files.
 
-All 309 focused cases matched Bash. Another 114 comparisons were unchanged from B, including file contents and symlink targets. Four still differ from Bash 5.2.37. With an empty table, `hash -l` prints an extra line and `hash -d NAME` reports a missing entry. A missing cached executable and a non-executable file give the expected statuses 127 and 126, but their messages were missing from redirected stderr.
+All 309 focused cases matched Bash. Another 114 comparisons were unchanged from B, including file contents and symlink targets. Four differed from Bash 5.2.37. With an empty table, `hash -l` still prints an extra line and `hash -d NAME` reports a missing entry. The other two differences are covered below.
+
+### Redirected errors when a program cannot start
+
+At `0384294`, a missing cached executable and a non-executable file gave statuses 127 and 126 but left redirected stderr empty. In both traces the shell closed descriptor 4, then tried to write to −1. It now writes the error to 4 before closing it and follows copies like `9>diag 8>&9 2>&8` back to the open file. Lookup still precedes redirection. When a cached `./name` disappears, Bash counts the lookup and retries PATH. The shell now does that too, keeping the old entry if no replacement is found.
+
+All four new cases failed on the old build. All 313 focused cases and 493 additional comparisons matched Bash 5.2.37 on output, diagnostics, status and file effects. The additional checks covered symlink targets, PATH changes, hash invalidation, failed redirects, closed stderr, traps and substitutions. The first 390 had 120 differences before the fix. The first trial fixed those but missed 13 of 55 further checks involving relative paths. The final build passed those and 48 more with current-directory entries.
+
+On December 29, 2026, two builds of each revision were byte-identical within each pair. Stripped size grew from 1,630,416 to 1,631,408 bytes. Six exit traces per build and command showed identical sets of resident executable pages across all four builds. The small-file row and redirect each used 932 KiB of executable pages. With shell names shadowed by `false`, the row still launched exactly 160 external tools and the two failed launches executed no fallback. The closed pipe returned 141 and left no `published` file.
+
+The table gives median wall/CPU time in milliseconds, peak shell RSS in KiB before and after, and median paired percentage changes against `0384294` for both independent pairs. Losses count slower wall times in the first pair. Six blocks on one shared core balanced launch positions and reversed each block's order in the next. Each timed sample averaged 12 launches except the file row and Bash loop, with one each. The failure cases include writing the previously missing messages.
+
+| Command | New ms | RSS | First pair | Second pair | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small file | 202.475/194.861 | 1192 → 1188 | −1.62/−1.42 | −1.39/−1.57 | 14/36 |
+| Redirect | 0.510/0.405 | 1184 → 1180 | −0.46/−0.62 | −0.55/−0.85 | 18/36 |
+| One pipeline | 0.838/0.714 | 1510 → 1508 | −0.47/−0.56 | −1.74/−1.46 | 17/36 |
+| 160 pipelines | 4.031/3.812 | 1388 → 1384 | +0.60/+1.23 | −0.52/−0.27 | 16/30 |
+| Closed pipe | 1.431/1.266 | 1572 → 1568 | −1.44/−1.43 | −0.91/−1.67 | 12/30 |
+| Permission denied (126) | 0.632/0.524 | 1316 → 1310 | −3.14/−0.69 | −1.12/−0.90 | 14/30 |
+| Missing cached path (127) | 0.661/0.549 | 1444 → 1440 | +2.80/+1.37 | −3.05/−2.27 | 21/30 |
+
+The first trial's paired small-file wall times were 0.39% and 0.99% slower. In the final run the middle half of the first pair spanned −4.28% to +3.06%. Bash took 260.70 ms and dash 204.92 ms on that row. There is no clear speed change.
 
 ### Stripped size and startup on Linux
 

@@ -1491,11 +1491,18 @@ pub fn find_program(mut sh: Sh, id: u32) -> Option<std.bytes.Bytes> needs { Sys 
     let slot = known_path(sh, id)
     if slot != NONE {
         let at = slot.to_u64()
-        if !(sh.o.checkhash || sh.o.posix) || (stat_path(sh.paths[at], true).kind() == 0x8000 && may_run(sh.paths[at])) {
+        let p = sh.paths[at].view_of()
+        if p.starts_with(b"./") && std.bytes.find_byte(p, 2, p.len(), '/') == p.len() {
+            // Bash counts a lookup of ./name but retries PATH if the local
+            // program is gone. Only a successful search replaces the entry.
+            let local = seen_path(mut sh, slot)
+            if stat_path(local, true).kind() == 0x8000 && may_run(local) { return .Some(move local) }
+        } else if !(sh.o.checkhash || sh.o.posix) || (stat_path(p, true).kind() == 0x8000 && may_run(p)) {
             return .Some(seen_path(mut sh, slot))
+        } else {
+            // A failed search must not leave the stale entry visible to hash.
+            remember_path(mut sh, id, std.bytes.Bytes.new(), 0)
         }
-        // A failed search must not leave the stale entry visible to hash.
-        remember_path(mut sh, id, std.bytes.Bytes.new(), 0)
     }
     let .Some(p) = search_path(mut sh, name, false) else { return .None }
     let q = p.clone()
@@ -1559,7 +1566,9 @@ priv fn plan_find(p: Plan, fd: i64) -> i64 {
         if p.ops[i + 1].to_i64() == want {
             if p.ops[i] < 0 { return -1 }
             want = p.ops[i].to_i64()
-            if want > 2 { return want }
+            // A script descriptor can itself be a duplicate. Only a ticket
+            // names an open file directly.
+            if want >= OWN { return want }
         }
     }
     want
@@ -1855,14 +1864,14 @@ priv fn start_program(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, temps: (
     if pid == -8 { pid = run_as_script(mut sh, file, p.ops, flags, group, tty) }
     if c.byte(clen - 1).black_box() != 0 { return }
     if level != 0 { sh.envat[sh.level_at] = level }
-    for f in p.opened { drop_fd(mut sh, f) }
     if pid < 0 {
         if tty >= 0 { take_terminal(sh) }
+        // The diagnostic still needs the program's redirected stderr.
         start_failed(mut sh, file, pid, am)
-        sh.efd = e
-        return
     }
     sh.efd = e
+    for f in p.opened { drop_fd(mut sh, f) }
+    if pid < 0 { return }
     sh.started_pid = pid
     if ahead { return }
     await_program(mut sh, pid, group, gather, tail)

@@ -759,6 +759,78 @@ pick third <$(/bin/mv bin/pick bin/old; echo /dev/null)
 echo "$?"
 hash
 
+### missing cached launch writes to redirected stderr until the path is refreshed
+mkdir a b
+ln -s /bin/true a/pick
+ln -s /bin/echo b/pick
+PATH=a:b
+hash pick
+/bin/mv a/pick a/old
+pick >out 2>diag
+echo "$?"
+hash
+pick 2>&1 >separate
+echo "$?"
+pick >combined 2>&1
+echo "$?"
+shopt -s checkhash
+pick restored >result 2>again
+echo "$?"
+hash
+echo after >&2
+
+### missing cached launch in the current directory retries PATH before redirection
+mkdir bin
+ln -s /bin/true pick
+ln -s /bin/echo bin/pick
+PATH=.:bin
+hash pick
+/bin/mv pick old
+pick replacement >out 2>diag
+echo "$?"
+hash
+/bin/mv bin/pick bin/old
+hash -p ./pick pick
+pick 2>missing
+echo "$?"
+hash
+
+### failed launch through a symlink appends errors and respects closed stderr
+mkdir bin
+printf 'plain\n' >bin/blocked
+ln -s blocked bin/link
+ln -s saved diag
+echo keep >saved
+PATH=bin
+blocked 2>>diag >out
+echo "$?"
+link 2>>diag
+echo "$?"
+blocked 2>unused 2>&-
+echo "$?"
+blocked 2>&- 2>reopened
+echo "$?"
+blocked 2>early <missing
+echo "$?"
+blocked <missing 2>late
+echo "$?"
+echo after >&2
+
+### failed launch follows descriptor copies in their original order
+echo plain >blocked
+./blocked 9>first 8>&9 2>&8 9>&- 8>&-
+echo "$?"
+./blocked 2>saved 8>&2 2>other 2>&8
+echo "$?"
+./blocked 8>early 2>&8 <missing
+echo "$?"
+./blocked 8>bad 2>&8 1>&9
+echo "$?"
+exec 8>outer
+./blocked 2>&8
+echo "$?"
+echo after >&8
+
 ### checkhash looks for a program again when it has gone
 mkdir p q; printf '#!/bin/sh\necho p\n' >p/t1; printf '#!/bin/sh\necho q\n' >q/t1; chmod +x p/t1 q/t1; PATH=$PWD/p:$PWD/q:$PATH; hash rm chmod
 shopt -s checkhash; echo $?; shopt checkhash; t1; chmod -x p/t1; t1; rm p/t1; t1; hash -r; mv q/t1 p; t1; mv p/t1 q; (t1); x=$(t1); echo "$x"; t1 | cat; t1 & wait; rm q/t1; t1 2>/dev/null; echo $?; shopt -u checkhash; shopt -p checkhash
