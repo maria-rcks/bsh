@@ -142,6 +142,31 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 
 [docs/numbers.md](docs/numbers.md) has every test, every shell, the machine, the noise and the commands to repeat it.
 
+### Stripped size and startup on Linux
+
+On December 29, 2026, the optimized static musl build went from 1,740,528 bytes at `3f97d34` to 1,632,144 bytes, down 108,384 bytes (6.23%). The code shrank by 72,394 bytes and read-only data by 35,968 bytes. Both builds used Blood 0.0.23, clang and lld 19.1.7, full LTO and the same CPU target.
+
+Using `strip -o` as in `bench/run.py`, the installed Bash 5.2.37 measured 1,298,416 bytes and dash 0.5.12 measured 129,736 bytes. The new bsh is still 1.26 times the size of bash and 12.58 times the size of dash. Both installed shells link dynamically and those sizes exclude shared libraries. The historical four-shell comparison used different packages.
+
+The linker map showed many repeated jump destinations. Requiring at least 40% density for jump tables alone saved 34,240 bytes. Sharing repeated instruction sequences as well brought the smallest trial to 1,582,032 bytes, but slowed a loop of 160 pipelines by 10.3% in 24 paired rounds. Requiring an estimated saving of at least 16 bytes per shared sequence gave up 50,112 bytes of that reduction. In those same rounds, the loop’s median wall time changed by −0.76% and CPU time by +0.21% against the original build.
+
+The table gives median wall time in microseconds per launch on one shared core. In 24 rounds the shell order rotated and reversed. Each round averaged 15 launches per shell, or three for the loop. The last columns give the median change within each pair of bsh builds. Positive means slower.
+
+| Command with `-c` | Old bsh | New bsh | bash | dash | Wall change | CPU change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `:` | 445 | 443 | 1,328 | 784 | −1.48% | −2.15% |
+| `/bin/true` | 1,057 | 1,062 | 1,891 | 1,447 | −0.18% | 0.00% |
+| `echo ok >&8` | 504 | 483 | 1,363 | 817 | −5.92% | −6.10% |
+| `true \| (echo ok >&8)` | 828 | 816 | 2,342 | 1,402 | −3.03% | −3.05% |
+| Final subshell writing to a closed pipe | 1,361 | 1,339 | 3,296 | — | −0.51% | −0.57% |
+| Loop of 160 pipelines | 3,922 | 4,191 | 150,476 | — | +2.95% | +4.51% |
+
+The file cases include `exec 8>received`. The arithmetic loop ran `printf "ok\n" | (read line; echo "$line" >&8)`. For the closed pipe, the script ran `exec 8> >(:)`, waited for the reader, set `-eE -o pipefail` and ran `true | (echo data >&8; echo bad >published)`. Dash lacks those loop and process substitution forms. The other shells returned 141 and left `published` absent for the closed pipe. Tracing showed only the expected program for `/bin/true` and no external program for the redirected builtin.
+
+For both startup commands, the middle half of the paired wall time changes spanned zero. The loop was noisier, with a middle half from +0.38% to +16.53% in the final run. Its slowdown did not appear consistently across the two runs of the same binary.
+
+Across ten separate launches reading `VmHWM` from `/proc/$$/status`, median peak resident memory fell from 1,416 to 1,278 KiB for `:`, from 1,484 to 1,348 KiB for the redirected builtin and from 1,616 to 1,544 KiB for the pipeline writing to a file.
+
 ### A builtin writing to a closed pipe
 
 On `8c0096e`, `true | (echo data >&8; echo bad >published)` killed the shell when the reader on descriptor 8 had already exited. Tracing process creation and exit on Linux showed the corrected shell forked once more for that write. The child died from SIGPIPE and the shell returned 141. An open pipe, ignored SIGPIPE and a builtin that wrote nothing kept their previous fork counts. The shell ran the test without executing another program.

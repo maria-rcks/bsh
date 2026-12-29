@@ -65,5 +65,11 @@ grep -h '^define ' "$w"/ir/*.ll | grep -o '@"\{0,1\}[^"(]*' | tr -d '@"' |
   sed -E 'h; s/\$[0-9a-f]{16,}(\$blood)?$//; s/^blood\$bsh_bsh\./bsh./; s/^blood\$//; G; s/\n/ /' > "$w/names"
 awk 'NR == FNR { all[$1] = all[$1] $2 "\n"; next } $1 in all { printf "%s", all[$1]; next } { print $1 }' "$w/names" "$here/src/order.txt" > "$w/order"
 strip=(-Wl,-s); [ -z "${KEEP-}" ] || strip=()
-clang -O2 -march=x86-64-v3 -flto=full -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 "${strip[@]}" -Wl,--build-id=none \
+# Share instruction sequences only when doing so saves at least 16 bytes.
+# Outlining smaller repeats slows tight pipeline loops. Keep sparse switches
+# out of jump tables, where each entry costs eight bytes in this static build.
+clang -O2 -march=x86-64-v3 -flto=full -fuse-ld=lld -static -nostdlib \
+  -Wl,-mllvm,-enable-machine-outliner=always,-mllvm,-outliner-benefit-threshold=16 \
+  -Wl,-mllvm,-jump-table-density=40 \
+  -Wl,--gc-sections -Wl,-O2 "${strip[@]}" -Wl,--build-id=none \
   -Wl,-z,norelro -Wl,-z,noseparate-code -Wl,--symbol-ordering-file="$w/order" -Wl,--no-warn-symbol-ordering "$m/crt1.o" "$m/crti.o" "$w"/o/*.o "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$out"
