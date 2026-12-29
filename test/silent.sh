@@ -671,6 +671,62 @@ for c in '"$0" -c trap' '/bin/sh -c "kill -INT \$\$; echo on"' 'x=1 "$0" -c trap
 t() { printf 'a=(one two three)\n%s\necho "$? [${a[*]}] ${!a[*]} [${b[*]}]"\n' "$1" >s; /proc/$$/exe s 2>&1; }; t 'a=([a b]=1 [2]=2); echo no'; t 'a=(x y [a b]=1 z); echo no'; t 'a+=(x [1/0]=1 z); echo no'; t 'declare -a a=(x [a b]=1 z); echo no'; t 'a=(x $((1/0)) z); echo no'; t 'b=(x [a b]+=1); echo no'; t 'eval "a=(x [a b]=1); echo no"; echo no'; t '(a=(x [a b]=1); echo no); echo on'
 t 'a=(x [-9]=1 z); echo on'; t 'n=-7; a=(x [$n]=1 [n]+=2 z); echo on'; t 'a+=(x [-1]=1 [-9]=2 z); echo on'; t 'declare -a a=([5]=a [-1]=b [-7]=c d); echo on'
 
+### empty hash listings and deletions before the first entry
+hash
+hash -l >listing
+echo "$?"
+hash -d absent other 2>diag
+echo "$?"
+hash -t absent
+echo "$?"
+hash -r
+PATH=$PATH
+set -e
+hash -d absent
+echo reached
+hash
+
+### hash after reset, deleting the last entry and changing PATH
+hash -p /bin/true pick
+hash -r
+hash -l
+hash -d pick
+echo "$?"
+hash -p /bin/true pick
+hash -d pick
+hash -l
+hash -d pick
+echo "$?"
+hash -p /bin/true pick
+PATH=$PATH
+hash -l
+hash -d pick
+echo "$?"
+hash
+
+### hash deletion processes mixed names even after a miss
+hash -p /bin/true pick other
+hash -d absent pick ./other
+echo "$?"
+hash -l
+hash -dt other
+echo "$?"
+hash -d other other absent
+echo "$?"
+hash -l
+hash
+
+### temporary PATH and subshells leave the parent hash table fresh
+PATH=/usr/bin:/bin cat /dev/null
+hash -d cat
+echo "$?"
+(hash -p /bin/true pick; hash -d pick; hash -d pick)
+echo "$?"
+hash -d pick
+echo "$?"
+hash -l
+hash
+
 ### disabled hashing bypasses old entries and leaves the hash table alone
 mkdir a b
 ln -s /bin/echo a/pick

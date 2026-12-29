@@ -1486,8 +1486,8 @@ pub fn last_simple(sh: Sh, n: u32) -> u32 {
 pub fn find_program(mut sh: Sh, id: u32) -> Option<std.bytes.Bytes> needs { Sys } {
     let name = bytes_of(sh.c.name(id))
     if std.bytes.find_byte(name, 0, name.len(), '/') < name.len() { return .Some(move name) }
-    // set +h leaves the table intact for set -h, but neither reads nor updates it.
-    if !sh.o.hashall { return search_path(mut sh, name, false) }
+    // Neither set +h nor a temporary PATH uses or initializes the table.
+    if !sh.o.hashall || (sh.vars[V_PATH.to_u64()].flags & F_TEMP) != 0 { return search_path(mut sh, name, false) }
     let slot = known_path(sh, id)
     if slot != NONE {
         let at = slot.to_u64()

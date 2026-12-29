@@ -191,7 +191,29 @@ On the small file, Bash measured 249.10/240.28 ms and 3,480 KiB, dash 195.29/188
 
 Two consecutive `cat /dev/null` commands still made one search and one cache hit. With shell names shadowed by `false`, the row launched exactly the same 160 tools. The redirect and 160-pipeline loop started no child, the single pipeline forked once without an external program, and the closed pipe still produced SIGPIPE and status 141. All timed launches checked output, diagnostics, status and files.
 
-All 309 focused cases matched Bash. Another 114 comparisons were unchanged from B, including file contents and symlink targets. Four differed from Bash 5.2.37. With an empty table, `hash -l` still prints an extra line and `hash -d NAME` reports a missing entry. The other two differences are covered below.
+All 309 focused cases matched Bash. Another 114 comparisons were unchanged from B, including file contents and symlink targets. Four differed from Bash 5.2.37. The next two sections cover the empty hash table and redirected errors.
+
+### Empty command hash tables
+
+At `1709ba5`, `hash -l` printed an extra line for an empty table and `hash -d nosuch` failed in a fresh shell. Both now succeed silently there. Plain `hash` still prints `hash: hash table empty`. Once the shell has cached a command, a missing name gives status 1 and a diagnostic even after `hash -r`, deleting the last entry or assigning PATH. Running a command with a temporary PATH bypasses the cache and leaves a fresh table uninitialized.
+
+All four new cases differed from Bash on the old build. All 317 focused cases matched Bash 5.2.37 after the change. Of 599 comparisons of status, output, diagnostics and file effects, 302 now match and the other 297 still match. Another 164 of 165 checks matched. The remaining difference predates this change. With a cached `pick`, the substitution in `PATH=a pick <$(hash >during; echo /dev/null)` sees the original entry in Bash and an empty table in both bsh builds.
+
+On December 29, 2026, two static musl builds of each revision were byte-identical within each pair. Stripped size grew from 1,631,408 to 1,632,496 bytes. With shell names shadowed by `false`, tracing showed no child for the builtins and exactly 128 executions of `/usr/bin/cat` for the cached loop. Both revisions made one PATH search for that loop. The two corrected commands no longer issue a write.
+
+Six blocks on one shared core balanced the order of the four builds, Bash and, for the non-hash commands, dash. Each successive pair of blocks ran in opposite orders. Samples averaged 15 launches, five for the lookup loop and one for the cached loop. Each launch checked status, both output streams and files. Times are median wall/CPU milliseconds, changes are median paired percentages against `1709ba5`, and losses count slower wall times for the first pair. RSS gives median peak shell KiB from six separate traces per build.
+
+| Command | New ms | RSS | First pair | Second pair | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `:` | 0.454/0.351 | 856 → 860 | −1.12/−1.43 | −0.60/−0.71 | 15/36 |
+| `hash -l` | 0.469/0.366 | 1048 → 1052 | −0.98/−2.41 | −0.91/−1.65 | 11/30 |
+| `hash -d nosuch` | 0.470/0.366 | 1112 → 988 | −3.33/−3.07 | −4.02/−4.20 | 7/30 |
+| `hash` | 0.485/0.382 | 1048 → 1116 | +0.21/+0.91 | +0.13/−0.69 | 15/30 |
+| `/usr/bin/true; exit $?` | 1.178/1.041 | 1184 → 1188 | −0.68/−0.64 | −1.59/−1.92 | 16/36 |
+| 128 × `cat /dev/null` | 135.077/129.724 | 1188 → 1192 | +0.21/−0.14 | −0.15/−1.43 | 19/36 |
+| 256 × `hash -t pick` after `hash -p /usr/bin/true pick` | 1.106/0.974 | 1242 → 1248 | −1.54/+0.16 | −2.25/−3.00 | 13/30 |
+
+Plain `hash` used 64 KiB more resident executable pages in both new builds. Fresh deletion used 128 KiB fewer. Startup and the cached loop showed no clear speed change. Comparing identical new builds gave +1.51% and −0.14% wall time respectively. The cached loop's middle half spanned −1.56% to +2.74% in the first pair. Bash took 1.799/1.636 ms for startup and 176.060/169.234 ms for the cached loop. Dash took 0.844/0.721 and 136.454/131.115 ms.
 
 ### Redirected errors when a program cannot start
 

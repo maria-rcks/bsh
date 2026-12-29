@@ -2261,6 +2261,10 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         return 2
     }
     if has(f, 'r') { forget_paths(mut sh) }
+    // Bash has no table until the first insertion. Deleting from it then
+    // succeeds silently. Clearing an existing table keeps its slots.
+    let deleting = need == 'd' && !has(f, 't')
+    if deleting && sh.paths.len() == 0 { return 0 }
     let given = std.bytes.Bytes.new()
     if has(f, 'p') {
         given.push_bytes(arg(sh, i))
@@ -2276,7 +2280,7 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         let known: Vec<(u32, u32)> = []
         for k in 0..sh.c.names.len() { if known_path(sh, k.to_u32()) != NONE { known.push((key_hash(sh.c.name(k.to_u32())) & 255, k.to_u32())) } }
         if known.len() == 0 {
-            sh.out.push_str("hash: hash table empty\n")
+            if !has(f, 'l') { sh.out.push_str("hash: hash table empty\n") }
             return 0
         }
         known.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if known_path(sh, a.1) > known_path(sh, b.1) { .Less } else { .Greater } }
@@ -2307,7 +2311,8 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if std.bytes.find_byte(t, 0, t.len(), '/') == t.len() { remember_path(mut sh, id, given.clone(), 0) }
             continue
         }
-        if has(f, 'd') {
+        if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() && !has(f, 't') { continue }
+        if deleting {
             if known_path(sh, id) != NONE {
                 remember_path(mut sh, id, std.bytes.Bytes.new(), 0)
                 continue
@@ -2317,7 +2322,6 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             continue
         }
         if sh.c.names[id.to_u64()].builtin != 0 && !has(f, 't') { continue }
-        if std.bytes.find_byte(t, 0, t.len(), '/') < t.len() && !has(f, 't') { continue }
         if has(f, 't') {
             let slot = known_path(sh, id)
             if slot != NONE {
