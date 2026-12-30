@@ -241,6 +241,16 @@ bsh.run_pipeline
 bsh.new_pipe
 bsh.is_program
 bsh.search_path
+bsh.remember_path
+bsh.sig_hold_int
+bsh.own_traps
+bsh.exec_in_place
+bsh.changes
+bsh.letters
+bsh.swap_vars
+bsh.hook
+bsh.end_prefix
+bsh.touch_entry
 bsh.message_head
 bsh_start
 bsh.waiting_traps

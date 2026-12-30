@@ -891,6 +891,81 @@ hash
 PATH=a x=$(echo value; hash >prefix) pick selected <$(pick; hash >again; echo /dev/null)
 hash
 
+### temporary PATH before echo clears the cache before expanding its redirect
+PATH=b
+hash -p b/pick pick
+set -x
+PATH=a echo hi <$(hash >during; echo /dev/null)
+echo "$? $PATH"
+hash
+hash -d pick
+
+### temporary PATH before command clears the cache but still finds the program
+mkdir a
+ln -s /bin/echo a/pick
+PATH=b
+hash -p /usr/bin/false pick
+PATH=a command pick arg <$(hash >during; echo /dev/null)
+echo "$? $PATH"
+hash
+hash -d pick
+
+### temporary PATH before a function clears the cache even if the redirect fails
+f() { echo "$PATH"; hash; }
+PATH=b
+hash -p b/pick pick
+PATH=a f <$(hash >during; echo missing)
+echo "$? $PATH"
+hash
+hash -d pick
+
+### temporary PATH expands before a function redirect that still sees the old values
+f() { echo "$PATH $x"; hash; }
+PATH=b
+x=old
+hash -p /usr/bin/false pick
+PATH=$(hash >before; echo a) x=new f <$(echo "$PATH $x" >during; hash >>during; echo /dev/null)
+echo "$? $PATH $x"
+hash
+hash -d pick
+
+### temporary PATH in a subshell leaves the outer cache and unrelated redirects alone
+PATH=b
+hash -p /usr/bin/false pick
+(
+  x=new PATH=a echo hi 3>out <$(hash >during; echo /dev/null)
+  echo "$? $PATH"
+  hash
+  hash -d pick
+)
+echo "$? $PATH"
+x=new echo ok <$(hash >after; echo /dev/null)
+hash
+hash -d pick
+
+### command counts a cached lookup before the redirect even when it fails
+mkdir b
+ln -s /bin/true b/pick
+PATH=b
+x=old
+hash pick
+x=new command pick <$(echo "$x" >during; hash >>during; echo /dev/null)
+echo "$? $x"
+hash
+x=new command pick 2>diag <$(hash >again; echo missing)
+echo "$? $x"
+hash
+hash -d pick
+
+### command keeps the cache when a readonly PATH rejects the assignment
+PATH=b
+readonly PATH
+hash -p /bin/true pick
+PATH=a command pick <$(hash >during; echo missing)
+echo "$? $PATH"
+hash
+hash -d pick
+
 ### later assignment lists the original cache and sees PATH restored
 mkdir a b
 ln -s /usr/bin/printenv a/show

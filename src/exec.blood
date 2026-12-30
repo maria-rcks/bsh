@@ -3601,8 +3601,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
     }
     if sh.o.xtrace {
         // The variables before the command are shown before it, and are worked out after its words.
-        let c = sh.c.names[id.to_u64()]
-        if ns > 0 && (nr == 0 || (c.builtin == 0 && c.func == NONE)) { sh.trace_late = am + 1 } else { trace_words(mut sh, am) }
+        if ns > 0 { sh.trace_late = am + 1 } else { trace_words(mut sh, am) }
     }
     if sh.jc && !sh.hold {
         // Substitutions among the words have run commands of their own.
@@ -3766,36 +3765,43 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         return
     }
     let saves = sh.saves.len()
-    if (nr == 0 || (b == 0 && !fun)) && ns > 0 && !assign_for(mut sh, n, ns, fun, id, am) {
+    if ns > 0 && !assign_for(mut sh, n, ns, fun, id, am) {
         end_locals(mut sh, saves, true)
         return
     }
-    let later = nr > 0 && ns > 0 && (b != 0 || fun)
-    if fun || b != 0 && (b >= B_REAL || !all_soft(sh, redirs, nr) || (nr > 0 && looks_at_ends(sh, b, am))) {
+    // Builtins and functions apply the PATH hook before opening files, even on failure.
+    // Their redirect words still see the old variables, including any from a later assignment.
+    let temps = (if aside { prefix.0 } else { saves }, sh.saves.len())
+    let hide = nr > 0 && temps.1 > temps.0
+    // A plain `command prog` counts the lookup before its redirects, including a failed one.
+    // Keep option handling and builtin targets in the command builtin.
+    let program = NONE
+    if nr > 0 && !fun && b == B_COMMAND && am + 1 < sh.args.len() {
+        let s = sh.args[am + 1]
+        if s.len != ASSIGN_LEN && s.len > 0 && sh.tmp.view_of()[s.at] != '-' {
+            let what = name_in_tmp(mut sh, s.at, s.len)
+            if sh.c.names[what.to_u64()].builtin == 0 { program = what }
+        }
+    }
+    if program != NONE {
+        sh.own_vars = temps.1 - temps.0
+        as_program(mut sh, n, program, am + 1, redirs, nr, tail)
+        sh.own_vars = 0
+    } else if fun || b != 0 && (b >= B_REAL || !all_soft(sh, redirs, nr) || (nr > 0 && looks_at_ends(sh, b, am))) {
         if b >= B_FORK && !fun && sh.virt != 0 && needs_process(sh, b, am) && !go_real(mut sh) { return }
         let mark = sh.moved.len()
-        let lost = false
         let redirected = false
         // For exec with no program, applying the redirections is the entire command.
         let keep = !fun && b == B_EXEC && (sh.args.len() == am + 1 || (sh.args.len() == am + 2 && std.bytes.eq(arg(sh, am + 1), b"--")))
-        if aside { swap_vars(mut sh, prefix, true) }
+        if hide { swap_vars(mut sh, temps, true) }
         let ready = nr == 0 || redirect(mut sh, redirs, nr, keep)
-        if aside { swap_vars(mut sh, prefix, false) }
+        if hide { swap_vars(mut sh, temps, false) }
         if !ready {
-            // `command prog` is as good as the program.
-            if !fun && sh.jump != 0 && sh.args.len() > am + 1 && std.bytes.eq(sh.c.name(id), b"command") {
-                let s = sh.args[am + 1]
-                let what = name_in_tmp(mut sh, s.at, s.len)
-                if sh.tmp.view_of()[s.at] != '-' && sh.c.names[what.to_u64()].builtin == 0 {
-                    only_this(mut sh)
-                    lost = sh.jump == 0
-                }
-            }
-            if sh.jump == 0 && !lost {
+            if sh.jump == 0 {
                 sh.status = 1
                 if is_special(b) && !fun && !sh.interactive && sh.o.posix && !sh.tame { end_script(mut sh, 1, false) }
             }
-        } else if later && !assign_for(mut sh, n, ns, fun, id, am) { } else {
+        } else {
             if stage { sh.words_of -= 1 }
             // Functions, eval and sourced files can run more commands, including through command or builtin.
             redirected = sh.moved.len() > mark && (fun || (b >= B_EVAL && b <= B_BUILTIN))
@@ -3827,10 +3833,10 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
             let ends = ends_now(sh)
             let virt = sh.virt
             let opened: Vec<i64> = []
-            if aside { swap_vars(mut sh, prefix, true) }
+            if hide { swap_vars(mut sh, temps, true) }
             let ready = soft_redirect(mut sh, redirs, nr, mut opened)
-            if aside { swap_vars(mut sh, prefix, false) }
-            if ready && (!later || assign_for(mut sh, n, ns, fun, id, am)) {
+            if hide { swap_vars(mut sh, temps, false) }
+            if ready {
                 if stage { sh.words_of -= 1 }
                 sh.where = id
                 let st = builtin(mut sh, b, am, tail, sh.quiet)

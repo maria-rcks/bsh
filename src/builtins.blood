@@ -2291,7 +2291,9 @@ priv fn hash(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if !has(f, 'l') { sh.out.push_str("hash: hash table empty\n") }
             return 0
         }
-        known.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if known_path(sh, a.1) > known_path(sh, b.1) { .Less } else { .Greater } }
+        if known.len() > 1 {
+            known.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if known_path(sh, a.1) > known_path(sh, b.1) { .Less } else { .Greater } }
+        }
         if !has(f, 'l') { sh.out.push_str("hits\tcommand\n") }
         for x in known {
             if has(f, 'l') {
