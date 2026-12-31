@@ -2,5 +2,6 @@
 Package {
     name: "bsh"
     entry: "bsh.main"
+    toolchain: "0.0.28"
     ffi: Ffi { symbols: ["bsh_*", "memmove", "setenv", "unsetenv", "tzset", "localtime_r", "strftime", "getpwnam", "getpwuid", "fork", "__errno_location", "abort"] }
 }

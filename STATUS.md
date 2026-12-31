@@ -16,7 +16,7 @@ The checks below cover particular scripts and Bash versions. Compatibility is in
 ./build.sh bsh
 ```
 
-Needs [Blood](https://blood-lang.org), last built with 0.0.20, and on Ubuntu 24.04 `apt-get install clang lld musl-tools`. The result is one static file for x86-64-v3.
+Needs [Blood](https://blood-lang.org) 0.0.28, and on Ubuntu 24.04 `apt-get install clang lld musl-tools`. The result is one static file for x86-64-v3.
 
 With [blibc](https://github.com/maria-rcks/blibc) in place of musl it is Blood down to the C library, all but the 526 lines of `src/glue.c` and `src/prim.ll`, LLVM IR for what the allocator needs and for copying memory. Build blibc first, then, with glibc's headers installed:
 
