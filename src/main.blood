@@ -333,7 +333,17 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             if from == 0 && (what == "eval" || (what.len() == 0 && sh.sourced > 0)) { sh.status = 0 }
             break
         }
-        if sh.o.verbose {
+        if what == "environment" && !only_defines(sh, n, sh.texts[own].view_of(), from, p.pos) {
+            let t = bytes_of(sh.texts[own].view_of())
+            t.truncate(std.bytes.find_byte(t, 0, t.len(), ' '))
+            t.push_str(": ignoring function definition attempt\n")
+            let m = sh.zero.clone()
+            m.push_str(": warning: ")
+            m.push_bytes(t)
+            err_text(mut sh, m)
+            break
+        }
+        if sh.o.verbose && what != "environment" {
             let t = bytes_of(sh.texts[own].view_of()[from..p.pos])
             err_text(mut sh, t)
         }
@@ -651,8 +661,51 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
     }
 }
 
-/// Takes the environment over.
-priv fn import(mut sh: Sh) needs { Sys } {
+/// Whether a function from the environment may have this name. What would end a word or mean something else in one can't
+/// be part of it, or the name itself would bring commands along.
+priv fn may_name(name: [u8]) -> bool {
+    for ch in name { if ch <= ' ' || ch == 127 || std.bytes.find_byte(b"/;&|()<>$`\"'\\", 0, 13, ch) < 13 { return false } }
+    name.len() > 0 && name[0] != '#'
+}
+
+/// Takes the functions that another shell has put into the environment. Whoever sets a variable must not be able to run
+/// anything with it, so each text may hold one definition with just that name and nothing else. See `only_defines`.
+priv fn import_functions(mut sh: Sh, from: Vec<(std.bytes.Bytes, std.bytes.Bytes)>) needs { Sys } {
+    let strict_ = sh.o.errexit
+    sh.o.errexit = false
+    for f in from {
+        let name = f.0.view_of()
+        if may_name(name) {
+            let t = f.0.clone()
+            t.push_byte(' ')
+            t.push_bytes(f.1)
+            run_text(mut sh, move t, 0, "environment")
+        }
+        // A mistake in it is no mistake of this shell.
+        sh.jump = 0
+        sh.status = 0
+        let id = sh.c.find(name)
+        if id != NONE && sh.c.names[id.to_u64()].func != NONE {
+            sh.funcs[sh.c.names[id.to_u64()].func.to_u64()].flags |= 1
+            continue
+        }
+        let m = sh.zero.clone()
+        m.push_str(": error importing function definition for `")
+        m.push_bytes(name)
+        m.push_str("'\n")
+        err_text(mut sh, m)
+    }
+    sh.o.errexit = strict_
+}
+
+/// Whether all of a text from the environment is the definition of the function whose name it begins with.
+priv fn only_defines(sh: Sh, n: u32, t: [u8], from: u64, to: u64) -> bool {
+    from == 0 && (sh.c.at(n) & 0xff) == C_FUNC && std.bytes.eq(sh.c.name(sh.c.at(n + 2)), t[0..std.bytes.find_byte(t, 0, t.len(), ' ')]) && only_blank(t, to)
+}
+
+/// Takes the environment over, and answers the functions in it, name and text.
+priv fn import(mut sh: Sh) -> Vec<(std.bytes.Bytes, std.bytes.Bytes)> needs { Sys } {
+    let funcs: Vec<(std.bytes.Bytes, std.bytes.Bytes)> = []
     let b = std.bytes.Bytes.new()
     let n = read_environ(mut b.slice_mut(0, 0))
     b.resize(n + 1, 0)
@@ -666,12 +719,7 @@ priv fn import(mut sh: Sh) needs { Sys } {
         if eq == s.len() || eq == 0 { continue }
         let name = s[0..eq]
         if name.starts_with(b"BASH_FUNC_") && name.ends_with(b"%%") && s[eq + 1..].starts_with(b"() {") {
-            let t = bytes_of(name[10..name.len() - 2])
-            t.push_byte(' ')
-            t.push_bytes(s[eq + 1..])
-            run_text(mut sh, move t, 0, "environment")
-            let id = sh.c.find(name[10..name.len() - 2])
-            if id != NONE && sh.c.names[id.to_u64()].func != NONE { sh.funcs[sh.c.names[id.to_u64()].func.to_u64()].flags |= 1 }
+            funcs.push((bytes_of(name[10..name.len() - 2]), bytes_of(s[eq + 1..])))
             continue
         }
         if !is_name(name) { continue }
@@ -685,6 +733,7 @@ priv fn import(mut sh: Sh) needs { Sys } {
         sh.vars[id.to_u64()].val = v
         sh.vars[id.to_u64()].flags = f | F_EXPORT
     }
+    funcs
 }
 
 priv fn put(mut sh: Sh, id: u32, t: [u8], flags: u32) {
@@ -701,12 +750,12 @@ priv fn put_int(mut sh: Sh, id: u32, v: i64, flags: u32) {
     sh.vars[id.to_u64()].flags |= flags
 }
 
-priv fn prepare(mut sh: Sh) needs { Sys } {
+priv fn prepare(mut sh: Sh) -> Vec<(std.bytes.Bytes, std.bytes.Bytes)> needs { Sys } {
     for id in [V_RANDOM, V_SRANDOM, V_SECONDS, V_LINENO, V_BASHPID, V_EPOCHSECONDS, V_EPOCHREALTIME, V_BASH_SUBSHELL, V_PIPESTATUS, V_FUNCNAME, V_BASH_SOURCE, V_BASH_LINENO, V_GROUPS, V_DIRSTACK, V_ARGV0, V_SHELLOPTS, V_BASHOPTS, V_UNDER, V_COMMAND] { sh.vars[id.to_u64()].flags = F_DYN }
     for id in [V_IFS, V_PATH, V_LANG, V_LC_ALL, V_LC_CTYPE, V_COLLATE, V_OPTIND, V_POSIXLY, V_ARGV0, V_GLOBIGNORE, V_XTRACE] { sh.vars[id.to_u64()].flags = F_HOOK }
     sh.vars[V_RANDOM.to_u64()].flags |= F_HOOK | F_INT
     sh.vars[V_SECONDS.to_u64()].flags |= F_HOOK | F_INT
-    import(mut sh)
+    let funcs = import(mut sh)
     sh.pid = Sys.sc0(SYS_GETPID)
     put(mut sh, V_IFS, b" \t\n", 0)
     // The value of an IFS from the environment never counts.
@@ -773,6 +822,7 @@ priv fn prepare(mut sh: Sh) needs { Sys } {
     sh.seconds = now / 1000000
     sh.seed = ((now ^ sh.pid * 7919) & 0x7fffffff).to_u32()
     sh.env_old = true
+    funcs
 }
 
 pub fn main() -> u8 needs { std.os.Libc } {
@@ -804,7 +854,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             sh.login = true
             base = bytes_of(base.view_of()[1..])
         }
-        prepare(mut sh)
+        let funcs = prepare(mut sh)
         sig_own_quit(1)
         if std.bytes.eq(base, b"sh") {
             sh.o.posix = true
@@ -880,6 +930,8 @@ pub fn main() -> u8 needs { std.os.Libc } {
             sh.o.aliases = true
             put(mut sh, V_POSIXLY, b"y", 0)
         }
+        // A shell with more rights than its caller, or with -p, takes none.
+        if !sh.o.privileged && !sh.o.noexec && Sys.sc0(SYS_GETUID) == Sys.sc0(SYS_GETEUID) && Sys.sc0(SYS_GETGID) == Sys.sc0(SYS_GETEGID) { import_functions(mut sh, funcs) }
         if !text && (k >= words.len() || input) && is_tty(0) && is_tty(2) { sh.interactive = true }
         if sh.interactive { sh.o.aliases = true }
         if sh.interactive || sh.o.monitor { control_on(mut sh) }
