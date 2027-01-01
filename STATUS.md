@@ -16,7 +16,18 @@ Since then such a variable can only define one function with exactly its own nam
 
 What `\w`, `\W`, `\u`, `\h`, `\H`, `\s` and `\D{}` put into a prompt stays text, and control characters in the first six are written out (`^[`), also those of 8 bits that bash passes on. `PROMPT_DIRTRIM`, `shopt -u promptvars` and backslashes in `PS4` count now. "command not found", `cd`, `pushd`, `set -x` and `declare -p` no longer send control characters from a name to the terminal. `select`, `pwd`, `dirs`, file names in completion lists with 8-bit control characters and some messages still do, as in bash. 1,760 prompts and names were compared with bash 5.2.37, and 22 sessions at a pseudo-terminal.
 
-In `unset "a[$k]"`, `printf -v`, `read`, `declare` and the like the text is read twice in bash too, and a command in the key runs in both. Write `'a[$k]'` there. Until January 1, 2027 bsh also ended these with 0 and put the value under an empty key. Now it refuses, as bash does.
+### Keys of arrays in builtins
+
+A text such as `a[$k]` is a name only if the bracket that closes belongs to the first one and nothing follows it. Anything else is refused before a key in it is expanded. Until `5b46d5c`, `test -v`, `[ -v`, `unset`, `printf -v`, `read` and references took the last bracket for the end, so with `k='x]+$(command)'` the command ran, where bash runs nothing. `(( a[$k] + $x ))` with an `x` that isn't a plain number, such as `1+1`, ran a command in the key too, and took the element for missing.
+
+`unset "a[$k]"`, `test -v "a[$k]"`, `printf -v "a[$k]"`, `read "a[$k]"`, `declare "a[$k]=1"`, `let "a[$k]=1"` and `${!x}` read the key a second time in bash, and bsh does the same, because scripts that write `'a[$k]'` need it. With `k='$(command)'` the command runs in both. To be safe with keys from outside:
+
+- write `'a[$k]'` in single quotes, or `a[$k]=1` and `[[ -v a[$k] ]]`, which take the key as it is,
+- or set `shopt -s assoc_expand_once`. Then `unset`, `test -v`, `printf -v`, `read` and `let` take it as it is as well. `declare` and `${!x}` don't, in bash neither.
+
+An empty key is an error, and nothing lands under it. Until January 1, 2027 bsh ended with 0 there.
+
+Checked with 13,600 combinations of a key, a kind of array and a command, and with random keys, beside bash 5.2.37. In one form bsh still runs what bash doesn't: `let "a[0]+b[$(command)]=1"`, where bash stops at the mistake before it looks at the last part.
 
 ## Known faults
 

@@ -831,6 +831,11 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         i += 1
         if ch == 'n' { next = true } else if ch == 'p' && i < sh.args.len() {
             let s = sh.args[i]
+            if !is_name(arg(sh, i)) {
+                if name_parts(arg(sh, i)) is .Some(_) { return refuse(mut sh, "wait -p with an element of an array") }
+                complain_at(mut sh, "wait", bytes_of(join_bytes(b"`", arg(sh, i))), "': not a valid identifier")
+                return 1
+            }
             into = name_in_tmp(mut sh, s.at, s.len)
             i += 1
         } else if ch == '-' { break } else if ch != 'f' {

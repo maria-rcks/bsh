@@ -880,7 +880,7 @@ priv fn dollar(mut c: Code, mut p: Parse, s: [u8], quoted: bool, in_dq: bool) {
         return
     }
     if d == '[' {
-        let close = match_bracket(s, p.pos + 1, p.end)
+        let close = source_bracket(s, p.pos + 1, p.end)
         if close == 0 {
             let _ = ran_out(mut p, ']', p.line)
             return
@@ -999,7 +999,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         while i < p.end && is_name_char(s[i]) { i += 1 }
         which = c.intern(s[from..i])
         if i < p.end && s[i] == '[' {
-            let close = match_bracket(s, i, p.end)
+            let close = source_bracket(s, i, p.end)
             if close == 0 && runs_out(s, i, p.end) {
                 let _ = ran_out(mut p, '}', line)
                 return
@@ -1604,7 +1604,7 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let sub_from: u64 = 0
     let sub_to: u64 = 0
     if s[i] == '[' {
-        let close = match_bracket(s, i, p.end)
+        let close = source_bracket(s, i, p.end)
         if close == 0 {
             let _ = ran_out(mut p, ']', p.line)
             return 0
@@ -1675,7 +1675,7 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         if p.pos < p.end && s[p.pos] == '[' {
             // `[]=x` has no key at all, which is a mistake when it runs.
             let empty = p.pos + 2 < p.end && s[p.pos + 1] == ']' && (s[p.pos + 2] == '=' || (s[p.pos + 2] == '+' && p.pos + 3 < p.end && s[p.pos + 3] == '='))
-            let close = if empty { p.pos + 1 } else { match_bracket(s, p.pos, p.end) }
+            let close = if empty { p.pos + 1 } else { source_bracket(s, p.pos, p.end) }
             if close == 0 {
                 p.open_list = true
                 return ran_out(mut p, ']', p.line)
@@ -2607,7 +2607,7 @@ priv fn blank_subscript(s: [u8], from: u64, to: u64) -> bool {
     let i = from
     while i < to && is_name_char(s[i]) { i += 1 }
     if i >= to || s[i] != '[' { return false }
-    let close = match_bracket(s, i, to)
+    let close = source_bracket(s, i, to)
     let q: u8 = 0
     while i < close {
         let ch = s[i]

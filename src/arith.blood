@@ -3,6 +3,7 @@ namespace bsh
 
 /// The value of an E_TOP node. On an error the message is out, `sh.aerr` is set and the answer is 0.
 pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
+    let deep = std.mem.replace(mut sh.c.deep, false)
     if n == NONE { return 0 }
     let e = sh.c.at(n + 1)
     let atoms = sh.c.at(n + 5)
@@ -31,8 +32,9 @@ pub fn arith(mut sh: Sh, n: u32) -> i64 needs { Sys } {
         }
     }
     if e == NONE {
+        // The text is read once more, so what came out of a `$` may not be taken for a key with commands in it.
         let mark = sh.tmp.len()
-        expand_text(mut sh, sh.c.at(n + 2))
+        expand_keyed(mut sh, sh.c.at(n + 2), deep, true)
         if sh.jump != 0 || sh.aerr {
             sh.aerr = true
             sh.tmp.truncate(mark)
@@ -172,7 +174,9 @@ priv fn blank_or_number(mut sh: Sh, t: [u8]) -> i64 needs { Sys } {
 
 /// The value of the element a subscript node names.
 pub fn elem_number(mut sh: Sh, name: u32, sub: u32) -> i64 needs { Sys } {
+    sh.c.deep = true
     let v = element(mut sh, name, sub)
+    sh.c.deep = false
     if sh.aerr { return 0 }
     if v.tag == TAG_INT { return v.x }
     if v.tag == TAG_UNSET {
@@ -252,7 +256,9 @@ priv fn store(mut sh: Sh, t: u32, v: i64) needs { Sys } {
         complain(mut sh, m)
         return
     }
+    sh.c.deep = true
     if !set_element(mut sh, id, sh.c.at(t + 2), Val { tag: TAG_INT, len: 0, x: v }) { sh.aerr = true }
+    sh.c.deep = false
 }
 
 @overflow(wrap)

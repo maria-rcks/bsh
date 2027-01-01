@@ -807,12 +807,13 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             continue
         }
         let open = std.bytes.find_byte(t, 0, t.len(), '[')
-        if !has(f, 'v') && (!is_name(t.view_of()[0..open]) || (open < t.len() && t.byte(t.len() - 1) != ']')) {
+        let sound = name_parts(t) is .Some(_)
+        if !has(f, 'v') && !sound {
             let fid = sh.c.find(t)
             if fid != NONE && !drop_function(mut sh, fid) { st = 1 }
             continue
         }
-        if !is_name(t.view_of()[0..open]) || (open < t.len() && t.byte(t.len() - 1) != ']') {
+        if !sound {
             complain_at(mut sh, "unset", bytes_of(join_bytes(b"`", t)), "': not a valid identifier")
             st = 1
             continue
@@ -921,7 +922,10 @@ pub fn no_key(mut sh: Sh, name: [u8]) needs { Sys } {
 }
 
 /// The subscript in a text such as `a[$i]` that reaches a builtin as it was written.
-pub fn subscript_text(mut sh: Sh, k: [u8]) -> std.bytes.Bytes needs { Sys } {
+pub fn subscript_text(mut sh: Sh, k: [u8]) -> std.bytes.Bytes needs { Sys } { subscript_as(mut sh, k, false) }
+
+/// `number`: it will be read again as a formula, and keys in it stay what they are.
+pub fn subscript_as(mut sh: Sh, k: [u8], number: bool) -> std.bytes.Bytes needs { Sys } {
     let plain = true
     for ch in k { if ch == '$' || ch == '`' || ch == '"' || ch == '\'' || ch == '\\' { plain = false } }
     if plain { return bytes_of(k) }
@@ -935,7 +939,7 @@ pub fn subscript_text(mut sh: Sh, k: [u8]) -> std.bytes.Bytes needs { Sys } {
     let at = sh.tmp.len()
     let where = sh.where
     sh.where = NONE
-    expand_text(mut sh, w)
+    if number { expand_keyed(mut sh, w, true, false) } else { expand_text(mut sh, w) }
     sh.where = where
     let b = bytes_of(sh.tmp.view_of()[at..])
     sh.tmp.truncate(at)
@@ -1212,7 +1216,7 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
                 complain_at(mut sh, cmd, b"`", "': not a valid identifier")
                 return false
             }
-            if !is_name(v[0..std.bytes.find_byte(v, 0, v.len(), '[')]) { return declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add) }
+            if name_parts(v) is .None { return declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add) }
         }
         let was = sh.vars[id.to_u64()]
         let own = (was.flags & F_TEMP) != 0 || ((was.flags & F_LOCAL) != 0 && was.depth == sh.depth && was.val.tag != TAG_UNSET)
@@ -1357,8 +1361,7 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
         }
         if has_value {
             let v = bytes_of(t.view_of()[from..])
-            let open = std.bytes.find_byte(v, 0, v.len(), '[')
-            if !is_name(v.view_of()[0..open]) {
+            if name_parts(v) is .None {
                 complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", v)), "': invalid variable name for name reference")
                 return false
             }
@@ -1672,7 +1675,9 @@ priv fn let_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let v: i64 = 0
     for i in am + 1..sh.args.len() {
         let t = bytes_of(arg(sh, i))
+        sh.c.raw_keys = shopt_get(sh, 1)
         v = arith_text(mut sh, t)
+        sh.c.raw_keys = false
         if sh.aerr {
             if sh.far { fail_line(mut sh) }
             sh.aerr = false
@@ -2630,7 +2635,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     for k in i..sh.args.len() {
         let t = arg(sh, k)
         let open = std.bytes.find_byte(t, 0, t.len(), '[')
-        if !is_name(t[0..open]) || std.bytes.eq(t[open..], b"[]") {
+        if name_parts(t) is .None || std.bytes.eq(t[open..], b"[]") {
             let b = join_bytes(b"`", t)
             complain_at(mut sh, "read", b, "': not a valid identifier")
             return 1
@@ -2880,6 +2885,7 @@ priv fn read_into(mut sh: Sh, k: u64, v: [u8]) -> bool needs { Sys } {
         return set_bytes(mut sh, id, v)
     }
     let name = bytes_of(t)
+    if name_parts(name) is .None { return false }
     let id = sh.c.intern(name.view_of()[0..open])
     grow_vars(mut sh)
     let kt = if is_assoc(mut sh, id) { builtin_key(mut sh, name.view_of()[open + 1..name.len() - 1]) } else { subscript_text(mut sh, name.view_of()[open + 1..name.len() - 1]) }

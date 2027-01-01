@@ -155,13 +155,15 @@ pub struct Code {
     low_ops: u64 // what lies below stays, whoever forgets the code of a line: a function was built there
     low_text: u64
     bad_sub: u8 // what a subscript lacks that was read just now, such as a quote; else 0
+    deep: bool // the formula that is worked out next is a subscript inside of another one
+    raw_keys: bool // the keys in the text that is read are to be taken as they stand there
     alias_turn: u32 // counts the changes to aliases
     swaps: Vec<(u64, u64)> // where the text that is being read has the words of an alias in its place
     raw: Vec<(u32, u32, u32)> // node, from, to: only while a command is read to be printed
 }
 
 pub fn Code.new() -> Code {
-    Code { late_braces: false, ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], words: [], redirs: [], track: false, track_all: false, tracks: [], low_ops: 0, low_text: 0, bad_sub: 0, alias_turn: 0, swaps: [], raw: [] }
+    Code { late_braces: false, ops: Vec.with_capacity(4096), text: std.bytes.Bytes.with_capacity(4096), names: Vec.with_capacity(512), ntext: std.bytes.Bytes.with_capacity(4096), slots: Vec.filled(1024, 0), kids: [], words: [], redirs: [], track: false, track_all: false, tracks: [], low_ops: 0, low_text: 0, bad_sub: 0, deep: false, raw_keys: false, alias_turn: 0, swaps: [], raw: [] }
 }
 
 @overflow(wrap)
