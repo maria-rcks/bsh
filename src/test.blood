@@ -33,7 +33,7 @@ pub fn file_test(mut sh: Sh, op: u8, t: [u8]) -> Option<bool> needs { Sys } {
             .Some(s.ok && s.mtime > s.atime)
         }
         't' => .Some(is_number(t) && !(sh.ofd == -1 && number_of(t) == 1) && is_tty(number_of(t)))
-        'v' => .Some(is_set(mut sh, t))
+        'v' => .Some(is_set(mut sh, t, false))
         'R' => {
             let id = sh.c.find(t)
             .Some(id != NONE && (sh.vars[id.to_u64()].flags & F_REF) != 0)
@@ -54,9 +54,10 @@ pub fn is_number(t: [u8]) -> bool {
     true
 }
 
-pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
+/// `bare`: of `[[ ]]`, where the last bracket closes with `assoc_expand_once`.
+pub fn is_set(mut sh: Sh, t: [u8], bare: bool) -> bool needs { Sys } {
     let open = std.bytes.find_byte(t, 0, t.len(), '[')
-    if open < t.len() && name_parts(t) is .None { return false }
+    if open < t.len() && (if bare { element_parts(sh, t, true, false) } else { name_parts(t) }) is .None { return false }
     if open < t.len() {
         let id = sh.c.find(t[0..open])
         if open + 2 == t.len() { return false }
@@ -155,7 +156,7 @@ pub fn cond(mut sh: Sh, n: u32) -> bool needs { Sys } {
             // The common ones need no copy.
             let r = if op == 'n' || op == 'z' { (sh.tmp.len() > at) == (op == 'n') } else {
                 let t = bytes_of(sh.tmp.view_of()[at..])
-                file_test(mut sh, op, t) ?? false
+                if op == 'v' { is_set(mut sh, t, true) } else { file_test(mut sh, op, t) ?? false }
             }
             if sh.o.xtrace { trace_cond(mut sh, letter(op), bytes_of(sh.tmp.view_of()[at..]), b"", true) }
             sh.tmp.truncate(at)

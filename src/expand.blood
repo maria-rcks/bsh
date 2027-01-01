@@ -1419,6 +1419,21 @@ priv fn put_replacement(mut o: std.bytes.Bytes, w: [u8], hit: [u8], amp: bool) {
 
 /// Expands one word to any number of arguments at the end of `sh.args`.
 pub fn fields(mut sh: Sh, w: u32) needs { Sys } {
+    if (sh.c.at(w) & W_KEYED) == 0 { return word_fields(mut sh, w) }
+    let first = sh.args.len()
+    word_fields(mut sh, w)
+    for k in first..sh.args.len() { mark_keyed(mut sh, k) }
+}
+
+/// Remembers that an argument was `name[key]` in the script itself.
+pub fn mark_keyed(mut sh: Sh, k: u64) {
+    while sh.keyed.len() > 0 && sh.keyed[sh.keyed.len() - 1].0 >= k { let _ = sh.keyed.try_pop() }
+    sh.keyed.push((k, sh.args[k].at))
+}
+
+pub fn is_keyed(sh: Sh, k: u64) -> bool { sh.keyed.len() > 0 && k < sh.args.len() && sh.keyed.contains((k, sh.args[k].at)) }
+
+priv fn word_fields(mut sh: Sh, w: u32) needs { Sys } {
     let head = sh.c.at(w)
     let at = sh.tmp.len()
     if (head & 0xff) == W_LIT {

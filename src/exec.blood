@@ -3662,6 +3662,7 @@ priv fn run_simple(mut sh: Sh, n: u32, tail: bool) needs { Sys } {
         sh.under.push_bytes(sh.c.name(sh.c.at(a + 1)))
     }
     sh.args.truncate(am)
+    while sh.keyed.len() > 0 && sh.keyed[sh.keyed.len() - 1].0 >= am { let _ = sh.keyed.try_pop() }
     sh.tmp.truncate(tm)
     close_procs(mut sh, procs)
     if sh.nowait || sh.background { return }

@@ -536,4 +536,5 @@ pub struct Sh {
     swap_new: std.bytes.Bytes
     past_from: u64 // how many older ones are gone
     prefix_vars: (u64, u64) // earlier temporary assignments while expanding a later one
+    keyed: Vec<(u64, u64)> // arguments from words with W_KEYED: which one, and where its text is
 }

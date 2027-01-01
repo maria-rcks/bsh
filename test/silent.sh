@@ -12559,3 +12559,18 @@ set -o posix; eval 'if' | cat; echo "${PIPESTATUS[*]}"; { eval 'if'; } | cat; ec
 
 ### BASH_SUBSHELL in the words of a program's redirections, and of stages
 x=abc; w='$BASH_SUBSHELL-$(echo $BASH_SUBSHELL)${x%c}'; for c in "/bin/cat <<< \"$w\"" "( /bin/cat <<< \"$w\" )" "y=\$(/bin/cat <<< \"$w\"); echo \$y" "echo i | /bin/echo \"$w\"" "echo i | /bin/echo \"$w\" & wait" "echo \"$w\" | cat & wait" "echo i | echo a > \"q$w\"; echo q*; rm q*" "f() { echo b; }; f > \"q$w\" | cat; echo q*; rm q*" "echo i | while read l; do /bin/cat <<< \"$w\"; done"; do eval "$c"; done
+
+### keys of brackets and quotes, as unset and its like find them
+D='declare -A A=(["["]=l ["]"]=r ["a]b"]=m ["x[y"]=n ["][" ]=c ["\$x"]=d ["a\\b"]=e [q]=q)'
+for o in -u -s; do
+  eval "$D"; shopt $o assoc_expand_once; for k in "${!A[@]}"; do unset A[$k]; done; echo "$o bare ${#A[@]}"
+  eval "$D"; for k in "${!A[@]}"; do unset A["$k"]; done; echo "quoted key ${#A[@]}"
+  eval "$D"; for k in "${!A[@]}"; do unset "A[$k]"; done 2>/dev/null; printf '%q ' "${!A[@]}"; echo
+  eval "$D"; for k in "${!A[@]}"; do command unset A[$k]; done; echo "command ${#A[@]}"
+  eval "$D"; for k in "${!A[@]}"; do builtin unset A[$k]; done 2>/dev/null; printf '%q ' "${!A[@]}"; echo
+  eval "$D"; for k in "${!A[@]}"; do printf -v A[$k] X; done 2>/dev/null; echo "${A[@]}"
+  eval "$D"; for k in "${!A[@]}"; do read "A[$k]" <<< X; done 2>/dev/null; echo "${A[@]}"
+  eval "$D"; for k in "${!A[@]}"; do declare A[$k]=X; done 2>/dev/null; echo "${A[@]}"
+  eval "$D"; for k in "${!A[@]}"; do [[ -v A[$k] ]] && echo "has $k"; test -v "A[$k]" && echo "test $k"; done 2>/dev/null
+done
+k='$(echo ran >&2)'; A[$k]=1; unset A[$k]; echo "${#A[@]}"; unset 'A[$k]'

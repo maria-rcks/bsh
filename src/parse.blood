@@ -1761,6 +1761,9 @@ priv fn list_text(mut c: Code, mut p: Parse, s: [u8]) -> std.bytes.Bytes {
 /// `eval` and `let` take `name=( )` as text.
 priv fn takes_lists(b: u32) -> bool { b == B_EVAL || b == B_LET }
 
+/// `unset`, `printf -v`, `read` and `wait -p` take `name[key]`.
+priv fn takes_names(b: u32) -> bool { b == B_UNSET || b == B_PRINTF || b == B_READ || b == B_WAIT }
+
 /// Whether the word is `name=` or `name+=` and a list begins right behind it.
 priv fn begins_list(s: [u8], from: u64, to: u64, end: u64) -> bool {
     if to >= end || s[to] != '(' || to < from + 2 || s[to - 1] != '=' || !is_name_start(s[from]) { return false }
@@ -2792,6 +2795,8 @@ priv fn simple_since(mut c: Code, mut p: Parse, s: [u8], line: u32, words: u64, 
     let count: u32 = 0
     let sets_first = false
     let late: u64 = 0
+    let inner = NONE // the builtin that takes `name[key]`
+    let behind = false // the last word was `command`
     p.assign = true
     loop {
         let k = peek(mut c, mut p, s)
@@ -2846,8 +2851,19 @@ priv fn simple_since(mut c: Code, mut p: Parse, s: [u8], line: u32, words: u64, 
             p.have = false
             continue()
         }
+        if inner != NONE && c.words.len() > words && p.extra.len() == 0 && p.pos > p.from && s[p.pos - 1] == ']' {
+            let open = std.bytes.find_byte(s, p.from, p.pos, '[')
+            if is_name(s[p.from..open]) && source_bracket(s, open, p.pos) == p.pos - 1 { c.ops[p.word.to_u64()] |= W_KEYED }
+        }
         c.words.push(p.word)
         p.have = false
+        if c.words.len() == words + 1 || behind {
+            // `command unset a[$k]` is read like `unset a[$k]`.
+            let id = if c.words.len() == words + 1 && p.found != NONE { p.found } else { plain_name(mut c, p.word) }
+            let b = if id == NONE { 0 } else { c.names[id.to_u64()].builtin }
+            behind = b == B_COMMAND
+            inner = if takes_names(b) { id } else { NONE }
+        }
         if c.words.len() == words + 1 {
             name = if p.found != NONE { p.found } else { plain_name(mut c, p.word) }
             if name != NONE && p.aliases && !p.from_alias && c.names[name.to_u64()].alias != NONE {

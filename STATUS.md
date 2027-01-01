@@ -23,7 +23,7 @@ A text such as `a[$k]` is a name only if the bracket that closes belongs to the 
 `unset "a[$k]"`, `test -v "a[$k]"`, `printf -v "a[$k]"`, `read "a[$k]"`, `declare "a[$k]=1"`, `let "a[$k]=1"` and `${!x}` read the key a second time in bash, and bsh does the same, because scripts that write `'a[$k]'` need it. With `k='$(command)'` the command runs in both. To be safe with keys from outside:
 
 - write `'a[$k]'` in single quotes, or `a[$k]=1` and `[[ -v a[$k] ]]`, which take the key as it is,
-- or set `shopt -s assoc_expand_once`. Then `unset`, `test -v`, `printf -v`, `read` and `let` take it as it is as well. `declare` and `${!x}` don't, in bash neither.
+- or set `shopt -s assoc_expand_once`. Then `unset`, `test -v`, `printf -v`, `read`, `let` and `declare a[$k]=x` take it as it is as well. `declare "a[$k]=x"` and `${!x}` don't, in bash neither. A bare `unset a[$k]` needs no option: it takes any key as it is.
 
 An empty key is an error, and nothing lands under it. Until January 1, 2027 bsh ended with 0 there.
 

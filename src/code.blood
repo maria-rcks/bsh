@@ -31,6 +31,7 @@ pub const CF_PIPE_STDERR: u32 = 0x100 // C_SIMPLE or C_REDIR with the implicit 2
 
 // Words
 pub const W_LIT: u32 = 1 // text, length
+pub const W_KEYED: u32 = 0x10000 // flag of a word: `name[key]` without quotes around it, behind a builtin that takes one
 pub const W_PARTS: u32 = 2 // n, parts
 pub const W_ASSIGN: u32 = 3 // an assignment as an argument of declare and its like
 pub const W_BROKEN: u32 = 4 // text, length: a here-document with a mistake in it, and what to say

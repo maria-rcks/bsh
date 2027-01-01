@@ -3,6 +3,9 @@ namespace bsh
 
 pub const B_ECHO: u32 = 1
 pub const B_PRINTF: u32 = 2
+pub const B_READ: u32 = 9
+pub const B_UNSET: u32 = 16
+pub const B_WAIT: u32 = 52
 pub const B_REAL: u32 = 40 // from here on, redirections really move descriptors
 pub const B_EVAL: u32 = 40
 pub const B_LET: u32 = 19
@@ -830,7 +833,8 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             continue
         }
         let open = std.bytes.find_byte(t, 0, t.len(), '[')
-        let sound = name_parts(t) is .Some(_)
+        let bare = is_keyed(sh, i - 1)
+        let sound = element_parts(sh, t, bare, bare) is .Some(_)
         if !has(f, 'v') && !sound {
             let fid = sh.c.find(t)
             if fid != NONE && !drop_function(mut sh, fid) { st = 1 }
@@ -881,7 +885,7 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             }
             touch(mut sh, to, true)
             if (v.flags & F_ASSOC) != 0 { {
-                let key = builtin_key(mut sh, k)
+                let key = if bare { bytes_of(k) } else { builtin_key(mut sh, k) }
                 if sh.jump != 0 { return 1 }
                 if key.len() == 0 {
                     complain_at(mut sh, "unset", t.view_of()[open..], ": bad array subscript")
@@ -932,6 +936,20 @@ pub fn is_assoc(mut sh: Sh, id: u32) -> bool {
     grow_vars(mut sh)
     let r = target(mut sh, id)
     r != NONE && (sh.vars[r.to_u64()].flags & F_ASSOC) != 0
+}
+
+/// [[name_parts]] for an argument of a builtin. In `bare`, which stood in the script as `name[key]`, the last bracket closes
+/// where the key isn't expanded again. That is so for `unset`, and for the others with `assoc_expand_once`, where in
+/// any other argument the first one closes.
+pub fn element_parts(sh: Sh, t: [u8], bare: bool, as_is: bool) -> Option<u64> {
+    let once = shopt_get(sh, 1)
+    if !once && !(bare && as_is) { return name_parts(t) }
+    let open = std.bytes.find_byte(t, 0, t.len(), '[')
+    if !is_name(t[0..open]) { return .None }
+    if open == t.len() { return .Some(open) }
+    let end = if bare { t.len() - 1 } else { std.bytes.find_byte(t, open, t.len(), ']') }
+    if end == open || end != t.len() - 1 || t[end] != ']' { return .None }
+    .Some(open)
 }
 
 /// The key in an argument of unset, read or printf. With `assoc_expand_once` it is what stands there.
@@ -1053,6 +1071,7 @@ pub fn assign_word(mut sh: Sh, w: u32) needs { Sys } {
     sh.joins = false
     if sh.jump != 0 { return }
     sh.args.push(Span { at, len: sh.tmp.len() - at })
+    if sub != NONE { mark_keyed(mut sh, sh.args.len() - 1) }
 }
 
 /// The name in an argument of declare.
@@ -1191,6 +1210,7 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
     let name_end: u64 = 0
     let eq: u64 = 0
     let add = false
+    let raw = sh.args[i].len != ASSIGN_LEN && is_keyed(sh, i) && shopt_get(sh, 1)
     if sh.args[i].len == ASSIGN_LEN {
         node = sh.args[i].at.to_u32()
         t.push_bytes(sh.c.name(sh.c.at(node + 1)))
@@ -1203,8 +1223,8 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
         while name_end < b.len() && is_name_char(b[name_end]) { name_end += 1 }
         eq = name_end
         if eq < b.len() && b[eq] == '[' {
-            let close = match_bracket(b, eq, b.len())
-            eq = if close == 0 { b.len() } else { close + 1 }
+            let close = if raw { std.bytes.find_byte(b, eq, b.len(), ']') } else { match_bracket(b, eq, b.len()) }
+            eq = if close == 0 || close == b.len() { b.len() } else { close + 1 }
         }
         add = eq + 1 < b.len() && b[eq] == '+' && b[eq + 1] == '='
         if b.len() == 1 && b[0] == '-' && std.bytes.eq(cmd, "local") {
@@ -1213,7 +1233,8 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
         }
         let bad = !is_name(b[0..name_end]) || (eq < b.len() && b[eq] != '=' && !add) || (eq > name_end && (std.bytes.eq(cmd, "readonly") || std.bytes.eq(cmd, "export")))
         if bad {
-            let shown = if eq > name_end { bytes_of(b[0..eq]) } else { t.clone() }
+            // Only `readonly` and `export` leave the value out.
+            let shown = if eq > name_end && is_name(b[0..name_end]) && (eq >= b.len() || b[eq] == '=' || add) && (std.bytes.eq(cmd, "readonly") || std.bytes.eq(cmd, "export")) { bytes_of(b[0..eq]) } else { t.clone() }
             complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", shown)), "': not a valid identifier")
             return false
         }
@@ -1242,7 +1263,7 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
                 complain_at(mut sh, cmd, b"`", "': not a valid identifier")
                 return false
             }
-            if name_parts(v) is .None { return declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add) }
+            if name_parts(v) is .None { return declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add, raw) }
         }
         let was = sh.vars[id.to_u64()]
         let own = (was.flags & F_TEMP) != 0 || ((was.flags & F_LOCAL) != 0 && was.depth == sh.depth && was.val.tag != TAG_UNSET)
@@ -1318,7 +1339,7 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
     // With -g a list for the other kind of array ends only the command, not the line.
     let clash = if !global || sh.depth == 0 || node == NONE { "" } else if (on & F_ASSOC) != 0 && (f & F_ARR) != 0 { ": cannot convert indexed to associative array" } else if (on & F_ARR) != 0 && (f & F_ASSOC) != 0 { ": cannot convert associative to indexed array" } else { "" }
     let ok = clash.len() == 0
-    if ok { ok = declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add) } else { flush_err_name(mut sh, join_str(cmd, ": "), id, clash) }
+    if ok { ok = declare_value(mut sh, id, cmd, on, off, unexport, node, t, name_end, eq, add, raw) } else { flush_err_name(mut sh, join_str(cmd, ": "), id, clash) }
     if k != NONE { trade(mut sh, to, k) }
     if (ok || ((std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly")) && (sh.vars[id.to_u64()].flags & F_RO) != 0)) && (on & (F_EXPORT | F_RO)) != 0 && !global && !unexport { keep_temp(mut sh, id, mine, std.bytes.eq(cmd, "declare") || std.bytes.eq(cmd, "typeset")) }
     // `x=1 f`, and f says `export -n x`: that doesn't make it f's own.
@@ -1352,7 +1373,7 @@ priv fn list_error(mut sh: Sh, cmd: str, id: u32, what: str, list: bool) needs {
     fail_line(mut sh)
 }
 
-priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, unexport: bool, node: u32, t: std.bytes.Bytes, name_end: u64, eq: u64, add: bool) -> bool needs { Sys } {
+priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, unexport: bool, node: u32, t: std.bytes.Bytes, name_end: u64, eq: u64, add: bool, raw: bool) -> bool needs { Sys } {
     let has_value = node != NONE || eq < t.len()
     // `readonly -a x` without a value makes no array.
     let bare = !has_value && (std.bytes.eq(cmd, "readonly") || std.bytes.eq(cmd, "export"))
@@ -1509,7 +1530,7 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
     } else if has_value {
         let v = sh.heap.make(t.view_of()[from..])
         if subscripted {
-            let kt = if node != NONE { bytes_of(t.view_of()[name_end + 1..eq - 1]) } else { subscript_text(mut sh, bytes_of(t.view_of()[name_end + 1..eq - 1])) }
+            let kt = if node != NONE || raw { bytes_of(t.view_of()[name_end + 1..eq - 1]) } else { subscript_text(mut sh, bytes_of(t.view_of()[name_end + 1..eq - 1])) }
             if kt.len() == 0 && (sh.vars[id.to_u64()].flags & F_ASSOC) != 0 {
                 sh.heap.drop(v)
                 no_key(mut sh, t.view_of()[0..eq])
@@ -2676,7 +2697,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     for k in i..sh.args.len() {
         let t = arg(sh, k)
         let open = std.bytes.find_byte(t, 0, t.len(), '[')
-        if name_parts(t) is .None || std.bytes.eq(t[open..], b"[]") {
+        if element_parts(sh, t, is_keyed(sh, k), false) is .None || std.bytes.eq(t[open..], b"[]") {
             let b = join_bytes(b"`", t)
             complain_at(mut sh, "read", b, "': not a valid identifier")
             return 1
@@ -2926,7 +2947,7 @@ priv fn read_into(mut sh: Sh, k: u64, v: [u8]) -> bool needs { Sys } {
         return set_bytes(mut sh, id, v)
     }
     let name = bytes_of(t)
-    if name_parts(name) is .None { return false }
+    if element_parts(sh, name, is_keyed(sh, k), false) is .None { return false }
     let id = sh.c.intern(name.view_of()[0..open])
     grow_vars(mut sh)
     let kt = if is_assoc(mut sh, id) { builtin_key(mut sh, name.view_of()[open + 1..name.len() - 1]) } else { subscript_text(mut sh, name.view_of()[open + 1..name.len() - 1]) }

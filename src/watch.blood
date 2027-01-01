@@ -372,6 +372,7 @@ priv fn state(mut o: std.bytes.Bytes, sh: Sh) {
     number(mut o, "own_vars", sh.own_vars.to_i64())
     number(mut o, "prefix_start", sh.prefix_vars.0.to_i64())
     number(mut o, "prefix_end", sh.prefix_vars.1.to_i64())
+    number(mut o, "keyed", sh.keyed.len().to_i64())
     flag(mut o, "keep_code", sh.keep_code)
     flag(mut o, "no_exec", sh.no_exec)
     number(mut o, "home_fd", sh.home_fd)
