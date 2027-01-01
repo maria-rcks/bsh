@@ -3012,13 +3012,13 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 continue
             }
             // The last name takes the rest, without the blanks at its end.
-            let e = line.len()
-            while e > at && (sh.ifs[line.byte(e - 1).to_u64()] & 1) != 0 && !is_marked(quoted, e - 1) { e -= 1 }
-            let first = field_end(sh, line, quoted, at)
-            if first < e {
-                let after = first
-                skip_delim(sh, line, quoted, mut after)
-                if after >= line.len() { e = first }
+            let e = field_end(sh, line, quoted, at)
+            let after = e
+            skip_delim(sh, line, quoted, mut after)
+            if after < line.len() {
+                // Of several words also a blank behind a backslash goes. Of one it stays.
+                e = line.len()
+                while e > at && (sh.ifs[line.byte(e - 1).to_u64()] & 1) != 0 { e -= 1 }
             }
             if !read_into(mut sh, k, line.view_of()[at..e]) { ok = false }
         }

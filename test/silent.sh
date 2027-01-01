@@ -12583,3 +12583,18 @@ declare -A A; sleep 0 & p=$!; wait -n -p A[x]; [[ ${A[x]} == $p ]]; echo $?; (ex
 
 ### an option that doesn't exist, and the script goes on
 exec --foo; echo $?
+
+### the end word of a here-document over two lines
+for t in $'cat <<EOF\na\nEO\\\nF\necho after' $'cat <<EOF\n\\\nEOF\necho after' $'cat <<EOF\na\\\nEOF\necho after\nEOF' $'cat <<\'EOF\'\na\nEO\\\nF\nEOF\necho after' $'cat <<-EOF\n\ta\n\tEO\\\n\tF\n\tEOF\necho after' $'x=$(cat <<EOF\na\nEO\\\nF\n)\necho "[$x]" after' $'cat <<EOF\na\n\\\nE\\\nO\\\nF\necho after' $'cat <<EOF\nEO\\\\\nF\nEOF\necho after'; do echo "$t" > t; . ./t; eval "$t"; "$BASH" t; "$BASH" < t; rm t; done
+
+### a backslash between the double quotes of an end word
+printf 'cat <<"E\\F"\na\nEF\nE\\F\necho after\n' > t; . ./t; printf 'cat <<"E\\$F"\na\nE$F\necho after\n' > t; . ./t; printf 'cat <<"E\\\\"\na\nE\\\necho after\n' > t; . ./t; printf 'cat <<E\\F\na\nEF\necho after\n' > t; . ./t; rm t
+
+### GLOBIGNORE from the environment
+touch f1 f2 .h; export GLOBIGNORE=f1; "$BASH" -c 'echo *; GLOBIGNORE=$GLOBIGNORE; echo *; unset GLOBIGNORE; echo *'; "$BASH" -c '(GLOBIGNORE=f2; echo *); echo *'; "$BASH" -p -c 'echo *'; rm f1 f2 .h
+
+### a blank behind a backslash at the end of what read gets
+for t in 'a\ ' 'a \ ' 'a b\ ' 'a b c\ ' 'a  \ \ ' '\ ' 'a\ \ ' 'a:b\ :' 'a: \ '; do for f in $' \t\n' ' :' ':'; do IFS=$f read x <<< "$t"; IFS=$f read y z <<< "$t"; IFS=$f read -a A <<< "$t"; echo "<$x> <$y> <$z> ${#A[@]} <${A[*]}>"; done; done
+
+### tabs of the line behind a joined one
+printf 'cat <<-E\n\\\n\t\tx\n\ta\\\n\tb\n\\\n\tE\necho after\n' > t; . ./t; rm t

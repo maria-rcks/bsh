@@ -1896,8 +1896,41 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
             }
             let a = p.pos
             if d.strip { while a < nl && s[a] == '\t' { a += 1 } }
-            // A backslash at the end of the line joins it with the next, so that one can't be the delimiter.
-            if std.bytes.eq(s[a..nl], d.delim) {
+            if d.strip && !d.quoted {
+                // Nothing but that backslash: the tabs of the next line begin this one.
+                while a + 1 == nl && s[a] == '\\' && nl + 1 < p.end {
+                    a = nl + 1
+                    p.line += 1
+                    nl = std.bytes.find_byte(s, a, p.end, '\n')
+                    while a < nl && s[a] == '\t' { a += 1 }
+                }
+            }
+            // A backslash at the end of the line joins it with the next. The delimiter is looked for in what comes of that.
+            let same = std.bytes.eq(s[a..nl], d.delim)
+            if !same && !d.quoted && nl > a && nl < p.end && s[nl - 1] == '\\' {
+                let text = std.bytes.Bytes.new()
+                let from_ = a
+                let end = nl
+                let more: u32 = 0
+                while true {
+                    let bs: u64 = 0
+                    while end > from_ + bs && s[end - 1 - bs] == '\\' { bs += 1 }
+                    if bs % 2 == 0 || end >= p.end || text.len() > d.delim.len() {
+                        text.push_bytes(s[from_..end])
+                        break
+                    }
+                    text.push_bytes(s[from_..end - 1])
+                    more += 1
+                    from_ = end + 1
+                    end = std.bytes.find_byte(s, from_, p.end, '\n')
+                }
+                if std.bytes.eq(text, d.delim) && (end < p.end || p.last) {
+                    same = true
+                    nl = end
+                    p.line += more
+                }
+            }
+            if same {
                 done = true
                 whole = p.pos
                 p.pos = if nl < p.end { nl + 1 } else { nl }
@@ -2360,6 +2393,8 @@ priv fn delimiter(t: [u8]) -> (std.bytes.Bytes, bool) {
         } else if q != 0 && ch == q { q = 0 } else if ch == '\\' && q != '\'' && i + 1 < t.len() {
             quoted = true
             i += 1
+            // Between double quotes it only means something before a few.
+            if q == '"' && t[i] != '$' && t[i] != '`' && t[i] != '"' && t[i] != '\\' { out.push_byte('\\') }
             out.push_byte(t[i])
         } else if ch == '$' && q == 0 && i + 1 < t.len() && (t[i + 1] == '\'' || t[i + 1] == '"') { } else { out.push_byte(ch) }
         i += 1
