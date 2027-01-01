@@ -3364,7 +3364,7 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
 /// A reference to one element is used as if it were an array.
 priv fn not_a_name(mut sh: Sh, id: u32) needs { Sys } {
     let m = bytes_of(b"`")
-    push_val(mut m, sh.heap, sh.vars[id.to_u64()].val)
+    push_val(mut m, sh.heap, sh.vars[last_ref(mut sh, id).to_u64()].val)
     m.push_str("': not a valid identifier")
     complain(mut sh, m)
 }

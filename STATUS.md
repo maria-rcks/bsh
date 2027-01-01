@@ -25,6 +25,8 @@ A text such as `a[$k]` is a name only if the bracket that closes belongs to the 
 - write `'a[$k]'` in single quotes, or `a[$k]=1` and `[[ -v a[$k] ]]`, which take the key as it is,
 - or set `shopt -s assoc_expand_once`. Then `unset`, `test -v`, `printf -v`, `read`, `let` and `declare a[$k]=x` take it as it is as well. `declare "a[$k]=x"` and `${!x}` don't, in bash neither. A bare `unset a[$k]` needs no option: it takes any key as it is.
 
+A reference (`declare -n r="a[$k]"`) reads its key each time it is used, in bash too, and only if its own bracket closes it. As in bash, `${#r}` is 0 for a reference to an element and `-v r` is false, without a look at the key. Until January 1, 2027 a reference that led to such a reference, as in a function that gets one by name, was empty and couldn't be set, and `printf -v r` and `declare r=x` did nothing.
+
 An empty key is an error, and nothing lands under it. Until January 1, 2027 bsh ended with 0 there.
 
 Checked with 13,600 combinations of a key, a kind of array and a command, and with random keys, beside bash 5.2.37. In one form bsh still runs what bash doesn't: `let "a[0]+b[$(command)]=1"`, where bash stops at the mistake before it looks at the last part.

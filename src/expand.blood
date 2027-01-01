@@ -786,7 +786,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             let _ = sh.c.put3(sh.c.at(at + 6), sh.c.at(at + 7), sh.c.at(at + 8))
         }
         if n == NONE - 1 {
-            let v = sh.vars[sh.c.at(at + 2).to_u64()].val
+            let v = sh.vars[last_ref(mut sh, sh.c.at(at + 2)).to_u64()].val
             push_val(mut sh.tmp, sh.heap, v)
             marks(mut sh, f, kind)
             return
@@ -847,6 +847,12 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             sh.tmp.push_u64(c)
         } else {
             // Of nothing at all not even the subscript is looked at.
+            if k == K_VAR && sub == NONE && !sh.o.nounset && leads_to_element(mut sh, which) {
+                // As in bash, which doesn't look at the element either, but for `set -u`.
+                sh.tmp.push_u64(0)
+                marks(mut sh, f, kind)
+                return
+            }
             let none = k == K_VAR && sub != NONE && sh.vars[which.to_u64()].flags == 0 && sh.vars[which.to_u64()].arr == NONE && sh.vars[which.to_u64()].val.tag == TAG_UNSET
             let have = if none { false } else { push_param(mut sh, n) }
             if sh.jump != 0 { return }
@@ -854,7 +860,7 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
                 fail_line(mut sh)
                 return
             }
-            if !have && sh.o.nounset && sub == NONE {
+            if !have && sh.o.nounset && sub == NONE && !(k == K_VAR && leads_to_element(mut sh, which)) {
                 let m = asked_name(sh, at, n)
                 unbound_text(mut sh, m)
                 return

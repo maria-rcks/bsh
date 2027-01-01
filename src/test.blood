@@ -82,6 +82,8 @@ pub fn is_set(mut sh: Sh, t: [u8], bare: bool) -> bool needs { Sys } {
     let id = sh.c.find(t)
     if id == NONE { return false }
     grow_vars(mut sh)
+    // To bash an element behind a reference isn't set, and its subscript isn't looked at.
+    if leads_to_element(mut sh, id) { return false }
     let at = sh.tmp.len()
     let r = push_var(mut sh, id)
     sh.tmp.truncate(at)

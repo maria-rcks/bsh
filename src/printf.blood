@@ -546,7 +546,18 @@ pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     o.truncate(zero)
     let v = sh.heap.make(o)
     let id = target(mut sh, to)
-    if id == NONE { return 1 }
+    if id == NONE {
+        // A reference to an element, or to nothing that can be set.
+        let ok = if key.tag == TAG_UNSET { set_val(mut sh, to, v) } else {
+            no_array(mut sh, "printf", to)
+            false
+        }
+        if sh.aerr {
+            fail_line(mut sh)
+            return 1
+        }
+        return if ok { st } else { 1 }
+    }
     let was = sh.where
     if key.tag != TAG_UNSET && (sh.vars[id.to_u64()].flags & F_ASSOC) == 0 {
         // A mistake in the subscript isn't printf's.

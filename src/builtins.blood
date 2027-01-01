@@ -975,7 +975,7 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if to != NONE && to != id && sh.c.name(to).len() > 0 && sh.c.name(to)[0] == 1 { to = id }
         if to == NONE {
             // A reference to an element: that element goes.
-            let v = sh.vars[id.to_u64()].val
+            let v = sh.vars[last_ref(mut sh, id).to_u64()].val
             if v.tag >= TAG_BIG && open == t.len() && std.bytes.find_byte(sh.heap.view(v), 0, sh.heap.view(v).len(), '[') < sh.heap.view(v).len() {
                 let e = bytes_of(sh.heap.view(v))
                 i -= 1
@@ -1514,7 +1514,7 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
             complain_at(mut sh, cmd, b"`", "': not a valid identifier")
             return false
         }
-        if !has_value && was.val.tag != TAG_UNSET && (was.flags & F_REF) == 0 && (was.val.tag < TAG_BIG || !is_name(sh.heap.view(was.val))) {
+        if !has_value && was.val.tag != TAG_UNSET && (was.flags & F_REF) == 0 && (was.val.tag < TAG_BIG || name_parts(sh.heap.view(was.val)) is .None) {
             // bash complains and keeps the variable as it is.
             let b = bytes_of(b"`")
             push_val(mut b, sh.heap, was.val)
@@ -1568,6 +1568,21 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
         return true
     }
     let id = target(mut sh, name)
+    if id == NONE && node == NONE && eq == name_end && leads_to_element(mut sh, name) {
+        // It is the element that is meant, and the attributes go to its array. `export` and `readonly` take no element.
+        let e = std.bytes.Bytes.new()
+        push_val(mut e, sh.heap, sh.vars[last_ref(mut sh, name).to_u64()].val)
+        if name_parts(e) is .None || std.bytes.eq(cmd, "export") || std.bytes.eq(cmd, "readonly") {
+            complain_at(mut sh, cmd, bytes_of(join_bytes(b"`", e)), "': not a valid identifier")
+            return true
+        }
+        let open = std.bytes.find_byte(e, 0, e.len(), '[')
+        let end = e.len()
+        let array = sh.c.intern(e.view_of()[0..open])
+        grow_vars(mut sh)
+        e.push_bytes(t.view_of()[eq..])
+        return declare_value(mut sh, array, cmd, asked, off, unexport, NONE, e, open, end, add, false)
+    }
     if id == NONE { return false }
     let f = sh.vars[id.to_u64()].flags
     if unexport && !has_value && f == 0 && sh.vars[id.to_u64()].val.tag == TAG_UNSET && sh.vars[id.to_u64()].arr == NONE { return true }
@@ -2961,6 +2976,7 @@ priv fn read(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let ok = true
     if array != NONE {
         let id = target(mut sh, array)
+        if id == NONE { no_array(mut sh, "read", array) }
         if id == NONE || (sh.vars[id.to_u64()].flags & F_RO) != 0 {
             if id != NONE { deny(mut sh, id) }
             return 1
@@ -3169,8 +3185,12 @@ priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         id = name_in_tmp(mut sh, s.at, s.len)
     }
+    let named_ = id
     id = target(mut sh, id)
-    if id == NONE { return 1 }
+    if id == NONE {
+        no_array(mut sh, "mapfile", named_)
+        return 1
+    }
     if (sh.vars[id.to_u64()].flags & F_RO) != 0 {
         deny(mut sh, id)
         return 1

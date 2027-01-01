@@ -12598,3 +12598,12 @@ for t in 'a\ ' 'a \ ' 'a b\ ' 'a b c\ ' 'a  \ \ ' '\ ' 'a\ \ ' 'a:b\ :' 'a: \ ';
 
 ### tabs of the line behind a joined one
 printf 'cat <<-E\n\\\n\t\tx\n\ta\\\n\tb\n\\\n\tE\necho after\n' > t; . ./t; rm t
+
+### references to an element, also through another reference
+g() { local -n o=$1; echo "${o-none} ${!o}"; o=new; o+=er; printf -v o %s "${o}s"; }; f() { local -n p=$1; g p; }
+declare -A h=([k]=v); declare -n q='h[k]'; f q; declare -p h; a=(1 2); declare -n q='a[1]'; f q; declare -p a; f 'a[0]'; declare -p a
+a=(1 2); declare -n r=q; ((r++)); let r+=5; echo "${a[@]} $((r)) ${#r}"; declare r=8; declare -p a; declare -i r; r=2+3; declare -p a; export r; readonly r=1; unset r; declare -p a q r
+a=(x yy); declare -n r='a[1]'; for t in '[[ -v r ]]' 'test -v r' '[[ -n $r ]]' '[[ -R r ]]' 'mapfile -t r <<< 1' 'read -a r <<< 1' 'printf -v "r[0]" 1' 'printf -v r %s p'; do eval "$t"; echo "$t $?"; done; declare -p a; x='a[1]'; declare -n x; echo "$x"; declare -p x
+
+### a key behind a reference runs only where bash looks at it
+for k in '$(echo ran >&2)' 'x]+$(echo ran >&2)' '[$(echo ran >&2)'; do for u in ': "$r"' r=1 r+=1 ': ${#r}' '[[ -v r ]]' 'test -v r' ': ${!r}' 'unset r' 'printf -v r 1' 'declare r=1' '((r))'; do (declare -a a; declare -n q="a[$k]"; declare -n r=q; echo "$u" >&2; eval "$u"); done; done

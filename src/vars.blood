@@ -505,9 +505,40 @@ pub fn trade(mut sh: Sh, id: u32, k: u32) {
     sh.env_old = true
 }
 
-/// The array and subscript that a reference such as `a[2]` names; the subscript is a value of its own.
+/// The last of the references that `name` leads through, one to another.
+pub fn last_ref(mut sh: Sh, name: u32) -> u32 {
+    let at = name
+    for _ in 0..100 {
+        let v = sh.vars[at.to_u64()]
+        if (v.flags & F_REF) == 0 || v.val.tag < TAG_BIG || !is_name(sh.heap.view(v.val)) { break }
+        let b = bytes_of(sh.heap.view(v.val))
+        let next = sh.c.intern(b)
+        grow_vars(mut sh)
+        if next == at || (sh.vars[next.to_u64()].flags & F_REF) == 0 { break }
+        at = next
+    }
+    at
+}
+
+/// Whether `name` is a reference that leads to one element, as `a[2]`. Nothing in its subscript is looked at.
+pub fn leads_to_element(mut sh: Sh, name: u32) -> bool {
+    let v = sh.vars[last_ref(mut sh, name).to_u64()]
+    if (v.flags & F_REF) == 0 || v.val.tag < TAG_BIG { return false }
+    let b = bytes_of(sh.heap.view(v.val))
+    std.bytes.find_byte(b, 0, b.len(), '[') < b.len()
+}
+
+/// Says that a reference to one element can't stand where an array has to.
+pub fn no_array(mut sh: Sh, cmd: str, name: u32) needs { Sys } {
+    if !leads_to_element(mut sh, name) { return }
+    let b = bytes_of(b"`")
+    push_val(mut b, sh.heap, sh.vars[last_ref(mut sh, name).to_u64()].val)
+    complain_at(mut sh, cmd, b, "': not a valid identifier")
+}
+
+/// The array and subscript that a reference such as `a[2]` names, also through others; the subscript is a value of its own.
 pub fn ref_element(mut sh: Sh, name: u32) -> (u32, Val) needs { Sys } {
-    let v = sh.vars[name.to_u64()].val
+    let v = sh.vars[last_ref(mut sh, name).to_u64()].val
     if v.tag < TAG_BIG { return (NONE, UNSET) }
     let b = bytes_of(sh.heap.view(v))
     let open = std.bytes.find_byte(b, 0, b.len(), '[')
