@@ -1237,6 +1237,15 @@ pub fn arr_set_key(mut sh: Sh, id: u32, key: Val, v: Val) -> bool needs { Sys } 
         deny(mut sh, id)
         return false
     }
+    if (f & F_ASSOC) != 0 && (key.tag == TAG_UNSET || key.tag != TAG_INT && sh.heap.view(key).len() == 0) {
+        // Whatever led here, no value lands under an empty key.
+        sh.heap.drop(key)
+        sh.heap.drop(v)
+        let m = bytes_of(sh.c.name(id))
+        m.push_str("[]: bad array subscript")
+        complain(mut sh, m)
+        return false
+    }
     let n = shaped(mut sh, f, v)
     if (f & F_ASSOC) != 0 {
         touch(mut sh, id, true)

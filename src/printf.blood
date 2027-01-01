@@ -505,7 +505,13 @@ pub fn printf(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         to = sh.c.intern(name.view_of()[0..open])
         grow_vars(mut sh)
         if open < name.len() {
-            let kt = subscript_text(mut sh, name.view_of()[open + 1..name.len() - 1])
+            let sub = bytes_of(name.view_of()[open + 1..name.len() - 1])
+            let kt = if is_assoc(mut sh, to) { builtin_key(mut sh, sub) } else { subscript_text(mut sh, sub) }
+            if sh.jump != 0 { return 1 }
+            if kt.len() == 0 && is_assoc(mut sh, to) {
+                no_key(mut sh, name)
+                return 1
+            }
             key = sh.heap.make(kt)
         }
     }

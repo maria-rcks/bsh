@@ -9,8 +9,11 @@ Whoever can set an environment variable, or the key of an array, must not be abl
 | What | Versions | Fixed on |
 |---|---|---|
 | A function in the environment, `BASH_FUNC_g%%=() { ..; }; command`. The command ran when the shell started, also with `-p`, and also when it stood in the name | all from `9b4ea1c` (December 23, 2026) to `9a2a82f` | January 1, 2027 |
+| The key of an array in `[[ -v a[$k] ]]` and `[[ a[$k] -eq 1 ]]`, where bash takes it as it is. With `k='$(command)'` the command ran | the same | January 1, 2027 |
 
 Since then such a variable can only define one function with exactly its own name. If anything else stands in it, on the same line or a later one, bsh runs nothing, drops it and says so. bash 5.2 takes the function when the rest stands on a new line, and ignores the rest. A shell started with `-p`, or with more rights than its caller, takes no functions, as in bash. 282 variables and names were compared with bash 5.2.37.
+
+In `unset "a[$k]"`, `printf -v`, `read`, `declare` and the like the text is read twice in bash too, and a command in the key runs in both. Write `'a[$k]'` there. Until January 1, 2027 bsh also ended these with 0 and put the value under an empty key. Now it refuses, as bash does.
 
 ## Known faults
 

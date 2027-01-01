@@ -61,8 +61,12 @@ pub fn is_set(mut sh: Sh, t: [u8]) -> bool needs { Sys } {
         if open + 2 == t.len() { return false }
         grow_vars(mut sh)
         // What is in the subscript runs even if there is no such array.
-        let k = subscript_text(mut sh, t[open + 1..t.len() - 1])
+        let k = if shopt_get(sh, ONCE) { bytes_of(t[open + 1..t.len() - 1]) } else { subscript_text(mut sh, t[open + 1..t.len() - 1]) }
         if id == NONE || sh.jump != 0 { return false }
+        if k.len() == 0 && is_assoc(mut sh, id) {
+            complain(mut sh, join_bytes(t[0..open], b": bad array subscript"))
+            return false
+        }
         if k.len() == 1 && (k.byte(0) == '@' || k.byte(0) == '*') { return list_of(mut sh, id, false).n > 0 }
         let key = sh.heap.make(k)
         let r = target(mut sh, id)
@@ -144,9 +148,9 @@ pub fn cond(mut sh: Sh, n: u32) -> bool needs { Sys } {
         }
         T_UN => {
             let at = sh.tmp.len()
-            expand_text(mut sh, sh.c.at(n + 1))
-            if sh.jump != 0 { return false }
             let op = (head >> 8).to_u8()
+            if op == 'v' && !shopt_get(sh, ONCE) { expand_keyed(mut sh, sh.c.at(n + 1)) } else { expand_text(mut sh, sh.c.at(n + 1)) }
+            if sh.jump != 0 { return false }
             // The common ones need no copy.
             let r = if op == 'n' || op == 'z' { (sh.tmp.len() > at) == (op == 'n') } else {
                 let t = bytes_of(sh.tmp.view_of()[at..])
@@ -157,6 +161,51 @@ pub fn cond(mut sh: Sh, n: u32) -> bool needs { Sys } {
             r
         }
         _ => cond_pair(mut sh, n, head >> 8)
+    }
+}
+
+priv const ONCE: u64 = 1 // assoc_expand_once
+
+/// A word that is read again afterwards, because it may name an element: `a[$k]`. What an expansion puts into the
+/// subscript is the key as it is, so it gets backslashes. Without them a key such as `$(cmd)` would run.
+priv fn expand_keyed(mut sh: Sh, w: u32) needs { Sys } {
+    if (sh.c.at(w) & 0xff) != W_PARTS {
+        expand_text(mut sh, w)
+        return
+    }
+    let depth: u64 = 0
+    let in_quotes = false // the bracket is inside of quotes itself, as in "a[$k]"
+    for i in 0..sh.c.at(w + 1) {
+        let k = sh.c.at(w + 2 + i)
+        let quoted = (sh.c.at(k) & Q) != 0
+        let as_is = (sh.c.at(k) & 0xff) == P_LIT && (depth == 0 || !quoted || in_quotes)
+        let at = sh.tmp.len()
+        part(mut sh, k, FX_OFF)
+        if sh.jump != 0 { return }
+        if as_is {
+            for j in at..sh.tmp.len() {
+                let ch = sh.tmp.byte(j)
+                if ch == '[' {
+                    if depth == 0 { in_quotes = quoted }
+                    depth += 1
+                } else if ch == ']' && depth > 0 { depth -= 1 }
+            }
+        } else if depth > 0 {
+            let t = bytes_of(sh.tmp.view_of()[at..])
+            let open: i64 = 0
+            let even = true
+            for ch in t.view_of() {
+                if ch == '[' { open += 1 } else if ch == ']' { open -= 1 }
+                if open < 0 { even = false }
+            }
+            even = even && open == 0
+            sh.tmp.truncate(at)
+            // Backslashes hold for a key and for a number. Single quotes mean nothing in a number.
+            for ch in t.view_of() {
+                if ch == '$' || ch == '`' || ch == '\\' || ch == '"' || ch == '\'' || !even && (ch == '[' || ch == ']') { sh.tmp.push_byte('\\') }
+                sh.tmp.push_byte(ch)
+            }
+        }
     }
 }
 
@@ -173,7 +222,8 @@ priv fn op_text(op: u32) -> str {
 
 priv fn cond_pair(mut sh: Sh, n: u32, op: u32) -> bool needs { Sys } {
     let at = sh.tmp.len()
-    expand_text(mut sh, sh.c.at(n + 1))
+    let sums = op >= TB_IEQ && op < TB_NT
+    if sums { expand_keyed(mut sh, sh.c.at(n + 1)) } else { expand_text(mut sh, sh.c.at(n + 1)) }
     if sh.jump != 0 { return false }
     let mid = sh.tmp.len()
     let w = sh.c.at(n + 2)
@@ -185,7 +235,7 @@ priv fn cond_pair(mut sh: Sh, n: u32, op: u32) -> bool needs { Sys } {
         let b = sh.tmp.view_of()
         r = matches(b[mid..], b[at..mid], m) == (op == TB_EQ)
     } else if op == TB_RE { r = regex(mut sh, at, mid, w) } else {
-        expand_text(mut sh, w)
+        if sums { expand_keyed(mut sh, w) } else { expand_text(mut sh, w) }
         if sh.jump != 0 { return false }
         let b = sh.tmp.view_of()
         if op == TB_LT || op == TB_GT {
