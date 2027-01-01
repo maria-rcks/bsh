@@ -90,6 +90,14 @@ pub fn refuse(mut sh: Sh, what: str) -> i32 needs { Sys } {
     125
 }
 
+/// For an option or a builtin that isn't there: it fails with a message, as one that bash doesn't know, and the script goes on.
+pub fn lacks(mut sh: Sh, what: str) -> i32 needs { Sys } {
+    let b = bytes_of(b"bsh can't do this yet: ")
+    b.push_str(what)
+    complain(mut sh, b)
+    2
+}
+
 /// After a process has ended: if it refused something, this shell stops as well.
 pub fn note_refusal(mut sh: Sh, raw: i32) needs { Sys } {
     if (raw & 0xff7f) != 125 << 8 || take_refused() == 0 { return }

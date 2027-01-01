@@ -64,7 +64,7 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool, inner_quiet: u32) -> i32
         B_COMMAND => command_(mut sh, am, tail, inner_quiet), B_BUILTIN => builtin_(mut sh, am, tail, inner_quiet)
         50 => exec(mut sh, am), 51 => trap(mut sh, am), 52 => wait(mut sh, am), 53 => set(mut sh, am), 54 => umask(mut sh, am), 55 => ulimit(mut sh, am), 56 => alias(mut sh, am), 57 => unalias(mut sh, am), 58 => jobs(mut sh, am)
         59 => pushd(mut sh, am, true), 60 => pushd(mut sh, am, false), 61 => disown(mut sh, am), 63 => fg(mut sh, am), 64 => bg(mut sh, am), 65 => suspend(mut sh, am), 66 => history(mut sh, am), 68 => complete(mut sh, am), 69 => compopt(mut sh, am)
-        _ => refuse(mut sh, "this builtin")
+        _ => lacks(mut sh, "this builtin")
     }
 }
 
@@ -276,7 +276,10 @@ priv fn go_to(mut sh: Sh, dir: [u8], physical: bool) -> i64 needs { Sys } {
     if ok { 0 } else { 1 }
 }
 
-priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } { cd_for(mut sh, am, "cd") }
+
+/// `cd`, for the command that `name` is.
+priv fn cd_for(mut sh: Sh, am: u64, name: str) -> i32 needs { Sys } {
     let f = std.bytes.Bytes.new()
     let bad: u8 = 0
     let .Some(i) = letters(sh, am, b"LPe@", mut f, mut bad) else { return usage(mut sh, "cd", bad, "cd [-L|[-P [-e]] [-@]] [dir]") }
@@ -287,13 +290,13 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let dir = std.bytes.Bytes.new()
     let show = false
     if sh.args.len() > i + 1 {
-        say(mut sh, "cd", "too many arguments")
+        say(mut sh, name, "too many arguments")
         return 1
     }
     if i >= sh.args.len() {
         let v = sh.vars[V_HOME.to_u64()].val
         if v.tag == TAG_UNSET {
-            say(mut sh, "cd", "HOME not set")
+            say(mut sh, name, "HOME not set")
             return 1
         }
         push_val(mut dir, sh.heap, v)
@@ -301,7 +304,7 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     } else if std.bytes.eq(arg(sh, i), b"-") {
         let v = sh.vars[V_OLDPWD.to_u64()].val
         if v.tag == TAG_UNSET {
-            say(mut sh, "cd", "OLDPWD not set")
+            say(mut sh, name, "OLDPWD not set")
             return 1
         }
         push_val(mut dir, sh.heap, v)
@@ -360,7 +363,7 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
     }
     if r < 0 {
-        complain_at(mut sh, "cd", named_safely(dir), join_str(": ", error_text(-r)))
+        complain_at(mut sh, name, named_safely(dir), join_str(": ", error_text(-r)))
         return 1
     }
     0
@@ -381,18 +384,52 @@ priv fn push_dir(mut sh: Sh, d: [u8]) {
     sh.out.push_bytes(d)
 }
 
+/// `+N` or `-N`: a place in the stack of folders, counted from its left or right end. None for anything else.
+priv fn stack_place(t: [u8], count: u64) -> Option<(bool, u64)> {
+    if t.len() < 2 || (t[0] != '+' && t[0] != '-') || !is_number(t[1..]) { return .None }
+    let .Some(n) = count_of(t[1..], 0x7fff_ffff) else { return .Some((false, 0)) }
+    let k = n.to_u64()
+    if k >= count { .Some((false, 0)) } else { .Some((true, if t[0] == '+' { k } else { count - 1 - k })) }
+}
+
 priv fn dirs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+    let text = "dirs: usage: dirs [-clpv] [+N] [-N]\n"
     let f = std.bytes.Bytes.new()
-    let bad: u8 = 0
-    let .Some(i) = letters(sh, am, b"clpv", mut f, mut bad) else { return usage(mut sh, "dirs", bad, "dirs [-clpv] [+N] [-N]") }
-    if i < sh.args.len() { return refuse(mut sh, "dirs +N") }
+    let n = sh.dirs.len()
+    let only = NONE.to_u64()
+    let bad = std.bytes.Bytes.new()
+    for i in am + 1..sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        if std.bytes.eq(t, b"--") { break }
+        if t.len() == 2 && t.byte(0) == '-' && std.bytes.find_byte(b"clpv", 0, 4, t.byte(1)) < 4 {
+            f.push_byte(t.byte(1))
+            continue
+        }
+        if t.len() > 1 && t.byte(0) == '-' && !is_digit(t.byte(1)) {
+            for k in 1..t.len() {
+                if std.bytes.find_byte(b"clpv", 0, 4, t.byte(k)) == 4 { return usage(mut sh, "dirs", t.byte(k), "dirs [-clpv] [+N] [-N]") }
+                f.push_byte(t.byte(k))
+            }
+            continue
+        }
+        let .Some(p) = stack_place(t, n + 1) else {
+            complain_at(mut sh, "dirs", t, if t.len() > 0 && (t.byte(0) == '+' || t.byte(0) == '-') { ": invalid number" } else { ": invalid option" })
+            err_text(mut sh, text)
+            return 2
+        }
+        if p.0 { only = p.1 } else if bad.len() == 0 { bad.push_bytes(t.view_of()[1..]) }
+    }
     if has(f, 'c') {
         if sh.virt != 0 && !go_real(mut sh) { return 0 }
         sh.dirs.clear()
         return 0
     }
-    let n = sh.dirs.len()
+    if bad.len() > 0 {
+        if n == 0 { say(mut sh, "dirs", "directory stack empty") } else { complain_at(mut sh, "dirs", bad, ": directory stack index out of range") }
+        return 1
+    }
     for k in 0..n + 1 {
+        if only != NONE.to_u64() && k != only { continue }
         let d = if k == 0 { sh.cwd.clone() } else { sh.dirs[n - k].clone() }
         if has(f, 'v') {
             if k < 10 { sh.out.push_byte(' ') }
@@ -400,45 +437,103 @@ priv fn dirs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.out.push_str("  ")
         }
         if has(f, 'l') { sh.out.push_bytes(d) } else { push_dir(mut sh, d) }
-        if has(f, 'v') || has(f, 'p') { sh.out.push_byte('\n') } else if k < n { sh.out.push_byte(' ') }
+        if has(f, 'v') || has(f, 'p') { sh.out.push_byte('\n') } else if k < n && only == NONE.to_u64() { sh.out.push_byte(' ') }
     }
     if !(has(f, 'v') || has(f, 'p')) { sh.out.push_byte('\n') }
     0
 }
 
+/// Goes to `d` for pushd or popd. False after a message.
+priv fn stack_go(mut sh: Sh, name: str, d: std.bytes.Bytes) -> bool needs { Sys } {
+    let r = go_to(mut sh, d, false)
+    if sh.jump != 0 || r == 1 { return false }
+    if r < 0 { complain_at(mut sh, name, named_safely(d), join_str(": ", error_text(-r))) }
+    r >= 0
+}
+
 priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
     let i = am + 1
     let name = if push { "pushd" } else { "popd" }
-    if i < sh.args.len() && std.bytes.eq(arg(sh, i), b"--") { i += 1 }
+    let text = if push { "pushd: usage: pushd [-n] [+N | -N | dir]\n" } else { "popd: usage: popd [-n] [+N | -N]\n" }
     let n = sh.dirs.len()
-    if i < sh.args.len() && arg(sh, i).len() > 0 && (arg(sh, i)[0] == '+' || arg(sh, i)[0] == '-') { return refuse(mut sh, "pushd and popd with +N, -N or -n") }
-    if sh.args.len() > i + 1 {
+    let stay = false // -n: only the stack changes
+    let place: Option<u64> = .None
+    let wrong = std.bytes.Bytes.new()
+    while i < sh.args.len() {
+        let t = bytes_of(arg(sh, i))
+        if std.bytes.eq(t, b"--") {
+            i += 1
+            break
+        }
+        if t.len() == 0 || (t.byte(0) != '+' && t.byte(0) != '-') || (push && t.len() == 1 && t.byte(0) == '-') { break }
+        i += 1
+        if std.bytes.eq(t, b"-n") {
+            stay = true
+            continue
+        }
+        let .Some(p) = stack_place(t, n + 1) else {
+            complain_at(mut sh, name, t, ": invalid number")
+            err_text(mut sh, text)
+            return 2
+        }
+        if p.0 { place = .Some(p.1) } else if wrong.len() == 0 { wrong.push_bytes(t) }
+    }
+    if !push && i < sh.args.len() {
+        complain_at(mut sh, name, bytes_of(arg(sh, i)), ": invalid argument")
+        err_text(mut sh, text)
+        return 2
+    }
+    if push && !stay && place is .None && wrong.len() == 0 && sh.args.len() > i + 1 {
         say(mut sh, name, "too many arguments")
         return 1
     }
     let old = sh.cwd.clone()
-    if push && i < sh.args.len() {
+    if push && place is .None && wrong.len() == 0 && i < sh.args.len() {
         let d = bytes_of(arg(sh, i))
-        let r = go_to(mut sh, d, false)
-        if sh.jump != 0 || r == 1 { return 1 }
-        if r < 0 {
-            complain_at(mut sh, name, named_safely(d), join_str(": ", error_text(-r)))
-            return 1
+        if stay { sh.dirs.push(move d) } else {
+            // As `cd` finds it: by CDPATH too, and `-` is the folder before.
+            let to = sh.args.len()
+            for w in [bytes_of(name), bytes_of(b"--"), d] {
+                let at = sh.tmp.len()
+                sh.tmp.push_bytes(w)
+                sh.args.push(Span { at, len: w.len() })
+            }
+            let st = cd_for(mut sh, to, name)
+            sh.args.truncate(to)
+            if st != 0 || sh.jump != 0 { return 1 }
+            sh.dirs.push(move old)
         }
-        sh.dirs.push(move old)
     } else {
+        if push && stay && place is .None && wrong.len() == 0 { return 0 }
         if n == 0 {
-            say(mut sh, name, if push { "no other directory" } else { "directory stack empty" })
+            say(mut sh, name, if push && place is .None && wrong.len() == 0 { "no other directory" } else { "directory stack empty" })
             return 1
         }
-        let d = sh.dirs[n - 1].clone()
-        let r = go_to(mut sh, d, false)
-        if sh.jump != 0 || r == 1 { return 1 }
-        if r < 0 {
-            complain_at(mut sh, name, named_safely(d), join_str(": ", error_text(-r)))
+        if wrong.len() > 0 {
+            complain_at(mut sh, name, wrong, ": directory stack index out of range")
             return 1
         }
-        if push { sh.dirs[n - 1] = move old } else { sh.dirs.truncate(n - 1) }
+        // From the top down, with the folder we are in first.
+        let all: Vec<std.bytes.Bytes> = [old.clone()]
+        for k in 0..n { all.push(sh.dirs[n - 1 - k].clone()) }
+        let next: Vec<std.bytes.Bytes> = []
+        if !push {
+            let k = place ?? 0
+            if k == 0 && stay { k = 1 }
+            if k == 0 && !stack_go(mut sh, name, all[1].clone()) { return 1 }
+            for j in 0..all.len() { if j != k { next.push(all[j].clone()) } }
+        } else if place is .Some(k) {
+            for j in 0..all.len() { next.push(all[(j + k) % all.len()].clone()) }
+            if !stay && !stack_go(mut sh, name, next[0].clone()) { return 1 }
+        } else {
+            if !stack_go(mut sh, name, all[1].clone()) { return 1 }
+            next.push(all[1].clone())
+            next.push(all[0].clone())
+            for j in 2..all.len() { next.push(all[j].clone()) }
+        }
+        sh.dirs.clear()
+        for j in 1..next.len() { sh.dirs.push(next[next.len() - j].clone()) }
+        if push && stay { return 0 }
     }
     sh.args.truncate(am + 1)
     dirs(mut sh, am)
@@ -775,7 +870,7 @@ priv fn shopt(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
         if change {
             if old && on && option_missing(k) { return refuse(mut sh, "set -m and set -k") }
-            if old { if !switch(mut sh, k, on) { return 0 } } else if !shopt_put(mut sh, k, on) { return refuse(mut sh, "this shopt option") }
+            if old { if !switch(mut sh, k, on) { return 0 } } else if !shopt_put(mut sh, k, on) { return lacks(mut sh, "this shopt option") }
             continue
         }
         let v = if old { set_get(sh.o, k) } else { shopt_get(sh, k) }
@@ -786,7 +881,7 @@ priv fn shopt(mut sh: Sh, am: u64) -> i32 needs { Sys } {
 }
 /// Without the line editor there is nothing to bind: bash says so and goes on.
 priv fn bind(mut sh: Sh, am: u64) -> i32 needs { Sys } {
-    if sh.interactive { return refuse(mut sh, "bind") }
+    if sh.interactive { return lacks(mut sh, "bind") }
     let i = am + 1
     while i < sh.args.len() && arg(sh, i).len() > 1 && arg(sh, i)[0] == '-' {
         let a = bytes_of(arg(sh, i))
@@ -794,7 +889,7 @@ priv fn bind(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if std.bytes.eq(a, b"--") { break }
         for k in 1..a.len() {
             let ch = a.byte(k)
-            if std.bytes.find_byte(b"lpvPVsSXq", 0, 9, ch) < 9 { return refuse(mut sh, "listing key bindings") }
+            if std.bytes.find_byte(b"lpvPVsSXq", 0, 9, ch) < 9 { return lacks(mut sh, "listing key bindings") }
             if ch == 'm' || ch == 'f' || ch == 'u' || ch == 'r' || ch == 'x' {
                 if k + 1 == a.len() { i += 1 }
                 break
@@ -2938,7 +3033,7 @@ priv fn skip_delim(sh: Sh, l: std.bytes.Bytes, q: std.bytes.Bytes, mut at: u64) 
     }
 }
 
-priv fn read_into(mut sh: Sh, k: u64, v: [u8]) -> bool needs { Sys } {
+pub fn read_into(mut sh: Sh, k: u64, v: [u8]) -> bool needs { Sys } {
     let t = arg(sh, k)
     let open = std.bytes.find_byte(t, 0, t.len(), '[')
     if open == t.len() {
@@ -3028,7 +3123,7 @@ priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     }
                     fd = reading_fd(sh, fd)
                 }
-                'C' | 'c' => return refuse(mut sh, "mapfile -C")
+                'C' | 'c' => return lacks(mut sh, "mapfile -C")
                 _ => return usage(mut sh, "mapfile", ch, "mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]")
             }
         }

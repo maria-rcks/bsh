@@ -165,14 +165,17 @@ Where bsh is different:
 
 ## What it refuses
 
-It says `bsh can't do this yet`, runs nothing of that command and exits with 125. Inside `$( )` or `( )` that ends the whole script too.
+A builtin or an option that isn't there fails with `bsh can't do this yet` and status 2, and the script goes on:
 
-- `>& "$v"` where the value of `v` itself holds a `$`, a backquote or `<(`: bash expands it once more and even runs commands that stand in it
 - `bind` at a prompt, and its lists everywhere (elsewhere it warns like bash and does nothing)
 - `fc`, and `history` with options other than `-c`, `-a`, `-w` and `-r`
 - `help` and `enable`
-- `set -k`. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
-- `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`, `wait -p` with an element of an array
+- `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
+
+What would change the meaning of the lines after it stops the script. bsh says so, runs nothing of that command and exits with 125. Inside `$( )` or `( )` that ends the whole script too.
+
+- `>& "$v"` where the value of `v` itself holds a `$`, a backquote or `<(`: bash expands it once more and even runs commands that stand in it
+- `set -k`, and `set -r` with its restricted shell. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
 - an alias inside a here-document, a range such as `x{Z..a}y` that runs over a backquote
 - a function whose name holds a `$`, a backquote or a quote, an `IFS` that isn't ASCII

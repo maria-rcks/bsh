@@ -12574,3 +12574,12 @@ for o in -u -s; do
   eval "$D"; for k in "${!A[@]}"; do [[ -v A[$k] ]] && echo "has $k"; test -v "A[$k]" && echo "test $k"; done 2>/dev/null
 done
 k='$(echo ran >&2)'; A[$k]=1; unset A[$k]; echo "${#A[@]}"; unset 'A[$k]'
+
+### the stack of folders by number
+for c in "dirs +0" "dirs -1" "dirs -v +1" "dirs +4" "dirs +x" "pushd +1" "pushd -0" "pushd +4" "pushd -n /tmp" "pushd -n +1" "pushd -" "popd +1" "popd -0" "popd -n" "popd -n +0" "popd +9" "popd x" "pushd +1 +2"; do cd /; dirs -c; pushd /usr; pushd /etc; pushd /var; echo "# $c"; $c; echo "$? $PWD"; dirs; done 2>&1; dirs -c; popd +1; pushd +1; dirs +1
+
+### wait -p with an element
+declare -A A; sleep 0 & p=$!; wait -n -p A[x]; [[ ${A[x]} == $p ]]; echo $?; (exit 3) & p=$!; wait -p 'B[2]' $p; echo $? ${!B[@]}; [[ ${B[2]} == $p ]]; echo $?; C[1]=5; wait -n -p 'C[1]'; echo $? "${C[@]}"; wait -p 'A['; echo $?; wait -p 'A[]'; echo $?
+
+### an option that doesn't exist, and the script goes on
+exec --foo; echo $?

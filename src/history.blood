@@ -163,7 +163,7 @@ pub fn history(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if add || own { sh.saved = n }
             return 0
         }
-        if a.len() > 0 && a.byte(0) == '-' { return refuse(mut sh, "this option of history") }
+        if a.len() > 0 && a.byte(0) == '-' { return lacks(mut sh, "this option of history") }
         if sh.args.len() > am + 2 {
             complain(mut sh, b"history: too many arguments")
             return 1

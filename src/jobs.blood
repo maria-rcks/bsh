@@ -786,7 +786,7 @@ pub fn disown(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
         let ch = arg(sh, i)[1]
         i += 1
-        if ch == 'a' || ch == 'r' { all = true } else if ch == '-' { break } else if ch != 'h' { return refuse(mut sh, "this option of disown") } else { return 0 }
+        if ch == 'a' || ch == 'r' { all = true } else if ch == '-' { break } else if ch != 'h' { return lacks(mut sh, "this option of disown") } else { return 0 }
     }
     if all {
         for k in 0..sh.jobs.len() { sh.jobs[k].told = true }
@@ -826,13 +826,20 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     let next = false
     let into = NONE
+    let slot = NONE.to_u64() // the argument that is `name[key]`
     while i < sh.args.len() && arg(sh, i).len() == 2 && arg(sh, i)[0] == '-' {
         let ch = arg(sh, i)[1]
         i += 1
         if ch == 'n' { next = true } else if ch == 'p' && i < sh.args.len() {
             let s = sh.args[i]
+            slot = NONE.to_u64()
+            into = NONE
             if !is_name(arg(sh, i)) {
-                if name_parts(arg(sh, i)) is .Some(_) { return refuse(mut sh, "wait -p with an element of an array") }
+                if element_parts(sh, arg(sh, i), is_keyed(sh, i), false) is .Some(_) && !arg(sh, i).ends_with(b"[]") {
+                    slot = i
+                    i += 1
+                    continue
+                }
                 complain_at(mut sh, "wait", bytes_of(join_bytes(b"`", arg(sh, i))), "': not a valid identifier")
                 return 1
             }
@@ -873,7 +880,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                     tell_one(mut sh, k)
                     sh.jobs[k].told = true
                     sh.jobs[k].gone = true
-                    if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
+                    waited_for(mut sh, into, slot, sh.jobs[k].pid)
                     let result = wait_status(sh.jobs[k])
                     sh.jobs[k].failure = 0
                     return result
@@ -929,7 +936,7 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
                 let cut: i32 = GO_ON
                 let pid = number_of(t)
                 if wait_sub(mut sh, pid, mut cut) is .Some(x) {
-                    if into != NONE { let _ = set_int(mut sh, into, pid) }
+                    waited_for(mut sh, into, slot, pid)
                     st = x
                     continue
                 }
@@ -964,9 +971,18 @@ pub fn wait(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         // Bash resolves the target before removing jobs reported by a prior wait.
         retire_jobs(mut sh)
         if !sh.jobs[k].told { report_job(mut sh, k) }
-        if into != NONE { let _ = set_int(mut sh, into, sh.jobs[k].pid) }
+        waited_for(mut sh, into, slot, sh.jobs[k].pid)
     }
     st
+}
+
+/// What `wait -p` sets: a variable, or the element that an argument names.
+priv fn waited_for(mut sh: Sh, into: u32, slot: u64, pid: i64) needs { Sys } {
+    if into != NONE { let _ = set_int(mut sh, into, pid) }
+    if slot == NONE.to_u64() { return }
+    let b = std.bytes.Bytes.new()
+    b.push_i64(pid)
+    let _ = read_into(mut sh, slot, b)
 }
 
 /// A signal with a trap ends `wait` early, with 128 and the signal's number. News of a child doesn't, except in POSIX mode.
@@ -1011,7 +1027,7 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         for ch in a.view_of()[1..] {
             match ch {
                 'p' => pids = true, 'l' => long = true, 'r' => running = true, 's' => stopped = true
-                'n' | 'x' => return refuse(mut sh, "jobs -n and jobs -x")
+                'n' | 'x' => return lacks(mut sh, "jobs -n and jobs -x")
                 _ => {
                     complain_at(mut sh, "jobs", join_bytes(b"-", [ch]), ": invalid option")
                     err_text(mut sh, b"jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n")
@@ -1038,7 +1054,7 @@ pub fn jobs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             if find_job(mut sh, "jobs", t) is .Some(k) { which.push(k) } else { st = 1 }
         }
     } else { for k in 0..sh.jobs.len() { which.push(k) } }
-    if long { for k in which { for stage in sh.jobs[k].stages { if !stage.done && !sh.jobs[k].told { return refuse(mut sh, "jobs -l with a pipeline") } } } }
+    if long { for k in which { for stage in sh.jobs[k].stages { if !stage.done && !sh.jobs[k].told { return lacks(mut sh, "jobs -l with a pipeline") } } } }
     for k in which {
         let j = sh.jobs[k]
         if j.told || (running && (j.stopped || j.done)) || (stopped && !j.stopped) { continue }
@@ -1191,7 +1207,6 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             i += 1
             break
         }
-        if a[1] == '-' { return refuse(mut sh, "this option of exec") }
         let k: u64 = 1
         let word = bytes_of(a)
         while k < word.len() {
