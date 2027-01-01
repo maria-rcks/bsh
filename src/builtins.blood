@@ -857,7 +857,13 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             }
             touch(mut sh, to, true)
             if (v.flags & F_ASSOC) != 0 { {
-                let key = subscript_text(mut sh, k)
+                let key = builtin_key(mut sh, k)
+                if sh.jump != 0 { return 1 }
+                if key.len() == 0 {
+                    complain_at(mut sh, "unset", t.view_of()[open..], ": bad array subscript")
+                    st = 1
+                    continue
+                }
                 assoc_unset(mut sh, to, key)
             } } else {
                 if k.len() == 1 && (k.byte(0) == '@' || k.byte(0) == '*') {
@@ -896,6 +902,22 @@ priv fn unset(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if !unset_var(mut sh, to) { st = 1 }
     }
     st
+}
+
+pub fn is_assoc(mut sh: Sh, id: u32) -> bool {
+    grow_vars(mut sh)
+    let r = target(mut sh, id)
+    r != NONE && (sh.vars[r.to_u64()].flags & F_ASSOC) != 0
+}
+
+/// The key in an argument of unset, read or printf. With `assoc_expand_once` it is what stands there.
+pub fn builtin_key(mut sh: Sh, k: [u8]) -> std.bytes.Bytes needs { Sys } { if shopt_get(sh, 1) { bytes_of(k) } else { subscript_text(mut sh, k) } }
+
+/// Says that `a[..]` has no key. Nothing may land under an empty one: the key that was meant is another.
+pub fn no_key(mut sh: Sh, name: [u8]) needs { Sys } {
+    let was = std.mem.replace(mut sh.where, NONE)
+    complain(mut sh, join_bytes(name, b": bad array subscript"))
+    sh.where = was
 }
 
 /// The subscript in a text such as `a[$i]` that reaches a builtin as it was written.
@@ -1455,6 +1477,12 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
         let v = sh.heap.make(t.view_of()[from..])
         if subscripted {
             let kt = if node != NONE { bytes_of(t.view_of()[name_end + 1..eq - 1]) } else { subscript_text(mut sh, bytes_of(t.view_of()[name_end + 1..eq - 1])) }
+            if kt.len() == 0 && (sh.vars[id.to_u64()].flags & F_ASSOC) != 0 {
+                sh.heap.drop(v)
+                no_key(mut sh, t.view_of()[0..eq])
+                end_if_strict(mut sh)
+                return false
+            }
             let k = sh.heap.make(kt)
             if add {
                 let old = get_key(mut sh, id, k)
@@ -2854,9 +2882,13 @@ priv fn read_into(mut sh: Sh, k: u64, v: [u8]) -> bool needs { Sys } {
     let name = bytes_of(t)
     let id = sh.c.intern(name.view_of()[0..open])
     grow_vars(mut sh)
-    let kt = subscript_text(mut sh, name.view_of()[open + 1..name.len() - 1])
+    let kt = if is_assoc(mut sh, id) { builtin_key(mut sh, name.view_of()[open + 1..name.len() - 1]) } else { subscript_text(mut sh, name.view_of()[open + 1..name.len() - 1]) }
     if sh.jump != 0 { return false }
     let to = target(mut sh, id)
+    if kt.len() == 0 && is_assoc(mut sh, id) {
+        no_key(mut sh, name)
+        return false
+    }
     if to != NONE && (sh.vars[to.to_u64()].flags & F_ASSOC) == 0 {
         // A mistake in the subscript isn't read's, and ends the line.
         let was = std.mem.replace(mut sh.where, NONE)
@@ -2942,6 +2974,10 @@ priv fn mapfile(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let id = V_MAPFILE
     if i < sh.args.len() {
         let s = sh.args[i]
+        if !is_name(arg(sh, i)) {
+            complain_at(mut sh, "mapfile", bytes_of(join_bytes(b"`", arg(sh, i))), "': not a valid identifier")
+            return 1
+        }
         id = name_in_tmp(mut sh, s.at, s.len)
     }
     id = target(mut sh, id)

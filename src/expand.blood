@@ -376,7 +376,7 @@ pub fn set_element(mut sh: Sh, id: u32, sub: u32, v: Val) -> bool needs { Sys } 
 
 pub fn expand_part(mut sh: Sh, p: u32) needs { Sys } { part(mut sh, p, FX_OFF) }
 
-priv fn part(mut sh: Sh, p: u32, f: Fx) needs { Sys } {
+pub fn part(mut sh: Sh, p: u32, f: Fx) needs { Sys } {
     let head = sh.c.at(p)
     let quoted = (head & Q) != 0
     let kind = if quoted { MK_QUOTED } else { MK_EXP }
