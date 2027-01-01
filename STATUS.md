@@ -66,6 +66,10 @@ It runs without `tee`, `memfd_create` and `pidfd_open` too. `<( )` and `>( )` ne
 
 ## How close to bash
 
+### What agents and Debian's scripts write
+
+On January 1, 2027, 681,436 different commands that agents had run were read by both shells with `-n`, and so were 56,197 different scripts with a `#!` line for `sh`, `dash` or `bash`, from 68,451 packages of Debian 13. 378 very large packages were left out. Of the commands both take the same ones and refuse the same ones. Of the scripts, 17 for bash were good for bash only: most gave a list to `eval` or `let` (`eval local x=($y)`), two had a function with braces in its name, one a `name=\` with the bracket on the next line. All of them are read now. In `sh` scripts, where dash and bash don't agree, bsh sides with bash.
+
 Compared with bash 5.2.21: output, error texts, exit code and the files left behind all have to be the same.
 
 | Cases | Same |
@@ -168,10 +172,10 @@ It says `bsh can't do this yet`, runs nothing of that command and exits with 125
 - `fc`, and `history` with options other than `-c`, `-a`, `-w` and `-r`
 - `help` and `enable`
 - `set -k`. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
-- `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`
+- `pushd` and `popd` with `+N`, `-N` or `-n`, `dirs +N`, `jobs -n`, `jobs -x`, `jobs -l` with a pipeline, `mapfile -C`, `wait -p` with an element of an array
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
 - an alias inside a here-document, a range such as `x{Z..a}y` that runs over a backquote
-- a function whose name holds an expansion, an `IFS` that isn't ASCII
+- a function whose name holds a `$`, a backquote or a quote, an `IFS` that isn't ASCII
 - sorting names or comparing words with characters other than Latin, Greek and Cyrillic letters and common signs, in a locale with an order of its own such as `en_US.UTF-8`; `C` and `C.UTF-8` have no such limit
 
 `sh` mode is meant to follow bash's POSIX mode, and [doesn't everywhere](#known-faults). dash's own answers haven't been compared.

@@ -5,6 +5,7 @@ pub const B_ECHO: u32 = 1
 pub const B_PRINTF: u32 = 2
 pub const B_REAL: u32 = 40 // from here on, redirections really move descriptors
 pub const B_EVAL: u32 = 40
+pub const B_LET: u32 = 19
 pub const B_COMMAND: u32 = 43
 pub const B_BUILTIN: u32 = 44
 pub const B_FORK: u32 = 50 // from here on, a subshell may need a process of its own
@@ -47,7 +48,7 @@ pub fn builtin(mut sh: Sh, b: u32, am: u64, tail: bool, inner_quiet: u32) -> i32
         1 => echo(mut sh, am), 2 => printf(mut sh, am), 3 => test_builtin(mut sh, am, false), 4 => test_builtin(mut sh, am, true)
         5 | 6 => 0, 7 => 1, 8 => pwd(mut sh, am), 9 => read(mut sh, am), 10 => cd(mut sh, am)
         11 => declare(mut sh, am, "export"), 12 => declare(mut sh, am, "declare"), 13 => declare(mut sh, am, "local"), 14 => declare(mut sh, am, "readonly"), 15 => declare(mut sh, am, "typeset")
-        16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), 19 => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => {
+        16 => unset(mut sh, am), 17 => shift(mut sh, am), 18 => shopt(mut sh, am), B_LET => let_(mut sh, am), 20 => getopts(mut sh, am), 21 => type_(mut sh, am), 22 => hash(mut sh, am), 23 => {
             if sh.args.len() > am + 1 && arg(sh, am + 1).len() > 1 && arg(sh, am + 1)[0] == '-' && !std.bytes.eq(arg(sh, am + 1), b"--") {
                 let ch = arg(sh, am + 1)[1]
                 usage(mut sh, "times", ch, "times")
@@ -598,6 +599,26 @@ pub fn set_params(mut sh: Sh, i: u64) {
 }
 
 /// NAME=value of every variable, sorted, as `set` prints them.
+/// Lists don't have what is set only for the command that prints them: `x=1 export -p`. Answers what to put back.
+priv fn without_temps(mut sh: Sh) -> Vec<(u32, Var)> {
+    let was: Vec<(u32, Var)> = []
+    for k in 0..sh.saves.len() {
+        let s = sh.saves[k]
+        if s.kind != SV_TEMP || s.at != sh.level_x || (sh.vars[s.id.to_u64()].flags & F_TEMP) == 0 { continue }
+        was.push((s.id, sh.vars[s.id.to_u64()]))
+        sh.vars[s.id.to_u64()] = s.var
+    }
+    was
+}
+
+priv fn with_temps(mut sh: Sh, was: Vec<(u32, Var)>) {
+    let i = was.len()
+    while i > 0 {
+        i -= 1
+        sh.vars[was[i].0.to_u64()] = was[i].1
+    }
+}
+
 priv fn list_vars(mut sh: Sh) needs { Sys } {
     let ids: Vec<u32> = []
     for i in 0..sh.vars.len() {
@@ -628,7 +649,9 @@ priv fn list_vars(mut sh: Sh) needs { Sys } {
 priv fn set(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let i = am + 1
     if i >= sh.args.len() {
+        let was = without_temps(mut sh)
         list_vars(mut sh)
+        with_temps(mut sh, was)
         if sh.o.posix { return 0 }
         for f in sh.funcs { let _ = f }
         return if sh.funcs.len() > 0 { list_functions(mut sh, false, 0, false) } else { 0 }
@@ -986,7 +1009,7 @@ priv fn declare_list(mut sh: Sh, node: u32) needs { Sys } {
     while i < sh.args.len() && arg(sh, i).len() > 1 && (arg(sh, i)[0] == '-' || arg(sh, i)[0] == '+') && !std.bytes.eq(arg(sh, i), b"--") {
         let a = arg(sh, i)
         for k in 1..a.len() {
-            let bit: u32 = match a[k] { 'a' => F_ARR, 'A' => F_ASSOC, 'i' => F_INT, 'l' => F_LOWER, 'u' => F_UPPER, _ => 0 }
+            let bit: u32 = match a[k] { 'a' => F_ARR, 'A' => F_ASSOC, 'i' => F_INT, 'l' => F_LOWER, 'u' => F_UPPER, 'c' => F_CAP, _ => 0 }
             if a[k] == 'g' { global = a[0] == '-' }
             if a[0] == '-' { on |= bit } else { off |= bit }
         }
@@ -1068,7 +1091,7 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
         let minus = a[0] == '-'
         for k in 1..a.len() {
             let bit: u32 = match a[k] {
-                'a' => F_ARR, 'A' => F_ASSOC, 'i' => F_INT, 'l' => F_LOWER, 'u' => F_UPPER, 'r' => F_RO, 'x' => F_EXPORT, 'n' => F_REF, _ => 0
+                'a' => F_ARR, 'A' => F_ASSOC, 'i' => F_INT, 'l' => F_LOWER, 'u' => F_UPPER, 'c' => F_CAP, 'r' => F_RO, 'x' => F_EXPORT, 'n' => F_REF, _ => 0
             }
             if a[k] == 'n' && export_ {
                 unexport = true
@@ -1127,7 +1150,10 @@ priv fn declare(mut sh: Sh, am: u64, cmd: str) -> i32 needs { Sys } {
     if funcs { return declare_functions(mut sh, i, on, unexport, names_only, print || (!export_ && !readonly_ && on & (F_RO | F_EXPORT) == 0), print) }
     if i >= sh.args.len() {
         if local { return list_locals(mut sh) }
-        return list_declared(mut sh, on, print || on != 0, if sh.o.posix && (export_ || readonly_) { cmd } else { "" })
+        let was = without_temps(mut sh)
+        let st = list_declared(mut sh, on, print || on != 0, if sh.o.posix && (export_ || readonly_) { cmd } else { "" })
+        with_temps(mut sh, was)
+        return st
     }
     if print && !export_ && !readonly_ {
         let st: i32 = 0
@@ -1272,7 +1298,7 @@ priv fn declare_one(mut sh: Sh, i: u64, cmd: str, on: u32, off: u32, unexport: b
             }
             arr_set(mut sh, id, 0, x)
             touch_entry(mut sh, hidden)
-            sh.saves[hidden].var.flags = (sh.saves[hidden].var.flags & ~off) | (on & (F_EXPORT | F_RO | F_INT | F_LOWER | F_UPPER))
+            sh.saves[hidden].var.flags = (sh.saves[hidden].var.flags & ~off) | (on & (F_EXPORT | F_RO | F_INT | F_LOWER | F_UPPER | F_CAP))
             sh.env_old = true
             return !sh.aerr
         }
@@ -1441,10 +1467,14 @@ priv fn declare_value(mut sh: Sh, name: u32, cmd: str, asked: u32, off: u32, une
     touch(mut sh, id, true)
     let subscripted = eq > name_end && name_end < t.len()
     if (on & (F_ARR | F_ASSOC)) != 0 || (subscripted && has_value) || (node != NONE) { make_array(mut sh, id, (on & F_ASSOC) != 0 || (f & F_ASSOC) != 0, true) }
-    let bits = on & (F_INT | F_LOWER | F_UPPER | F_EXPORT)
+    // Two of them together are none.
+    let cases = on & (F_LOWER | F_UPPER | F_CAP)
+    if cases & (cases - std.num.min(cases, 1)) != 0 { on &= ~(F_LOWER | F_UPPER | F_CAP) }
+    let bits = on & (F_INT | F_LOWER | F_UPPER | F_CAP | F_EXPORT)
     sh.vars[id.to_u64()].flags = (sh.vars[id.to_u64()].flags & ~(off & ~F_ARR & ~F_ASSOC)) | bits | F_DECL
-    if (bits & F_LOWER) != 0 { sh.vars[id.to_u64()].flags &= ~F_UPPER }
-    if (bits & F_UPPER) != 0 { sh.vars[id.to_u64()].flags &= ~F_LOWER }
+    if (bits & F_LOWER) != 0 { sh.vars[id.to_u64()].flags &= ~(F_UPPER | F_CAP) }
+    if (bits & F_UPPER) != 0 { sh.vars[id.to_u64()].flags &= ~(F_LOWER | F_CAP) }
+    if (bits & F_CAP) != 0 { sh.vars[id.to_u64()].flags &= ~(F_LOWER | F_UPPER) }
     if unexport { sh.vars[id.to_u64()].flags &= ~F_EXPORT }
     if ((on | off) & F_EXPORT) != 0 || unexport { sh.env_old = true }
     if subscripted && has_value && (on & F_RO) != 0 {
@@ -1687,7 +1717,15 @@ priv fn let_(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     if v != 0 { 0 } else { 1 }
 }
 
-priv fn getopts(mut sh: Sh, am: u64) -> i32 needs { Sys } {
+priv fn getopts(mut sh: Sh, am_: u64) -> i32 needs { Sys } {
+    let am = am_
+    if am + 1 < sh.args.len() && arg(sh, am + 1).len() > 1 && arg(sh, am + 1)[0] == '-' {
+        if !std.bytes.eq(arg(sh, am + 1), b"--") {
+            let ch = arg(sh, am + 1)[1]
+            return usage(mut sh, "getopts", ch, "getopts optstring name [arg ...]")
+        }
+        am += 1
+    }
     if sh.args.len() < am + 3 { return usage(mut sh, "getopts", 0, "getopts optstring name [arg ...]") }
     let spec = bytes_of(arg(sh, am + 1))
     let var = bytes_of(arg(sh, am + 2))
@@ -1975,7 +2013,10 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     }
     if sh.jump == 0 { sh.status = now }
     // The RETURN trap has still seen the file's parameters.
-    if given {
+    if given && sh.pos_own && sh.depth == 0 {
+        // `set -- ..` in the file counts for whoever reads it too.
+        if own { for v in vals { sh.heap.drop(v) } }
+    } else if given {
         if sh.pos_own { for v in sh.pos { sh.heap.drop(v) } }
         sh.pos = move vals
         sh.pos_at = at

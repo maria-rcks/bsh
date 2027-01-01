@@ -364,8 +364,12 @@ pub fn print_into(mut sh: Sh, at: u64, mut o: std.bytes.Bytes) -> i32 needs { Sy
                 '(' => {
                     let e = std.bytes.find(b, i, b.len(), b")T")
                     if e >= b.len() {
-                        complain_at(mut sh, "printf", b"`(", "': invalid format character")
-                        return 1
+                        // It is written as it stands, and read on behind the bracket.
+                        let z = std.bytes.find_byte(b, i, b.len(), ')') + 1
+                        complain_at(mut sh, "printf", bytes_of(join_bytes(b"warning: `", if z < b.len() { b[z..z + 1] } else { b"\0"[..] })), "': invalid time format specification")
+                        o.push_str("%(")
+                        i += 1
+                        continue
                     }
                     let tf = bytes_of(b[i + 1..e])
                     if tf.len() == 0 { tf.push_str("%X") }

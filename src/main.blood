@@ -31,9 +31,8 @@ priv fn syntax_error(mut sh: Sh, p: Parse, s: [u8], what: str) needs { Sys } {
     let typed = sh.interactive && sh.source == 0 && what.len() == 0
     if !typed { head.push_str("line ") }
     let m = head.clone()
-    let open = s.len() > 0 && s[s.len() - 1] != '\n'
     if !typed {
-        m.push_u64((if p.err == PE_EOF { if open { p.line + 1 } else { p.line } } else { p.eline }).to_u64())
+        m.push_u64((if p.err == PE_EOF { last_line(p, s) } else { p.eline }).to_u64())
         m.push_str(": ")
     }
     match p.err {
@@ -147,7 +146,7 @@ priv fn token_text(mut m: std.bytes.Bytes, p: Parse, s: [u8]) {
     match p.tok {
         K_NL | K_EOF => m.push_str("newline"), K_AMP => m.push_byte('&'), K_ANDAND => m.push_str("&&"), K_SEMI => m.push_byte(';'), K_DSEMI => m.push_str(";;"), K_SEMIAMP => m.push_str(";&"), K_DSEMIAMP => m.push_str(";;&")
         K_BAR => m.push_byte('|'), K_BARBAR => m.push_str("||"), K_BARAMP => m.push_str("|&"), K_LP => m.push_byte('('), K_RP => m.push_byte(')')
-        _ => if p.from >= s.len() || s[p.from] == '\n' { m.push_str("newline") } else { m.push_bytes(s[p.from..p.pos]) }
+        _ => if p.from >= s.len() || s[p.from] == '\n' { m.push_str("newline") } else if control(s[p.from..p.pos], true) { quote_ansi(mut m, s[p.from..p.pos]) } else { m.push_bytes(s[p.from..p.pos]) }
     }
 }
 
@@ -292,6 +291,7 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
         }
         if p.err != 0 {
             let all = sh.texts[own].clone()
+            if p.open_docs.len() > 0 { warn_docs(mut sh, mut p) }
             syntax_error(mut sh, p, all, what)
             if p.soft && p.err == PE_TOKEN && sh.jump == 0 {
                 // bash goes on after the line with the mistake, but not in a subshell, and in POSIX mode not at all.
@@ -585,6 +585,7 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
             }
             if p.err != 0 {
                 let all = sh.texts[0].clone()
+                if p.open_docs.len() > 0 { warn_docs(mut sh, mut p) }
                 syntax_error(mut sh, p, all, "")
                 if p.soft && p.err == PE_TOKEN && !sh.o.posix && sh.jump == 0 {
                     // As in a file: the next line is as good as any.
@@ -928,7 +929,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
                     set_put(mut sh.o, v, on)
                 } else {
                     let m = sh.zero.clone()
-                    m.push_str(": -")
+                    m.push_str(if on { ": -" } else { ": +" })
                     m.push_byte(ch)
                     m.push_str(": invalid option\n")
                     err_text(mut sh, m)
@@ -938,6 +939,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
         }
         if sh.o.posix {
             sh.o.aliases = true
+            sh.o.inherit = true
             if sh.vars[V_POSIXLY.to_u64()].val.tag == TAG_UNSET { put(mut sh, V_POSIXLY, b"y", 0) }
         }
         // A shell with more rights than its caller, or with -p, takes none.

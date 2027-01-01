@@ -150,6 +150,7 @@ pub const F_UPPER: u32 = 16
 pub const F_REF: u32 = 32
 pub const F_ARR: u32 = 64
 pub const F_ASSOC: u32 = 128
+pub const F_CAP: u32 = 256 // declare -c: a capital and then small letters
 pub const F_DYN: u32 = 512 // worked out when read
 pub const F_HOOK: u32 = 1024 // setting it changes the shell
 pub const F_DECL: u32 = 2048 // declared, perhaps without a value
@@ -159,7 +160,7 @@ pub const F_FILLED: u32 = 8192 // an array that was given elements, perhaps none
 pub const F_TEMP: u32 = 16384 // set before a command, or a local that began as such a variable
 pub const F_STAY: u32 = 32768 // `x=1 f`, and f says `export x`: when the function ends, the value goes to the variable that was there before, and so on outwards
 pub const F_KEPT: u32 = 65536 // a local that has outlived its function in that way: after `unset` its name still counts as declared
-pub const F_SLOW: u32 = 0x6fe // anything that a plain assignment must look at
+pub const F_SLOW: u32 = 0x7fe // anything that a plain assignment must look at
 
 @derive(Copy)
 pub struct Var { flags: u32, arr: u32, mark: u32, depth: u32, val: Val }

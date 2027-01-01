@@ -98,7 +98,7 @@ pub fn note_refusal(mut sh: Sh, raw: i32) needs { Sys } {
     if !at_prompt(sh) { sh.refused = true }
 }
 
-priv fn control(b: [u8], utf8: bool) -> bool {
+pub fn control(b: [u8], utf8: bool) -> bool {
     let i: u64 = 0
     while i < b.len() {
         let ch = b[i]
@@ -315,6 +315,7 @@ pub fn attribute_letters(mut o: std.bytes.Bytes, f: u32) {
     if (f & F_EXPORT) != 0 { o.push_byte('x') }
     if (f & F_LOWER) != 0 { o.push_byte('l') }
     if (f & F_UPPER) != 0 { o.push_byte('u') }
+    if (f & F_CAP) != 0 { o.push_byte('c') }
 }
 
 /// A key so that it can be read back. `[@]` would be all of the array.
@@ -400,7 +401,7 @@ pub fn pairs_text(mut sh: Sh, id: u32) needs { Sys } {
 
 /// ${x@A}
 pub fn assign_text(mut sh: Sh, id: u32, v: [u8], set: bool) {
-    let f = sh.vars[id.to_u64()].flags & (F_INT | F_REF | F_RO | F_EXPORT | F_LOWER | F_UPPER | F_ARR | F_ASSOC)
+    let f = sh.vars[id.to_u64()].flags & (F_INT | F_REF | F_RO | F_EXPORT | F_LOWER | F_UPPER | F_CAP | F_ARR | F_ASSOC)
     if f != 0 {
         sh.tmp.push_str("declare -")
         attribute_letters(mut sh.tmp, f)

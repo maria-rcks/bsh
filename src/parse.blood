@@ -106,6 +106,7 @@ pub struct Parse {
     open_sub: bool = false // $( doesn't
     doc_texts: Vec<(u64, u64, u64)> // those of the last line that had any: where they were announced, and their text
     funcs: Vec<(u32, u64, u64)> // functions on the line that is being read, and their text
+    past_end: bool = false // a last line without an end is counted already
     open_docs: Vec<(std.bytes.Bytes, u32, u32)> // here-documents without an end: the delimiter, and their first and last line
     wf: u32 = 0
     rop: u32 = 0
@@ -142,6 +143,9 @@ priv fn fail_at(mut p: Parse, why: u32) -> u32 {
     }
     NONE
 }
+
+/// The line that bash names when the text is over: the one after the last, whether that has an end or not.
+pub fn last_line(p: Parse, s: [u8]) -> u32 { p.line + (if !p.past_end && p.end > 0 && p.end == s.len() && s[p.end - 1] != '\n' { 1 } else { 0 }) }
 
 priv fn sub_ran_out(mut c: Code, mut p: Parse) -> u32 {
     let want = c.bad_sub
@@ -632,7 +636,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         if peek(mut c, mut p, s) != K_RP {
             let _ = if p.tok == K_EOF {
                 p.open_sub = true
-                ran_out(mut p, ')', line)
+                ran_out(mut p, ')', last_line(p, s))
             } else { unexpected(mut p) }
         }
     }
@@ -640,7 +644,7 @@ priv fn nested(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         p.open_sub = true
         p.err = PE_MATCH
         p.want = ')'
-        p.eline = line
+        p.eline = last_line(p, s)
     }
     if p.err != 0 && p.err != PE_MATCH && p.err != PE_MORE { p.in_sub = true }
     p.have = false
@@ -730,7 +734,13 @@ pub fn ansi_text(mut out: std.bytes.Bytes, s: [u8], from: u64, end: u64, quote: 
             'n' => out.push_byte('\n'), 't' => out.push_byte('\t'), 'r' => out.push_byte('\r'), 'a' => out.push_byte(7), 'b' => out.push_byte(8),
             'f' => out.push_byte(12), 'v' => out.push_byte(11), 'e' => out.push_byte(27), 'E' => out.push_byte(27), '\\' => out.push_byte('\\'),
             '\'' => out.push_byte('\''), '"' => out.push_byte('"'), '?' => out.push_byte('?'),
-            'x' => {
+            'x' => if quote && i < end && s[i] == '{' {
+                // As many digits as there are, of which the last two count. Without any it is a NUL, where the text ends.
+                let (v, n) = hex(s, i + 1, end, 32)
+                out.push_byte((v & 0xff).to_u8())
+                i += n + 1
+                if i < end && s[i] == '}' { i += 1 }
+            } else {
                 let (v, n) = hex(s, i, end, 2)
                 if n == 0 { out.push_str("\\x") } else { out.push_byte(v.to_u8()) }
                 i += n
@@ -744,7 +754,8 @@ pub fn ansi_text(mut out: std.bytes.Bytes, s: [u8], from: u64, end: u64, quote: 
                 i += n
             }
             'c' => if quote && i < end && s[i] == '\'' { out.push_str("\\c") } else if i < end {
-                out.push_byte(s[i] & 0x1f)
+                out.push_byte(if s[i] == '?' { 127 } else { s[i] & 0x1f })
+                if quote && s[i] == '\\' && i + 1 < end && s[i + 1] == '\\' { i += 1 }
                 i += 1
             }
             _ => if d >= '0' && d <= '7' {
@@ -1067,6 +1078,9 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
         } else if ch == ',' {
             op = if e == ',' { O_LOWA } else { O_LOW }
             i += if e == ',' { 2 } else { 1 }
+        } else if ch == '~' {
+            op = if e == '~' { O_TURNA } else { O_TURN }
+            i += if e == '~' { 2 } else { 1 }
         } else if ch == ':' {
             op = O_CUT
             let close = brace_end(s, start + 1, p.end)
@@ -1098,7 +1112,7 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
             }
         } else { bad = true }
         // Of $# and its like there is nothing to change the case of.
-        if kind == K_SPEC && op >= O_UP && op <= O_LOWA && which != '@' && which != '*' { bad = true }
+        if kind == K_SPEC && is_case(op) && which != '@' && which != '*' { bad = true }
         if !bad && op != O_CUT && op != O_AT && op != O_BADAT {
             p.pos = i
             p.wf = 0
@@ -1113,9 +1127,12 @@ priv fn param(mut c: Code, mut p: Parse, s: [u8], q: u32, in_dq: bool) {
                 if s[p.pos] == '/' {
                     p.pos += 1
                     p.wf = 0
+                    let from = p.pos
                     parts(mut c, mut p, s, if in_dq { M_BRACE } else { M_BRACE }, false)
                     if p.err != 0 { return }
-                    w2 = finish(mut c, mark, p.wf)
+                    // An & counts only outside of quotes, so the pieces may not become one.
+                    let mixed = std.bytes.find_byte(s, from, p.pos, '&') < p.pos && (std.bytes.find_byte(s, from, p.pos, '\\') < p.pos || std.bytes.find_byte(s, from, p.pos, '"') < p.pos || std.bytes.find_byte(s, from, p.pos, '\'') < p.pos)
+                    w2 = finish(mut c, mark, if mixed { p.wf | WF_GLOB } else { p.wf })
                 }
             }
             p.assign = assign
@@ -1637,9 +1654,34 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         let _ = array_list(mut c, mut p, s)
         return c.put4(A_SET | flags | AF_INTO, id, sub, NONE)
     }
-    if p.pos < p.end && s[p.pos] == '(' {
-        p.pos += 1
+    let z = past_joins(s, p.pos, p.end)
+    if z < p.end && s[z] == '(' {
+        p.line += count_lines(s, p.pos, z)
+        p.pos = z + 1
+        let first = p.line
+        let kids = c.kids.len()
         let v = array_list(mut c, mut p, s)
+        if p.err == PE_BEHIND {
+            // `x=(a b)c` is no list but the text "(a b)c".
+            p.err = 0
+            c.kids.truncate(kids)
+            p.pos = z + 1
+            p.line = first
+            p.have = false
+            p.extra.clear()
+            let t = list_text(mut c, mut p, s)
+            if p.err != 0 { return 0 }
+            let q = Parse.new(0, t.len(), first)
+            as_word_of(mut q, p)
+            let w = text_word(mut c, mut q, t, M_WORD)
+            if q.err != 0 {
+                p.err = PE_REFUSE
+                p.why = "text right behind name=( )"
+                p.eline = first
+                return 0
+            }
+            return c.put4(A_SET | flags, id, sub, w)
+        }
         return c.put4(A_SET | flags | AF_LIST, id, NONE, v)
     }
     let mark = c.kids.len()
@@ -1655,6 +1697,76 @@ priv fn assignment(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     let v = finish(mut c, mark, p.wf & ~WF_GLOB)
     p.wf = wf
     c.put4(A_SET | flags, id, sub, v)
+}
+
+priv const PE_BEHIND: u32 = 10 // text right behind name=( ), only between `array_list` and who called it
+
+priv fn as_word_of(mut q: Parse, p: Parse) {
+    q.last = true
+    q.other = true
+    q.extglob = p.extglob
+    q.posix = p.posix
+    q.brace = p.brace
+}
+
+/// What stands in name=( ), and right behind it, as the text of one word: one blank between two elements, and everything
+/// that would end a word behind a backslash. The cursor is after the parenthesis.
+priv fn list_text(mut c: Code, mut p: Parse, s: [u8]) -> std.bytes.Bytes {
+    let t = bytes_of(b"\\(")
+    let line = p.line
+    let docs = p.docs.len()
+    let assign = p.assign
+    p.assign = false
+    p.in_list = true
+    let some = false
+    while true {
+        p.have = false
+        let k = peek(mut c, mut p, s)
+        if p.err != 0 { return t }
+        if k == K_NL { continue() }
+        if k == K_RP { break }
+        if k == K_EOF {
+            let _ = ran_out(mut p, ')', line)
+            return t
+        }
+        if k != K_WORD {
+            let _ = unexpected(mut p)
+            return t
+        }
+        if some { t.push_str("\\ ") }
+        some = true
+        t.push_bytes(s[p.from..p.pos])
+        p.extra.clear()
+    }
+    t.push_str("\\)")
+    p.have = false
+    p.in_list = false
+    if p.pos < p.end && !word_ends(s, p.pos, p.end) && s[p.pos] != '(' {
+        if peek(mut c, mut p, s) != K_WORD || p.err != 0 {
+            let _ = unexpected(mut p)
+            return t
+        }
+        t.push_bytes(s[p.from..p.pos])
+        p.extra.clear()
+        p.have = false
+    }
+    p.assign = assign
+    if p.docs.len() > docs {
+        p.why = "a here-document in name=( ) as text"
+        let _ = fail_at(mut p, PE_REFUSE)
+    }
+    t
+}
+
+/// `eval` and `let` take `name=( )` as text.
+priv fn takes_lists(b: u32) -> bool { b == B_EVAL || b == B_LET }
+
+/// Whether the word is `name=` or `name+=` and a list begins right behind it.
+priv fn begins_list(s: [u8], from: u64, to: u64, end: u64) -> bool {
+    if to >= end || s[to] != '(' || to < from + 2 || s[to - 1] != '=' || !is_name_start(s[from]) { return false }
+    let i = from
+    while i < to && is_name_char(s[i]) { i += 1 }
+    i == to - 1 || i == to - 2 && s[i] == '+' || s[i] == '[' && s[to - 2] == ']'
 }
 
 /// The elements of name=( ), with the cursor after the parenthesis.
@@ -1727,8 +1839,7 @@ priv fn array_list(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     p.assign = assign
     p.in_list = false
     if p.pos < p.end && !is_blank(s[p.pos]) && std.bytes.find_byte(b"\n;&|()<>", 0, 8, s[p.pos]) == 8 && !(s[p.pos] == '`' && p.other) {
-        p.err = PE_REFUSE
-        p.why = "text right behind name=( )"
+        p.err = PE_BEHIND
         p.eline = p.line
         return NONE
     }
@@ -1762,6 +1873,11 @@ priv fn with_docs(mut c: Code, p: Parse, s: [u8], node: u32, from: u64, to: u64)
 priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
     let docs = std.mem.replace(mut p.docs, [])
     p.doc_texts.clear()
+    if docs.len() > 0 && p.pos == p.end && p.last && last_line(p, s) > p.line {
+        // The line that announces them is the last one and has no end.
+        p.line += 1
+        p.past_end = true
+    }
     for d in docs {
         let body = std.bytes.Bytes.new()
         let first = p.line
@@ -1783,6 +1899,7 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
                 whole = p.pos
                 p.pos = if nl < p.end { nl + 1 } else { nl }
                 p.line += 1
+                if nl == p.end { p.past_end = true }
                 break
             }
             if p.printed && s[a..nl].starts_with(d.delim) {
@@ -1811,6 +1928,7 @@ priv fn read_docs(mut c: Code, mut p: Parse, s: [u8]) {
             // A last line without an end gets one.
             if b < p.end || b > a { body.push_byte('\n') }
             p.line += 1
+            if b >= p.end { p.past_end = true }
             p.pos = if b < p.end { b + 1 } else { b }
         }
         if !done && !p.last {
@@ -1877,6 +1995,16 @@ priv fn plain_name(mut c: Code, w: u32) -> u32 {
     c.intern_text(c.at(w + 1), c.at(w + 2))
 }
 
+/// The name of a function with braces in it, which mean nothing there.
+priv fn raw_name(mut c: Code, s: [u8], from: u64, to: u64) -> u32 {
+    let i = from
+    while i < to && CLS[s[i].to_u64()] != 1 {
+        if std.bytes.find_byte(b"$`\"'\\", 0, 5, s[i]) < 5 { return NONE }
+        i += 1
+    }
+    if i == from { NONE } else { c.intern(s[from..i]) }
+}
+
 /// The reserved word that waits at the cursor, or NONE.
 priv fn reserved(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
     if peek(mut c, mut p, s) != K_WORD || p.err != 0 { return NONE }
@@ -1891,7 +2019,8 @@ priv fn which_reserved(c: Code, mut p: Parse) -> u32 {
     if (c.at(p.word) & 0xff) != W_LIT || (c.at(p.word) >> 8 & WF_QUOTED) != 0 || c.at(p.word + 2) == 0 || c.at(p.word + 2) > 8 { return NONE }
     let id = c.find(c.lit(c.at(p.word + 1), c.at(p.word + 2)))
     p.found = if c.at(p.word) == W_LIT { id } else { NONE }
-    if id < RW_COUNT { id } else { NONE }
+    // An alias comes first, also one that is called `if`.
+    if id < RW_COUNT && !(p.aliases && !p.from_alias && p.found != NONE && c.names[id.to_u64()].alias != NONE) { id } else { NONE }
 }
 
 priv fn expect(mut c: Code, mut p: Parse, s: [u8], w: u32) {
@@ -2064,7 +2193,7 @@ priv fn stages(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         p.assign = true
         let k = peek(mut c, mut p, s)
         p.assign = false
-        if p.err == 0 && (k == K_NL || k == K_SEMI || k == K_EOF || k == K_RP) { return c.put2(C_NOT, c.put2(C_LIST, 0)) }
+        if p.err == 0 && (k == K_NL || k == K_SEMI || k == K_EOF) { return c.put2(C_NOT, c.put2(C_LIST, 0)) }
         let a = pipeline(mut c, mut p, s)
         if p.err != 0 { return NONE }
         // `! ! cmd` is cmd, also for `set -e` and the ERR trap.
@@ -2087,7 +2216,7 @@ priv fn stages(mut c: Code, mut p: Parse, s: [u8]) -> u32 {
         let k = peek(mut c, mut p, s)
         if p.err != 0 { return NONE }
         p.assign = false
-        if k == K_NL || k == K_SEMI || k == K_EOF || k == K_RP { return c.put2(C_TIME | flags | (if p.posix { 0x200 } else { 0 }), NONE) }
+        if k == K_NL || k == K_SEMI || k == K_EOF { return c.put2(C_TIME | flags | (if p.posix { 0x200 } else { 0 }), NONE) }
         let a = pipeline(mut c, mut p, s)
         if p.err != 0 { return NONE }
         return c.put2(C_TIME | flags, a)
@@ -2217,6 +2346,11 @@ priv fn delimiter(t: [u8]) -> (std.bytes.Bytes, bool) {
     let q: u8 = 0
     while i < t.len() {
         let ch = t[i]
+        if ch == '\\' && q != '\'' && i + 1 < t.len() && t[i + 1] == '\n' {
+            // It only joins the two lines.
+            i += 2
+            continue()
+        }
         if q == 0 && (ch == '\'' || ch == '"') {
             q = ch
             quoted = true
@@ -2356,7 +2490,9 @@ priv fn compound(mut c: Code, mut p: Parse, s: [u8], r: u32, line: u32) -> u32 {
             let from = p.from
             p.have = false
             if peek(mut c, mut p, s) != K_WORD || p.err != 0 { return unexpected(mut p) }
-            let id = plain_name(mut c, p.word)
+            let id = if p.extra.len() > 0 { NONE } else { plain_name(mut c, p.word) }
+            if id == NONE { id = raw_name(mut c, s, p.from, p.pos) }
+            p.extra.clear()
             if id == NONE { return unexpected(mut p) }
             p.have = false
             while p.pos < p.end && is_blank(s[p.pos]) { p.pos += 1 }
@@ -2690,6 +2826,26 @@ priv fn simple_since(mut c: Code, mut p: Parse, s: [u8], line: u32, words: u64, 
             continue()
         }
         if k != K_WORD { break }
+        if name != NONE && takes_lists(c.names[name.to_u64()].builtin) && c.words.len() > words && c.redirs.len() == late && begins_list(s, p.from, p.pos, p.end) {
+            let t = bytes_of(s[p.from..p.pos])
+            let first = p.line
+            let begin = p.from
+            p.pos += 1
+            p.extra.clear()
+            t.push_bytes(list_text(mut c, mut p, s))
+            if p.err != 0 { return NONE }
+            let q = Parse.new(0, t.len(), first)
+            as_word_of(mut q, p)
+            if peek(mut c, mut q, t) != K_WORD || q.err != 0 || q.pos != t.len() {
+                p.why = "such a list as text"
+                return fail_at(mut p, PE_REFUSE)
+            }
+            if p.keep { c.raw.push((q.word, begin.to_u32(), p.pos.to_u32())) }
+            c.words.push(q.word)
+            for i in 0..q.extra.len() { c.words.push(q.extra[i]) }
+            p.have = false
+            continue()
+        }
         c.words.push(p.word)
         p.have = false
         if c.words.len() == words + 1 {
@@ -2705,6 +2861,7 @@ priv fn simple_since(mut c: Code, mut p: Parse, s: [u8], line: u32, words: u64, 
                     p.pos = j + 1
                     if peek(mut c, mut p, s) != K_RP || p.err != 0 { return unexpected(mut p) }
                     p.have = false
+                    if name == NONE { name = raw_name(mut c, s, from, p.from) }
                     if name == NONE {
                         p.why = "a function whose name holds an expansion"
                         return fail_at(mut p, PE_REFUSE)

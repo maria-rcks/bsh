@@ -3075,10 +3075,18 @@ priv fn list_words(mut sh: Sh, list: u32, assoc: bool, mut keyed: Vec<u32>) -> b
         let k = sh.c.at(list + 2 + 2 * i)
         let w = sh.c.at(list + 3 + 2 * i)
         if k == NONE {
-            let was = sh.o.noglob
-            if assoc { sh.o.noglob = true }
-            fields(mut sh, w)
-            sh.o.noglob = was
+            let kind = sh.c.at(w) & 0xff
+            if assoc && (kind == W_LIT || kind == W_PARTS) {
+                // A key or a value, whatever comes out of it. `"$@"` is one too.
+                let at = sh.tmp.len()
+                expand_text(mut sh, w)
+                sh.args.push(Span { at, len: sh.tmp.len() - at })
+            } else {
+                let was = sh.o.noglob
+                if assoc { sh.o.noglob = true }
+                fields(mut sh, w)
+                sh.o.noglob = was
+            }
         } else {
             if !assoc && k < SUB_JOIN && (sh.c.at(k) & 0x2ff) == (S_SUB | 0x200) {
                 sh.args.truncate(am)
@@ -3210,8 +3218,10 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         let k = keyed[i - am]
         if assoc && k == NONE && keyed[0] != NONE {
             let m = bytes_of(sh.c.name(id))
-            m.push_str(": ")
+            // `declare` shows the word in quotes.
+            m.push_str(if ahead { ": '" } else { ": " })
             m.push_bytes(sh.tmp.view_of()[s.at..s.at + s.len])
+            m.push_str(if ahead { "'" } else { "" })
             m.push_str(": must use subscript when assigning associative array")
             complain(mut sh, m)
             end_if_strict(mut sh)
@@ -3220,6 +3230,12 @@ pub fn assign_list(mut sh: Sh, name: u32, list: u32, add: bool) -> bool needs { 
         }
         if assoc && k == NONE {
             // key value key value
+            if s.len == 0 {
+                complain(mut sh, b"'': bad array subscript")
+                end_if_strict(mut sh)
+                i += 2
+                continue
+            }
             let key = sh.heap.make(sh.tmp.view_of()[s.at..s.at + s.len])
             let v = EMPTY
             if i + 1 < sh.args.len() {
@@ -3950,7 +3966,7 @@ priv fn keep_assigned(mut sh: Sh, mark: u64, out: bool) needs { Sys } {
                 sh.vars[k].flags |= F_TEMP
             } else if (s.var.flags & F_LOCAL) == 0 && (had & F_DECL) != 0 && sh.depth > 0 { sh.vars[k].flags |= F_KEPT }
             sh.vars[k].depth = s.var.depth
-            let shape = s.var.flags & (F_INT | F_LOWER | F_UPPER)
+            let shape = s.var.flags & (F_INT | F_LOWER | F_UPPER | F_CAP)
             if shape != 0 {
                 sh.vars[k].flags |= shape
                 // A local one takes a text such as 1c, which is no number, as it is.

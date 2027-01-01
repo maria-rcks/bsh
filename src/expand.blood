@@ -187,7 +187,7 @@ priv fn empty_arr(mut sh: Sh) -> u32 {
 /// Appends a list the way `$@` (all) or `$*` (join) is written out. `n` is the parameter node whose operator applies to
 /// every element, or NONE.
 priv fn push_list(mut sh: Sh, l: List, all: bool, quoted: bool, f: Fx, n: u32) needs { Sys } {
-    if n != NONE && l.n > 1 && sh.c.at(n + 4) >= O_PRE && sh.c.at(n + 4) <= O_LOWA && sh.c.at(n + 4) != O_CUT && sh.c.at(n + 5) != NONE {
+    if n != NONE && l.n > 1 && sh.c.at(n + 4) >= O_PRE && (sh.c.at(n + 4) <= O_LOWA || is_case(sh.c.at(n + 4))) && sh.c.at(n + 4) != O_CUT && sh.c.at(n + 5) != NONE {
         // The pattern is worked out once for all elements.
         let e = sh.tmp.len()
         let op = sh.c.at(n + 4)
@@ -1200,7 +1200,7 @@ priv fn apply_op(mut sh: Sh, n: u32, s: u64, l: List, i: u64) needs { Sys } {
         replace(mut sh, n, s)
         return
     }
-    if op >= O_UP && op <= O_LOWA {
+    if is_case(op) {
         let e = sh.tmp.len()
         if sh.once_n == n { sh.tmp.push_bytes(sh.once) } else { expand_pattern(mut sh, w) }
         if sh.jump != 0 { return }
@@ -1208,16 +1208,25 @@ priv fn apply_op(mut sh: Sh, n: u32, s: u64, l: List, i: u64) needs { Sys } {
         let v = bytes_of(sh.tmp.view_of()[s..e])
         let p = bytes_of(sh.tmp.view_of()[e..])
         sh.tmp.truncate(s)
-        let up = op <= O_UPA
-        let every = op == O_UPA || op == O_LOWA
-        if p.len() == 0 {
+        let up = op == O_UP || op == O_UPA
+        let turn = op == O_TURN || op == O_TURNA
+        let every = op == O_UPA || op == O_LOWA || op == O_TURNA
+        if p.len() == 0 && !turn {
             change_case(mut sh.tmp, v, up, every)
             return
         }
         let k: u64 = 0
         while k < v.len() {
             let len = char_len(v, k, sh.utf8)
-            if (every || k == 0) && matches(p, v.view_of()[k..k + len], m) { change_case(mut sh.tmp, v.view_of()[k..k + len], up, true) } else { sh.tmp.push_bytes(v.view_of()[k..k + len]) }
+            if (every || k == 0) && (p.len() == 0 || matches(p, v.view_of()[k..k + len], m)) {
+                let at = sh.tmp.len()
+                change_case(mut sh.tmp, v.view_of()[k..k + len], up || turn, true)
+                if turn && std.bytes.eq(sh.tmp.view_of()[at..], v.view_of()[k..k + len]) {
+                    // It was a capital.
+                    sh.tmp.truncate(at)
+                    change_case(mut sh.tmp, v.view_of()[k..k + len], false, true)
+                }
+            } else { sh.tmp.push_bytes(v.view_of()[k..k + len]) }
             k += len
         }
         return
@@ -1293,8 +1302,8 @@ priv fn replace_parts(mut sh: Sh, n: u32) -> (u64, bool, u32) needs { Sys } {
             if m == MK_NULL { } else if ch == '&' && m != MK_QUOTED && sh.o.patsub {
                 o.push_byte(0)
                 amp = true
-            } else if ch == '\\' && m == MK_EXP && sh.o.patsub && i + 1 < sh.tmp.len() && sh.tmp.byte(i + 1) == '&' {
-                o.push_byte('&')
+            } else if ch == '\\' && m == MK_EXP && sh.o.patsub && i + 1 < sh.tmp.len() && (sh.tmp.byte(i + 1) == '&' || sh.tmp.byte(i + 1) == '\\') {
+                o.push_byte(sh.tmp.byte(i + 1))
                 i += 1
             } else { o.push_byte(ch) }
             i += 1

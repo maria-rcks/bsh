@@ -88,6 +88,10 @@ pub const O_LOWA: u32 = 17
 pub const O_AT: u32 = 18
 pub const O_BAD: u32 = 19
 pub const O_BADAT: u32 = 20 // ${x@Z}: an error only when x is set
+pub const O_TURN: u32 = 21 // ${x~}
+pub const O_TURNA: u32 = 22
+
+pub fn is_case(op: u32) -> bool { op >= O_UP && op <= O_LOWA || op == O_TURN || op == O_TURNA }
 
 // Assignments: name, subscript, value. The value is a word or an A_LIST
 pub const A_SET: u32 = 1

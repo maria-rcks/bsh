@@ -200,10 +200,10 @@ priv fn stay(mut sh: Sh, s: Save, mut keep: Vec<Save>) needs { Sys } {
         if n.arr != NONE { n.arr = arr_clone(mut sh, n.arr) }
         n.mark = sh.virt
     }
-    let more = (v.flags & (F_EXPORT | F_RO | F_INT | F_LOWER | F_UPPER | F_KEPT)) | (if (n.flags & F_TEMP) != 0 { 0 } else { F_DECL }) | (if (n.flags & F_LOCAL) != 0 { F_STAY | F_TEMP | (if (n.flags & F_TEMP) != 0 { 0 } else { F_KEPT }) } else { 0 })
+    let more = (v.flags & (F_EXPORT | F_RO | F_INT | F_LOWER | F_UPPER | F_CAP | F_KEPT)) | (if (n.flags & F_TEMP) != 0 { 0 } else { F_DECL }) | (if (n.flags & F_LOCAL) != 0 { F_STAY | F_TEMP | (if (n.flags & F_TEMP) != 0 { 0 } else { F_KEPT }) } else { 0 })
     if v.arr != NONE || (v.flags & F_REF) != 0 {
         drop_var(mut sh, n)
-        sh.vars[k].flags = (v.flags & ~(F_TEMP | F_LOCAL | F_STAY)) | (n.flags & (F_TEMP | F_LOCAL | F_INT | F_LOWER | F_UPPER)) | more
+        sh.vars[k].flags = (v.flags & ~(F_TEMP | F_LOCAL | F_STAY)) | (n.flags & (F_TEMP | F_LOCAL | F_INT | F_LOWER | F_UPPER | F_CAP)) | more
         sh.vars[k].depth = n.depth
         sh.vars[k].mark = n.mark
     } else {
@@ -532,9 +532,14 @@ pub fn shaped(mut sh: Sh, f: u32, v: Val) -> Val needs { Sys } {
         if sh.aerr { sh.far = true }
         return Val { tag: TAG_INT, len: 0, x: n }
     }
-    if (f & (F_LOWER | F_UPPER)) != 0 && v.tag >= TAG_BIG {
+    if (f & (F_LOWER | F_UPPER | F_CAP)) != 0 && v.tag >= TAG_BIG {
         let b = std.bytes.Bytes.new()
         change_case(mut b, sh.heap.view(v), (f & F_UPPER) != 0, true)
+        if (f & F_CAP) != 0 {
+            let t = b.clone()
+            b.clear()
+            change_case(mut b, t, true, false)
+        }
         sh.heap.drop(v)
         return sh.heap.make(b)
     }
