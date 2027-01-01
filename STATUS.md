@@ -2,6 +2,16 @@
 
 bsh runs scripts: `bsh file`, `bsh -c text`, `bsh < file`. `bsh -i` or `bsh` at a terminal shows a prompt with job control (Ctrl+C, Ctrl+Z, `fg`, `bg`, `jobs`, `%1`), history (`$HISTFILE`, `!!` and its relatives) the usual keys of readline's emacs mode, Ctrl+R included, and completion with Tab: commands, files, variables, users, and what `complete` defines. The package bash-completion works. `~/.inputrc` and vi mode are missing. The editor needs a terminal; with `TERM=dumb` or `--noediting` lines are read as the terminal gives them. The history is written when the shell ends, also by SIGHUP; `PROMPT_COMMAND='history -a'` writes every line at once. The file only grows, `$HISTFILESIZE` is ignored. It is young: don't trust it with a machine you need.
 
+## Versions that ran commands out of data
+
+Whoever can set an environment variable, or the key of an array, must not be able to run a command with it. These versions let them:
+
+| What | Versions | Fixed on |
+|---|---|---|
+| A function in the environment, `BASH_FUNC_g%%=() { ..; }; command`. The command ran when the shell started, also with `-p`, and also when it stood in the name | all from `9b4ea1c` (December 23, 2026) to `9a2a82f` | January 1, 2027 |
+
+Since then such a variable can only define one function with exactly its own name. If anything else stands in it, on the same line or a later one, bsh runs nothing, drops it and says so. bash 5.2 takes the function when the rest stands on a new line, and ignores the rest. A shell started with `-p`, or with more rights than its caller, takes no functions, as in bash. 282 variables and names were compared with bash 5.2.37.
+
 ## Known faults
 
 The shell now stops a command list when `set -n` takes effect. A subshell restores the working directory before its caller continues, and a script that takes a descriptor the shell was using no longer takes over its output. Functions can hide a caller's read-only variable and restore shell options with `local -`.
