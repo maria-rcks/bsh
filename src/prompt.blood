@@ -8,6 +8,8 @@ pub enum Typed { Line, End, Cut }
 /// Expands the text of PS1, PS2 or ${x@P}: first its backslashes, then what `$` stands for.
 pub fn prompt_expand(mut sh: Sh, v: [u8]) -> std.bytes.Bytes needs { Sys } {
     let o = std.bytes.Bytes.new()
+    // Without `promptvars` a `$` is only a character.
+    let vars = if shopt_index(b"promptvars") is .Some(k) { shopt_get(sh, k) } else { true }
     let i: u64 = 0
     while i < v.len() {
         if v[i] != '\\' || i + 1 >= v.len() {
@@ -18,27 +20,27 @@ pub fn prompt_expand(mut sh: Sh, v: [u8]) -> std.bytes.Bytes needs { Sys } {
         i += 1
         let ch = v[i]
         match ch {
-            'n' => o.push_byte('\n'), 'r' => o.push_byte('\r'), 'a' => o.push_byte(7), 'e' => o.push_byte(27), '\\' => o.push_str("\\\\"), '[' | ']' => {}
-            '$' => if Sys.sc0(SYS_GETEUID) == 0 { o.push_byte('#') } else { o.push_str("\\$$") }
+            'n' => o.push_byte('\n'), 'r' => o.push_byte('\r'), 'a' => o.push_byte(7), 'e' => o.push_byte(27), '\\' => put_plain(mut o, b"\\", vars), '[' | ']' => {}
+            '$' => if Sys.sc0(SYS_GETEUID) == 0 { o.push_byte('#') } else { put_plain(mut o, b"$", vars) }
             's' => {
                 let at = if std.bytes.rfind_byte(sh.zero, '/') is .Some(x) { x + 1 } else { 0 }
-                o.push_bytes(sh.zero.view_of()[at..])
+                put_shown(mut o, sh.zero.view_of()[at..], vars)
             }
             'v' => o.push_str("5.2"), 'V' => o.push_str("5.2.21")
             'u' => {
                 let b = std.bytes.Bytes.zeroed(256)
                 let n = get_user(b"\0", mut b.slice_mut(0, 256), 1)
-                if n >= 0 { o.push_bytes(b.view_of()[0..n.to_u64()]) } else { o.push_str("I have no name!") }
+                if n >= 0 { put_shown(mut o, b.view_of()[0..n.to_u64()], vars) } else { o.push_str("I have no name!") }
             }
             'h' | 'H' => {
                 let host = std.bytes.Bytes.new()
                 push_val(mut host, sh.heap, sh.vars[V_HOSTNAME.to_u64()].val)
                 let end = if ch == 'h' { std.bytes.find_byte(host, 0, host.len(), '.') } else { host.len() }
-                o.push_bytes(host.view_of()[0..end])
+                put_shown(mut o, host.view_of()[0..end], vars)
             }
             'w' | 'W' => {
                 let d = home_short(sh)
-                if ch == 'W' && !(d.len() == 1) && std.bytes.rfind_byte(d, '/') is .Some(at) { o.push_bytes(d.view_of()[at + 1..]) } else { o.push_bytes(d) }
+                if ch == 'W' && !(d.len() == 1) && std.bytes.rfind_byte(d, '/') is .Some(at) { put_shown(mut o, d.view_of()[at + 1..], vars) } else { put_shown(mut o, if ch == 'w' { trimmed(sh, d) } else { d.clone() }, vars) }
             }
             't' | 'T' | '@' | 'A' | 'd' | 'D' => {
                 let f = std.bytes.Bytes.new()
@@ -52,7 +54,7 @@ pub fn prompt_expand(mut sh: Sh, v: [u8]) -> std.bytes.Bytes needs { Sys } {
                 let b = std.bytes.Bytes.zeroed(256)
                 use_tz(mut sh)
                 let n = fmt_time(mut b.slice_mut(0, 256), f.view_of(), now_us() / 1000000)
-                o.push_bytes(b.view_of()[0..n.to_u64()])
+                put_plain(mut o, b.view_of()[0..n.to_u64()], vars)
             }
             'j' => {
                 let n: u64 = 0
@@ -77,12 +79,45 @@ pub fn prompt_expand(mut sh: Sh, v: [u8]) -> std.bytes.Bytes needs { Sys } {
         }
         i += 1
     }
+    if !vars { return o }
     let r = std.bytes.Bytes.new()
     let status = sh.status
     let subst = sh.subst_status
     prompt_words(mut sh, o, mut r)
     sh.status = status
     sh.subst_status = subst
+    r
+}
+
+/// Puts a text into a prompt whose `$` and backquotes are still to be expanded, so that it stays what it is. A folder may
+/// be called `$(cmd)`, and its name must not run.
+priv fn put_plain(mut o: std.bytes.Bytes, t: [u8], vars: bool) {
+    for ch in t {
+        if vars && (ch == '$' || ch == '`' || ch == '\\') { o.push_byte('\\') }
+        o.push_byte(ch)
+    }
+}
+
+/// The same for a name that comes from outside. Its control characters are written out: the terminal would obey them.
+priv fn put_shown(mut o: std.bytes.Bytes, t: [u8], vars: bool) { put_plain(mut o, visible(t), vars) }
+
+/// A folder with only the last $PROMPT_DIRTRIM parts of it, if that makes it shorter.
+priv fn trimmed(sh: Sh, d: std.bytes.Bytes) -> std.bytes.Bytes {
+    let id = sh.c.find(b"PROMPT_DIRTRIM")
+    if id == NONE || id.to_u64() >= sh.vars.len() { return d.clone() }
+    let b = std.bytes.Bytes.new()
+    push_val(mut b, sh.heap, sh.vars[id.to_u64()].val)
+    let n = plain_int(b) ?? 0
+    let from: u64 = if d.len() > 1 && d.byte(0) == '~' && d.byte(1) == '/' { 2 } else { 0 }
+    let to = d.len()
+    while n > 0 && to > from {
+        to -= 1
+        if d.byte(to) == '/' { n -= 1 }
+    }
+    if n > 0 || to <= from + 3 { return d.clone() }
+    let r = bytes_of(d.view_of()[0..from])
+    r.push_str("...")
+    r.push_bytes(d.view_of()[to..])
     r
 }
 
