@@ -610,6 +610,7 @@ pub fn hook(mut sh: Sh, id: u32) needs { Sys } {
         sh.zero.clear()
         push_val(mut sh.zero, sh.heap, v)
     } else if id == V_GLOBIGNORE {
+        sh.hides = true
         // A list switches `dotglob` on, and only `unset` switches it off again.
         let v = sh.vars[id.to_u64()].val
         if v.tag >= TAG_BIG || v.tag == TAG_INT { sh.o.dotglob = true } else if v.tag == TAG_UNSET { sh.o.dotglob = false }

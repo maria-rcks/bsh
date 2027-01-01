@@ -91,6 +91,15 @@ priv fn switch(mut sh: Sh, x: u64, on: bool) -> bool needs { Sys } {
         set_posix(mut sh, on)
         return true
     }
+    if x == 23 && !on && sh.o.privileged && (Sys.sc0(SYS_GETUID) != Sys.sc0(SYS_GETEUID) || Sys.sc0(SYS_GETGID) != Sys.sc0(SYS_GETEGID)) {
+        // Only a process of its own can give up rights without the shell around it.
+        if !go_real(mut sh) { return false }
+        if !own_rights(mut sh) {
+            sh.status = 1
+            sh.jump = J_EXIT
+            return false
+        }
+    }
     if x != 12 {
         set_put(mut sh.o, x, on)
         return true
@@ -100,6 +109,23 @@ priv fn switch(mut sh: Sh, x: u64, on: bool) -> bool needs { Sys } {
         sh.o.monitor = false
         sh.jc = false
     }
+    true
+}
+
+/// Goes back to the user and group that started the shell, also where the kernel keeps the others for later. False after a
+/// message when that failed: nothing may run with rights that should be gone.
+pub fn own_rights(mut sh: Sh) -> bool needs { Sys } {
+    let uid = Sys.sc0(SYS_GETUID)
+    let gid = Sys.sc0(SYS_GETGID)
+    let done = Sys.sc3(SYS_SETRESGID, gid, gid, gid) == 0 && Sys.sc3(SYS_SETRESUID, uid, uid, uid) == 0
+    if !done || Sys.sc0(SYS_GETEUID) != uid || Sys.sc0(SYS_GETEGID) != gid {
+        complain(mut sh, b"cannot give up the rights of another user or group")
+        return false
+    }
+    let old = sh.vars[V_EUID.to_u64()].val
+    sh.heap.drop(old)
+    sh.vars[V_EUID.to_u64()].val = Val { tag: TAG_INT, len: 0, x: uid }
+    sh.env_old = true
     true
 }
 
@@ -162,12 +188,12 @@ priv fn pwd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             err_text(mut sh, b"pwd: error retrieving current directory: getcwd: cannot access parent directories: No such file or directory\n")
             return 1
         }
-        sh.out.push_bytes(p)
+        sh.out.push_bytes(for_eyes(sh, sh.ofd, p))
         sh.out.push_byte('\n')
         // In POSIX mode an explicit pwd -P sets PWD, but pwd -L still knows the logical path.
         if explicit && sh.o.posix && !set_bytes(mut sh, V_PWD, p) { return 1 }
     } else {
-        sh.out.push_bytes(sh.cwd)
+        sh.out.push_bytes(for_eyes(sh, sh.ofd, sh.cwd))
         sh.out.push_byte('\n')
     }
     0
@@ -326,7 +352,7 @@ priv fn cd_for(mut sh: Sh, am: u64, name: str) -> i32 needs { Sys } {
             if sh.jump != 0 || r == 1 { return 1 }
             if r == 0 {
                 if named {
-                    sh.out.push_bytes(sh.cwd)
+                    sh.out.push_bytes(for_eyes(sh, sh.ofd, sh.cwd))
                     sh.out.push_byte('\n')
                 }
                 return 0
@@ -342,7 +368,7 @@ priv fn cd_for(mut sh: Sh, am: u64, name: str) -> i32 needs { Sys } {
     let r = go_to(mut sh, dir, physical)
     // cd - prints the saved name even when -P resolves it to a different path.
     if show && r >= 0 {
-        sh.out.push_bytes(dir)
+        sh.out.push_bytes(for_eyes(sh, sh.ofd, dir))
         sh.out.push_byte('\n')
     }
     if sh.jump != 0 || r == 1 { return 1 }
@@ -357,7 +383,7 @@ priv fn cd_for(mut sh: Sh, am: u64, name: str) -> i32 needs { Sys } {
         let r2: i64 = if to.len() > 0 { go_to(mut sh, to, physical) } else { -1 }
         if sh.jump != 0 || r2 == 1 { return 1 }
         if r2 == 0 {
-            sh.out.push_bytes(sh.cwd)
+            sh.out.push_bytes(for_eyes(sh, sh.ofd, sh.cwd))
             sh.out.push_byte('\n')
             return 0
         }
@@ -371,17 +397,17 @@ priv fn cd_for(mut sh: Sh, am: u64, name: str) -> i32 needs { Sys } {
 
 pub fn join_str(a: str, b: str) -> str { "$a$b" }
 
-priv fn push_dir(mut sh: Sh, d: [u8]) {
+priv fn push_dir(mut sh: Sh, d: [u8]) needs { Sys } {
     let h = sh.vars[V_HOME.to_u64()].val
     if h.tag >= TAG_BIG {
         let b = bytes_of(sh.heap.view(h))
         if d.starts_with(b) && b.len() > 1 && (d.len() == b.len() || d[b.len()] == '/') {
             sh.out.push_byte('~')
-            sh.out.push_bytes(d[b.len()..])
+            sh.out.push_bytes(for_eyes(sh, sh.ofd, d[b.len()..]))
             return
         }
     }
-    sh.out.push_bytes(d)
+    sh.out.push_bytes(for_eyes(sh, sh.ofd, d))
 }
 
 /// `+N` or `-N`: a place in the stack of folders, counted from its left or right end. None for anything else.
@@ -436,7 +462,7 @@ priv fn dirs(mut sh: Sh, am: u64) -> i32 needs { Sys } {
             sh.out.push_u64(k)
             sh.out.push_str("  ")
         }
-        if has(f, 'l') { sh.out.push_bytes(d) } else { push_dir(mut sh, d) }
+        if has(f, 'l') { sh.out.push_bytes(for_eyes(sh, sh.ofd, d)) } else { push_dir(mut sh, d) }
         if has(f, 'v') || has(f, 'p') { sh.out.push_byte('\n') } else if k < n && only == NONE.to_u64() { sh.out.push_byte(' ') }
     }
     if !(has(f, 'v') || has(f, 'p')) { sh.out.push_byte('\n') }

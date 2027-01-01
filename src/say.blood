@@ -121,6 +121,9 @@ pub fn control(b: [u8], utf8: bool) -> bool {
     false
 }
 
+/// A name that goes to `fd`: on a terminal nothing in it is obeyed, and everybody else gets its bytes.
+pub fn for_eyes(sh: Sh, fd: i64, b: [u8]) -> std.bytes.Bytes needs { Sys } { if control(b, true) && fd >= 0 && is_tty(num(sh, fd)) { visible(b) } else { bytes_of(b) } }
+
 /// A text with its control characters written as ^[ and the like, so that a terminal shows them and doesn't obey. Those
 /// above 127 too, which are two bytes in UTF-8: M-^[. A tab stays.
 pub fn visible(t: [u8]) -> std.bytes.Bytes {

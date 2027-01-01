@@ -72,7 +72,8 @@ priv fn lay(e: Edit, t: [u8], from: Spot, prompt: bool, mut o: std.bytes.Bytes) 
         }
         let n = char_len(t, i, e.utf8)
         let control = ch < 32 || ch == 127
-        let w = if control { 2 } else { wide(code_at(t, i, n)) }
+        let high = is_high_control(t, i, n)
+        let w = if control { 2 } else if high { 4 } else { wide(code_at(t, i, n)) }
         if p.col + w > e.cols {
             p.row += 1
             p.col = 0
@@ -80,12 +81,15 @@ priv fn lay(e: Edit, t: [u8], from: Spot, prompt: bool, mut o: std.bytes.Bytes) 
         if control {
             o.push_byte('^')
             o.push_byte(ch ^ 64)
-        } else { o.push_bytes(t[i..i + n]) }
+        } else if high { o.push_bytes(visible(t[i..i + n])) } else { o.push_bytes(t[i..i + n]) }
         p.col += w
         i += n
     }
     p
 }
+
+/// Whether the `n` bytes at `i` are one of the controls from 128 to 159, alone or as UTF-8. It is shown as M-^X.
+priv fn is_high_control(t: [u8], i: u64, n: u64) -> bool { (n == 1 && t[i] >= 0x80 && t[i] < 0xa0) || (n == 2 && t[i] == 0xc2 && t[i + 1] < 0xa0) }
 
 /// How wide text is, with control characters as ^X. What shows it is added to `o`.
 pub fn shown_width(t: [u8], utf8: bool, mut o: std.bytes.Bytes) -> u64 {
@@ -97,6 +101,9 @@ pub fn shown_width(t: [u8], utf8: bool, mut o: std.bytes.Bytes) -> u64 {
             o.push_byte('^')
             o.push_byte(t[i] ^ 64)
             w += 2
+        } else if is_high_control(t, i, n) {
+            o.push_bytes(visible(t[i..i + n]))
+            w += 4
         } else {
             o.push_bytes(t[i..i + n])
             w += wide(code_at(t, i, n))

@@ -1579,7 +1579,7 @@ pub fn glob_field(mut sh: Sh, at: u64, len: u64, gm: u64) -> bool needs { Sys } 
     g.all = !sh.skipdots
     g.star = sh.o.globstar
     glob(mut g, p)
-    let hide = if sh.o.privileged { UNSET } else { sh.vars[V_GLOBIGNORE.to_u64()].val }
+    let hide = if sh.o.privileged || !sh.hides { UNSET } else { sh.vars[V_GLOBIGNORE.to_u64()].val }
     if hide.tag >= TAG_BIG {
         let h = bytes_of(sh.heap.view(hide))
         glob_ignore(mut g, h)

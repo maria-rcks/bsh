@@ -34,11 +34,14 @@ Checked with 13,600 combinations of a key, a kind of array and a command, and wi
 Looked for on January 1, 2027, beside bash 5.2.37: 65 variables of the environment with commands in them, in 14 kinds of shells and at a prompt with the Tab key; every way to read a number from a variable; and 3,801 values that one of the two shells prints and the other reads back (`declare -p`, `set`, `export -p`, `alias`, `${x@Q}`, `${x@A}`, `${x@K}`, `printf %q`). Found and fixed:
 
 - with `-p`, `BASH_ENV` and `ENV` were still read, and `CDPATH` and `GLOBIGNORE` counted. The same for a shell with more rights than its caller;
+- a shell that began with the user or group of somebody else (a setuid or setgid copy) kept those rights without `-p`. Bash goes back to its caller's before anything runs, and so does bsh now, also after `set +p`. When that fails bsh ends. Checked in 128 ways beside bash 5.2.21, with and without `-p`, as `bash` and `sh`, and with everything in the environment that could run or lead somewhere;
 - with `POSIXLY_CORRECT` in the environment bsh didn't switch to POSIX mode, and read `BASH_ENV`;
 - `SECONDS=$x` worked `$x` out as a formula;
 - keys with a control character, and the key `@`, couldn't be read back from what `declare -p` prints.
 
 `SHELLOPTS` and `BASHOPTS` from the environment have no effect in bsh. In bash they do.
+
+`pwd`, `dirs`, `pushd`, `popd`, `cd -`, `select` and the lists of completion write control characters in names out (`^[`, `M-^[`) when they go to a terminal, where bash sends them on. Into a pipe or a file the bytes go as they are.
 
 ## Known faults
 

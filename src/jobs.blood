@@ -1590,7 +1590,9 @@ pub fn select_menu(mut sh: Sh, am: u64, end: u64) needs { Sys } {
     let digits = std.bytes.Bytes.new()
     digits.push_u64(n)
     let most: u64 = 0
-    for i in am..end { if sh.args[i].len > most { most = sh.args[i].len } }
+    let shown: Vec<std.bytes.Bytes> = []
+    for i in am..end { shown.push(for_eyes(sh, sh.efd, arg(sh, i))) }
+    for w in shown { if w.len() > most { most = w.len() } }
     // Columns as wide as the longest entry, filled downwards, on 80 columns.
     let width = most + digits.len() + 2 + 2
     let cols = 80 / width
@@ -1606,8 +1608,8 @@ pub fn select_menu(mut sh: Sh, am: u64, end: u64) needs { Sys } {
             for _ in k.len()..digits.len() { o.push_byte(' ') }
             o.push_bytes(k)
             o.push_str(") ")
-            o.push_bytes(arg(sh, am + i))
-            pos += digits.len() + 2 + sh.args[am + i].len
+            o.push_bytes(shown[i])
+            pos += digits.len() + 2 + shown[i].len()
             i += rows
             if i < n {
                 let to = (i / rows) * width

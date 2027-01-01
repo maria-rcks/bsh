@@ -9,7 +9,7 @@ priv fn new_shell() -> Sh {
     }
     let b = std.bytes.Bytes.new()
     Sh {
-        prefix_vars: (0, 0), keyed: []
+        prefix_vars: (0, 0), lent: false, hides: false, keyed: []
         c: Code.new(), heap: Heap.new(), vars: [], arrs: [Arr.new()], arr_free: [], saves: [], origs: [], books: [], sole: NONE, mild: false, by_builtin: false, kills: false, paths_from: 0, paths_at: 0, funcs: [], func_free: [], shelf: [], shelf_free: [], floor: (0, 0), grown: 0, frames: [], tmp: std.bytes.Bytes.with_capacity(4096), mk: b.clone(), args: [], pat: b.clone(), out: std.bytes.Bytes.with_capacity(4096)
         ofd: 1, obase: 0, efd: 2, ifd: 0, lazy: LAZY_ASK, waited: 0, moved: [], own: [], hide: false, kept_options: [], rfd: -1, rbuf: b.clone(), rpos: 0, rkind: 0, zero: b.clone(), pos_at: 0, pos_n: 0, pos_own: true, pos: [], status: 0, line: 0, lift: 0, jump: 0, jn: 0, loops: 0, quiet: 0, depth: 0, sourced: 0
         virt: 0, virts: 0, sub: 0, stage_subs: 0, away: 0, real: false, pid: 0, ppid: 0, last_bg: 0, pipe_r: -1, pipe_w: -1, cwd: b.clone(), home_fd: -1, o, ifs: [0; 256], ifs_first: ' ', ifs_none: false, utf8: false, envp: b.clone(), envat: [], env_old: true, pipestatus: [], jobs: [], reported_jobs: false, traps: [], trap_text: [], trap_free: [], in_trap: false, no_exit_trap: false, fed: false, star: false, whole: false, drops: false, catches: false, asks_pid: false, waits: false, subs: [], sig_trap: 0, turns: 0, fifo: false, split: 0, split_child: false, int_end: false, own_vars: 0, trace_late: 0, ran: 0, logged_out: false, split_to: (-1, false, false), err_trap: false
@@ -942,6 +942,10 @@ pub fn main() -> u8 needs { std.os.Libc } {
             sh.o.inherit = true
             if sh.vars[V_POSIXLY.to_u64()].val.tag == TAG_UNSET { put(mut sh, V_POSIXLY, b"y", 0) }
         }
+        sh.hides = false
+        sh.lent = Sys.sc0(SYS_GETUID) != Sys.sc0(SYS_GETEUID) || Sys.sc0(SYS_GETGID) != Sys.sc0(SYS_GETEGID)
+        // Without -p it gives up what isn't its caller's, before anything of the script runs.
+        if sh.lent && !sh.o.privileged && !own_rights(mut sh) { return 1 }
         // A shell with more rights than its caller, or with -p, takes none.
         if !sh.o.noexec && !wary(sh) { import_functions(mut sh, funcs) }
         if !text && (k >= words.len() || input) && is_tty(0) && is_tty(2) { sh.interactive = true }
@@ -1074,7 +1078,7 @@ priv fn read_file(mut sh: Sh, path: [u8]) -> bool needs { Sys } {
 }
 
 /// With -p, or with more rights than its caller has, the shell takes nothing from the environment that runs.
-priv fn wary(sh: Sh) -> bool needs { Sys } { sh.o.privileged || Sys.sc0(SYS_GETUID) != Sys.sc0(SYS_GETEUID) || Sys.sc0(SYS_GETGID) != Sys.sc0(SYS_GETEGID) }
+priv fn wary(sh: Sh) -> bool { sh.o.privileged || sh.lent }
 
 /// Reads the file that a variable of the environment names.
 priv fn start_with(mut sh: Sh, name: [u8]) needs { Sys } {
