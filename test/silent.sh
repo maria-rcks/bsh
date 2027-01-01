@@ -12512,3 +12512,26 @@ set -E; trap 'echo e' ERR; f() { trap 'false' DEBUG; echo a; }; f; echo b
 ### a prefix inside a function with a prefix, and lines in POSIX mode 36
 mkdir dir; for f in a b dir/x; do echo $f > $f; done
 trap 'echo d; false' DEBUG; trap 'echo e; trap "echo n; false" DEBUG' ERR; false; echo b
+
+### a program whose redirections run commands, in a script that may send signals to itself 1
+c() { kill -0 $$; }; c; x=abc; n=3
+/bin/cat <<E >f
+$(echo b)${x#a} $((n+1))
+E
+echo "= $?"; cat f; /bin/cat <<< "`echo b`${x#a}"; /bin/sh -c 'sleep .02; cat; exit 5' <<< "$(echo b)$x" >f; echo "= $?"; cat f
+
+### a program whose redirections run commands, in a script that may send signals to itself 2
+trap 'x=9' USR1; kill -USR1 $$; x=abc
+g() { /bin/sh -c 'sleep .02; cat' <<E >f
+$(echo b)${x#a}
+E
+cat f; v=$(/bin/cat <<< "$(echo b)${x#a}"); echo "$v $?"; }; g; ( /bin/cat <<< "$(echo b)${x#a}" >f; echo "s $?" ); cat f
+
+### a program whose redirections run commands, in a script that may send signals to itself 3
+c() { kill -0 $$; }; x=abc; echo hi | grep "$(echo h)"; echo "${PIPESTATUS[*]}"
+echo i | /bin/cat <<< "$(echo b)${x#a}" >f; cat f; /bin/cat <<< "$(echo b)${x#a}" | cat; /bin/cat "$(echo f)" > "g$(echo b)$x" & wait $!; echo "w $?"; cat g*
+if /bin/grep -q nosuch <<< "$(echo b)${x#a}"; then echo y; else echo n; fi
+
+### a program whose redirections run commands, in a script that may send signals to itself 4
+c() { kill -0 $$; }; x=abc
+/bin/cat <<< "$(echo last)${x#a}"
