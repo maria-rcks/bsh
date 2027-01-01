@@ -29,7 +29,7 @@ The [shell checks](STATUS.md#how-close-to-bash) compare output, diagnostics, exi
 ./bsh script.sh
 ```
 
-Needs [Blood](https://blood-lang.org), clang, lld and musl (`apt-get install clang lld musl-tools`) on Linux. It is built with Blood 0.0.28. With [blibc](https://github.com/maria-rcks/blibc) it is Blood down to the C library: see [STATUS.md](STATUS.md#build).
+Needs [Blood](https://blood-lang.org), clang, lld and musl (`apt-get install clang lld musl-tools`) on Linux. It is built with Blood 0.0.30. With [blibc](https://github.com/maria-rcks/blibc) it is Blood down to the C library: see [STATUS.md](STATUS.md#build).
 
 ## License
 
