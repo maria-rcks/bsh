@@ -322,8 +322,17 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             }
             if !top && p.open_list && sh.sub > 0 && sh.jump == 0 { sh.jump = J_LINE }
             // Quotes that never close don't end the script, nor does a mistake behind a command that has run already.
-            if !top && sh.o.posix && (p.err != PE_MATCH || p.open_sub) && sh.ran == ran && !sh.interactive && !sh.tame && !sh.mild && sh.jump == 0 && sh.status == 2 && what != "trap" && what != "exit trap" { sh.jump = J_EXIT }
-            if !top && sh.by_builtin && sh.o.errexit && !sh.interactive && sh.jump == 0 { sh.jump = J_EXIT }
+            if !top && sh.o.posix && (p.err != PE_MATCH || p.open_sub) && sh.ran == ran && !sh.interactive && !sh.tame && !sh.mild && sh.jump == 0 && sh.status == 2 && what != "trap" && what != "exit trap" {
+                sh.jump = J_EXIT
+                // As a stage or a background command by itself it ends with 1.
+                if sh.flat && sh.flat_at == sh.depth && !sh.gathers && !sh.o.errexit { sh.status = 1 }
+            }
+            // With `set -e` such a mistake is no end of its own for a stage, see `ends_silently`.
+            // ERR doesn't see it either.
+            if !top && sh.o.errexit && (sh.by_builtin || sh.quiet == 0) && !sh.interactive {
+                sh.no_exit_trap = false
+                if sh.jump == 0 { sh.jump = J_EXIT }
+            }
             break
         }
         if p.open_docs.len() > 0 { warn_docs(mut sh, mut p) }

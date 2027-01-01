@@ -1219,7 +1219,10 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
     let id = name_in_tmp(mut sh, s.at, s.len)
     let .Some(p) = find_program(mut sh, id) else {
         complain_at(mut sh, "exec", bytes_of(arg(sh, i)), ": not found")
-        if !sh.execfail && !sh.interactive {
+        // `execfail` keeps only the shell itself.
+        if (!sh.execfail || sh.sub > 0) && !sh.interactive {
+            // This is no end of its own for a stage, see `ends_silently`.
+            sh.no_exit_trap = false
             if ends_here(sh) { leave_shell(mut sh, 127) }
             sh.jump = J_EXIT
         }
@@ -1270,7 +1273,7 @@ pub fn exec(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         b.push_str(why)
         complain(mut sh, b)
     }
-    if !sh.execfail && !sh.interactive {
+    if (!sh.execfail || sh.sub > 0) && !sh.interactive {
         // bash has given its traps up by now.
         if sh.traps.len() > 0 { sh.traps[0] = NONE }
         sh.jump = J_EXIT

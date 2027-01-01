@@ -1789,12 +1789,17 @@ priv fn start_program(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, temps: (
         // bash works these words out in the program's process: what they change is lost, and so is a mistake in them.
         let v = enter(mut sh)
         if sh.sub == 1 { sh.lone = true }
+        // For BASH_SUBSHELL it is none.
+        sh.sub -= 1
         // The program's process is this subshell already. It must not get another one, which nobody would wait for.
         if sh.split_child { sh.virt = 0 }
         ready = plan_redirects(mut sh, mut p, first, n)
         if sh.split != 0 && sh.jump == J_AWAY { sh.jump = 0 }
         let lost = sh.jump != 0
-        if !sh.split_child { leave(mut sh, v) }
+        if !sh.split_child {
+            sh.sub += 1
+            leave(mut sh, v)
+        }
         if lost { ready = false }
     } else {
         ready = plan_redirects(mut sh, mut p, first, n)
@@ -3798,6 +3803,7 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
         // For exec with no program, applying the redirections is the entire command.
         let keep = !fun && b == B_EXEC && (sh.args.len() == am + 1 || (sh.args.len() == am + 2 && std.bytes.eq(arg(sh, am + 1), b"--")))
         if hide { swap_vars(mut sh, temps, true) }
+        if stage { sh.words_of -= 1 }
         let ready = nr == 0 || redirect(mut sh, redirs, nr, keep)
         if hide { swap_vars(mut sh, temps, false) }
         if !ready {
@@ -3806,7 +3812,6 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
                 if is_special(b) && !fun && !sh.interactive && sh.o.posix && !sh.tame { end_script(mut sh, 1, false) }
             }
         } else {
-            if stage { sh.words_of -= 1 }
             // Functions, eval and sourced files can run more commands, including through command or builtin.
             redirected = sh.moved.len() > mark && (fun || (b >= B_EVAL && b <= B_BUILTIN))
             if redirected { sh.redirected += 1 }
@@ -3838,10 +3843,10 @@ priv fn run_command(mut sh: Sh, id: u32, n: u32, ns: u32, am: u64, redirs: u32, 
             let virt = sh.virt
             let opened: Vec<i64> = []
             if hide { swap_vars(mut sh, temps, true) }
+            if stage { sh.words_of -= 1 }
             let ready = soft_redirect(mut sh, redirs, nr, mut opened)
             if hide { swap_vars(mut sh, temps, false) }
             if ready {
-                if stage { sh.words_of -= 1 }
                 sh.where = id
                 let st = builtin(mut sh, b, am, tail, sh.quiet)
                 sh.where = NONE
@@ -4074,6 +4079,16 @@ priv fn is_program(sh: Sh, n: u32) -> bool {
     id != NONE && sh.c.names[id.to_u64()].func == NONE && sh.c.names[id.to_u64()].builtin == 0
 }
 
+/// Whether the words of a program, or the assignments in front of it, could change something or fail.
+priv fn works_out(sh: Sh, n: u32) -> bool {
+    if sh.c.at(n + 3) > 0 { return true }
+    for i in 0..sh.c.at(n + 4) {
+        let w = sh.c.at(n + 8 + i)
+        if w != NONE && (sh.c.at(w) & 0xff) != W_LIT { return true }
+    }
+    false
+}
+
 /// Whether a stage only prints a few words.
 priv fn is_print(sh: Sh, n: u32) -> bool {
     if (sh.c.at(n) & 0xff) != C_SIMPLE || sh.c.at(n + 4) == 0 || sh.c.at(n + 5) != 0 || sh.c.at(n + 3) != 0 { return false }
@@ -4192,7 +4207,9 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
                 cmd = sh.c.put2(C_LIST, 0)
             }
         }
-        if is_program(sh, cmd) {
+        // With `lastpipe` the shell itself works out the words of the last program: what they set stays, and a mistake ends it.
+        let here = last && !job && !bg && sh.o.lastpipe && !sh.o.monitor && works_out(sh, cmd)
+        if is_program(sh, cmd) && !here {
             let v = enter(mut sh)
             let saved = (sh.pin, sh.pout, sh.nowait)
             sh.pin = from
@@ -4202,7 +4219,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
             sh.grp = group
             sh.front = front
             sh.started_pid = 0
-            sh.stage = true
+            sh.stage = !bg
             run_simple(mut sh, cmd, false)
             sh.background = above.2
             sh.pin = saved.0
@@ -4223,7 +4240,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
             let pw = sh.pipe_w
             sh.pipe_r = -1
             sh.pipe_w = -1
-            sh.stage = true
+            sh.stage = !bg
             run_simple(mut sh, cmd, false)
             // If a process goes on with it, this reads what that one writes.
             leave(mut sh, v)
@@ -4278,7 +4295,8 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
                 if kind == C_SUB { sh.stage_subs += 1 }
             } else { sh.solo = NONE }
             let shown = (sh.cmd_node, sh.cmd_part, sh.cmd_unit, sh.cmd_at, sh.cmd_len)
-            run(mut sh, cmd, true)
+            // The shell goes on afterwards, so it must not become the program.
+            run(mut sh, cmd, !here)
             if lasting {
                 restore(mut sh, mark)
                 sh.solo = v.solo
@@ -4320,7 +4338,7 @@ priv fn run_pipeline(mut sh: Sh, n: u32, background_node: u32) needs { Sys } {
                 sh.pout = -1
                 sh.nowait = false
                 sh.background = false
-                sh.stage = simple
+                sh.stage = simple && !bg
                 run(mut sh, cmd, true)
                 leave_process(mut sh)
             }

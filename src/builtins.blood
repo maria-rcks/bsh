@@ -1867,7 +1867,10 @@ priv fn source(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         if sh.traps.len() > 66 && sh.traps[66] != NONE && (sh.return_at == sh.virt || sh.o.functrace) && !sh.o.posix {
             special_trap(mut sh, 66)
         }
-        if sh.by_builtin && sh.o.errexit && !sh.interactive && sh.jump == 0 { sh.jump = J_EXIT }
+        if sh.o.errexit && (sh.by_builtin || sh.quiet == 0) && !sh.interactive {
+            sh.no_exit_trap = false
+            if sh.jump == 0 { sh.jump = J_EXIT }
+        }
         return if sh.mild { 1 } else { special_end(mut sh, 1) }
     }
     let t = whole_file(fd)

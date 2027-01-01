@@ -12535,3 +12535,27 @@ if /bin/grep -q nosuch <<< "$(echo b)${x#a}"; then echo y; else echo n; fi
 ### a program whose redirections run commands, in a script that may send signals to itself 4
 c() { kill -0 $$; }; x=abc
 /bin/cat <<< "$(echo last)${x#a}"
+
+### an EXIT trap in a loop or an if that is a stage, when an error ends it 1
+for i in 1 2; do trap 'echo "T$?"' EXIT; exec nosuchcommand; done | cat
+if :; then trap 'echo "T$?"' EXIT; exec nosuchcommand; fi & wait $!; echo $?
+
+### an EXIT trap in a loop or an if that is a stage, when an error ends it 2
+for i in 1 2; do trap 'echo "T$?"' EXIT; set -e; eval 'if'; done | cat
+echo i | if :; then trap 'echo "T$?"' EXIT; set -e; . ./none; fi; echo $?
+for i in 1 2; do trap 'echo "T$?"' EXIT; set -e; false; done | cat
+
+### execfail keeps only the shell itself
+shopt -s execfail; exec nosuchcommand; echo "on $?"; (exec nosuchcommand; echo on); echo $?; x=$(exec /no/such; echo on); echo "$? $x"; { exec nosuchcommand; echo on; } | cat
+
+### lastpipe and the words of a program 1
+shopt -s lastpipe; echo i | /bin/echo "${x:=5}"; echo "$x"; echo i | V=${y:=6} /bin/echo k; echo "$y"; echo i | /bin/echo $((n += 2)); echo $n
+
+### lastpipe and the words of a program 2
+shopt -s lastpipe; trap 'echo "T$?"' EXIT; f() { echo i | /bin/echo "${x?gone}"; echo on; }; (f; echo on); echo $?; f; echo on
+
+### a broken eval as a stage in POSIX mode
+set -o posix; eval 'if' | cat; echo "${PIPESTATUS[*]}"; { eval 'if'; } | cat; echo "${PIPESTATUS[*]}"; (eval 'if'); echo $?; eval 'if' & wait $!; echo $?
+
+### BASH_SUBSHELL in the words of a program's redirections, and of stages
+x=abc; w='$BASH_SUBSHELL-$(echo $BASH_SUBSHELL)${x%c}'; for c in "/bin/cat <<< \"$w\"" "( /bin/cat <<< \"$w\" )" "y=\$(/bin/cat <<< \"$w\"); echo \$y" "echo i | /bin/echo \"$w\"" "echo i | /bin/echo \"$w\" & wait" "echo \"$w\" | cat & wait" "echo i | echo a > \"q$w\"; echo q*; rm q*" "f() { echo b; }; f > \"q$w\" | cat; echo q*; rm q*" "echo i | while read l; do /bin/cat <<< \"$w\"; done"; do eval "$c"; done
