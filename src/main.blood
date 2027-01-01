@@ -356,6 +356,11 @@ pub fn run_text(mut sh: Sh, move text: std.bytes.Bytes, line: u32, what: str) ne
             let t = bytes_of(sh.texts[own].view_of()[from..p.pos])
             err_text(mut sh, t)
         }
+        if top && wants_recall(sh, sh.texts[own].view_of()[from..p.pos]) is .Some(k) {
+            sh.line = at_line + k
+            let _ = refuse(mut sh, "history expansion in a script")
+            break
+        }
         sh.floor = (sh.c.ops.len(), sh.c.text.len())
         sh.parse_line = if p.pos > from && p.pos <= sh.texts[own].len() && sh.texts[own].byte(p.pos - 1) == '\n' { p.line - 1 } else { p.line }
         if !sh.o.noexec || sh.interactive {
@@ -609,6 +614,12 @@ priv fn run_stdin(mut sh: Sh) needs { Sys } {
         if sh.o.verbose {
             let t = bytes_of(sh.texts[0].view_of()[0..used])
             err_text(mut sh, t)
+        }
+        if wants_recall(sh, sh.texts[0].view_of()[0..used]) is .Some(k) {
+            for i in 0..used { if sh.texts[0].byte(i) == '\n' { line -= 1 } }
+            sh.line = line + k
+            let _ = refuse(mut sh, "history expansion in a script")
+            return
         }
         rest = bytes_of(sh.texts[0].view_of()[used..])
         if seek >= 0 {

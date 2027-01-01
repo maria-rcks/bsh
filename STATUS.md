@@ -153,7 +153,7 @@ Where bsh is different:
 - After an error such as `${x?message}` or an unset name with `set -u` in a stage of a pipeline or a background command that is one simple command, bash runs the EXIT trap of the script in there too, and once more at its end. bsh runs it once, at the end, and stays that way on purpose: with `trap 'rm -rf "$tmp"' EXIT`, `sort "${list?no list}" | head` makes bash delete the folder while the script still uses it. A trap that is set inside the stage or the background command itself runs as in bash.
 - A function that calls itself for ever inside `( )` ends the whole shell, in bash only the `( )`. `set -x` in the EXIT trap of a `( )` shows one `+` less after `eval`.
 - After `declare ..` or an array in between, `x=$(IFS=; echo $*)` can be one word in one shell and several in the other.
-- History expansion in a script that switches it on with `set -H -o history`: `^old^new` and `!!` are taken for commands there. When Ctrl+C ends the last stage of a pipeline and has a trap, `$?` in the trap is 130 in bsh and 0 in bash.
+- When Ctrl+C ends the last stage of a pipeline and has a trap, `$?` in the trap is 130 in bsh and 0 in bash.
 - `BASH_ARGC` and `BASH_ARGV` stay empty, with `extdebug` too. `$UID` and `$EUID` are always the real ones, in bash an environment that has them wins.
 - `declare -f` writes `coproc cat` where bash 5.2.21 adds the name `COPROC`, which then runs as a command; later versions of 5.2 fixed that. The same goes for a here-document in front of `then`, and for `<>`, which bash writes in a way that means something else.
 - `**` next to another `**`: bash names some files twice, bsh each once.
@@ -180,6 +180,7 @@ A builtin or an option that isn't there fails with `bsh can't do this yet` and s
 What would change the meaning of the lines after it stops the script. bsh says so, runs nothing of that command and exits with 125. Inside `$( )` or `( )` that ends the whole script too.
 
 - `>& "$v"` where the value of `v` itself holds a `$`, a backquote or `<(`: bash expands it once more and even runs commands that stand in it
+- a line with `!!`, `!word` or `^old^new` in a script that has switched both `history` and `histexpand` on. What stands before it still runs
 - `set -k`, and `set -r` with its restricted shell. The options for old versions of bash, and `cdspell` at a prompt, are accepted and change nothing
 - a reference to a whole array (`declare -n r='a[@]'`), `${!a[@]}` with an operator, `a=([1]={x,y})`, `declare a[ 1 ]=x` with blanks in the subscript
 - an alias inside a here-document, a range such as `x{Z..a}y` that runs over a backquote

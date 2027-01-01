@@ -284,6 +284,47 @@ priv fn change_text(mut o: std.bytes.Bytes, old: [u8], new: [u8], all: bool) -> 
     true
 }
 
+/// Whether the `!` at `i` asks for a line of the history.
+priv fn recalls(t: [u8], i: u64, single: bool, double: bool) -> bool {
+    let ch = t[i]
+    let next = if i + 1 < t.len() { t[i + 1] } else { ' ' }
+    !(ch != '!' || single || is_blank(next) || next == '\n' || next == '=' || next == '(' || (next == '"' && double) || (i > 0 && (t[i - 1] == '$' || t[i - 1] == '[')) || (i > 1 && t[i - 1] == '{' && t[i - 2] == '$'))
+}
+
+/// Whether bash would change this command of a script, with `set -o history -H`, before it runs it:
+/// how many lines into it, or None.
+pub fn wants_recall(sh: Sh, t: [u8]) -> Option<u32> {
+    if !sh.o.histexpand || !sh.o.history || sh.interactive { return .None }
+    let i: u64 = 0
+    let single = false
+    let double = false
+    let fresh = true // a line begins here
+    while i < t.len() {
+        let ch = t[i]
+        // bash looks at each line by itself: it changes these two in the middle of a word as well, if they begin one.
+        if fresh && ch == '^' { break }
+        if fresh && ch == '$' && !single && i + 1 < t.len() && recalls(t[i + 1..], 0, single, double) { break }
+        if ch == '\\' && !single {
+            fresh = i + 1 < t.len() && t[i + 1] == '\n'
+            i += 2
+            continue
+        }
+        if ch == '#' && !single && !double && (i == 0 || is_blank(t[i - 1]) || t[i - 1] == '\n' || t[i - 1] == ';') {
+            i = std.bytes.find_byte(t, i, t.len(), '\n')
+            continue
+        }
+        if ch == '\'' && !double { single = !single }
+        if ch == '"' && !single { double = !double }
+        if recalls(t, i, single, double) { break }
+        fresh = ch == '\n'
+        i += 1
+    }
+    if i >= t.len() { return .None }
+    let n: u32 = 0
+    for k in 0..i { if t[k] == '\n' { n += 1 } }
+    .Some(n)
+}
+
 /// Puts lines of the history in place of `!!`, `!5`, `!-2`, `!text`, `!?text?` and `!#`, or some of their words, changed as
 /// `:h`, `:t`, `:r`, `:e`, `:s/a/b/` and the like say. None when there is nothing to run.
 pub fn recall(mut sh: Sh, t: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
@@ -310,7 +351,7 @@ pub fn recall(mut sh: Sh, t: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
         if ch == '\'' && !double { single = !single }
         if ch == '"' && !single { double = !double }
         let next = if i + 1 < t.len() { t[i + 1] } else { ' ' }
-        if ch != '!' || single || is_blank(next) || next == '\n' || next == '=' || next == '(' || (next == '"' && double) || (i > 0 && (t[i - 1] == '$' || t[i - 1] == '[')) || (i > 1 && t[i - 1] == '{' && t[i - 2] == '$') {
+        if !recalls(t, i, single, double) {
             o.push_byte(ch)
             i += 1
             continue

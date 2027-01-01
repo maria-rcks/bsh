@@ -12607,3 +12607,6 @@ a=(x yy); declare -n r='a[1]'; for t in '[[ -v r ]]' 'test -v r' '[[ -n $r ]]' '
 
 ### a key behind a reference runs only where bash looks at it
 for k in '$(echo ran >&2)' 'x]+$(echo ran >&2)' '[$(echo ran >&2)'; do for u in ': "$r"' r=1 r+=1 ': ${#r}' '[[ -v r ]]' 'test -v r' ': ${!r}' 'unset r' 'printf -v r 1' 'declare r=1' '((r))'; do (declare -a a; declare -n q="a[$k]"; declare -n r=q; echo "$u" >&2; eval "$u"); done; done
+
+### a script that wants lines of the history back
+printf 'set -o history -H\necho a; [[ a != b ]]; echo "a!" '"'a!b'"' \\!x $! # !!\necho !=\n' > t; "$BASH" t; rm t
