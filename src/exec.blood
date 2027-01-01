@@ -1818,7 +1818,7 @@ priv fn start_program(mut sh: Sh, id: u32, am: u64, first: u32, n: u32, temps: (
     let e = sh.efd
     if err != 2 { sh.efd = if err < 0 { -3 } else { err } }
     let .Some(file) = move path else {
-        let m = bytes_of(sh.c.name(id))
+        let m = named_safely(sh.c.name(id))
         m.push_str(": command not found")
         complain(mut sh, m)
         sh.efd = e

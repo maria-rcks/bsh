@@ -356,7 +356,7 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         }
     }
     if r < 0 {
-        complain_at(mut sh, "cd", dir, join_str(": ", error_text(-r)))
+        complain_at(mut sh, "cd", named_safely(dir), join_str(": ", error_text(-r)))
         return 1
     }
     0
@@ -418,7 +418,7 @@ priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
         let r = go_to(mut sh, d, false)
         if sh.jump != 0 || r == 1 { return 1 }
         if r < 0 {
-            complain_at(mut sh, name, d, join_str(": ", error_text(-r)))
+            complain_at(mut sh, name, named_safely(d), join_str(": ", error_text(-r)))
             return 1
         }
         sh.dirs.push(move old)
@@ -431,7 +431,7 @@ priv fn pushd(mut sh: Sh, am: u64, push: bool) -> i32 needs { Sys } {
         let r = go_to(mut sh, d, false)
         if sh.jump != 0 || r == 1 { return 1 }
         if r < 0 {
-            complain_at(mut sh, name, d, join_str(": ", error_text(-r)))
+            complain_at(mut sh, name, named_safely(d), join_str(": ", error_text(-r)))
             return 1
         }
         if push { sh.dirs[n - 1] = move old } else { sh.dirs.truncate(n - 1) }

@@ -56,6 +56,13 @@ pub fn flush_err_name(mut sh: Sh, a: str, id: u32, m: str) needs { Sys } {
 }
 
 /// `name: line N: command: what: message`
+/// A name in a message: as $'..' when there are control characters in it.
+pub fn named_safely(b: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    if control(b, true) { quote_ansi(mut o, b) } else { o.push_bytes(b) }
+    o
+}
+
 pub fn complain_at(mut sh: Sh, cmd: str, what: [u8], m: str) needs { Sys } {
     let b = std.bytes.Bytes.new()
     b.push_str(cmd)
@@ -98,11 +105,32 @@ priv fn control(b: [u8], utf8: bool) -> bool {
         if ch < 32 || ch == 127 { return true }
         if ch >= 0x80 {
             let n = char_len(b, i, utf8)
-            if n == 1 { return true }
+            // What is a control character above 127 has two bytes in UTF-8.
+            if n == 1 || n == 2 && ch == 0xc2 && b[i + 1] < 0xa0 { return true }
             i += n
         } else { i += 1 }
     }
     false
+}
+
+/// A text with its control characters written as ^[ and the like, so that a terminal shows them and doesn't obey. Those
+/// above 127 too, which are two bytes in UTF-8: M-^[. A tab stays.
+pub fn visible(t: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.with_capacity(t.len())
+    let i: u64 = 0
+    while i < t.len() {
+        let ch = t[i]
+        let n = if ch >= 0x80 { char_len(t, i, true) } else { 1 }
+        if ch < 32 && ch != '\t' || ch == 127 {
+            o.push_byte('^')
+            o.push_byte(ch ^ 64)
+        } else if n == 2 && ch == 0xc2 && t[i + 1] < 0xa0 || n <= 1 && ch >= 0x80 && ch < 0xa0 {
+            o.push_str("M-^")
+            o.push_byte((if n == 2 { t[i + 1] } else { ch }) ^ 0xc0)
+        } else { for k in i..i + (if n == 0 { 1 } else { n }) { o.push_byte(t[k]) } }
+        i += if n == 0 { 1 } else { n }
+    }
+    o
 }
 
 /// $'..'
@@ -112,7 +140,11 @@ pub fn quote_ansi(mut o: std.bytes.Bytes, b: [u8]) {
     while i < b.len() {
         let ch = b[i]
         let n = char_len(b, i, true)
-        if n > 1 { o.push_bytes(b[i..i + n]) } else {
+        if n == 2 && ch == 0xc2 && b[i + 1] < 0xa0 {
+            o.push_str("\\302\\2")
+            o.push_byte('0' + ((b[i + 1] >> 3) & 7))
+            o.push_byte('0' + (b[i + 1] & 7))
+        } else if n > 1 { o.push_bytes(b[i..i + n]) } else {
             match ch {
                 7 => o.push_str("\\a"), 8 => o.push_str("\\b"), 9 => o.push_str("\\t"), 10 => o.push_str("\\n"), 11 => o.push_str("\\v"), 12 => o.push_str("\\f"), 13 => o.push_str("\\r"), 27 => o.push_str("\\E"),
                 '\\' => o.push_str("\\\\"), '\'' => o.push_str("\\'"),
@@ -176,7 +208,7 @@ pub fn quote_if(mut o: std.bytes.Bytes, b: [u8]) {
 /// As `set -x` writes words: a newline or tab alone doesn't ask for $'..'.
 pub fn quote_trace(mut o: std.bytes.Bytes, b: [u8]) {
     let odd = false
-    for ch in b { if (ch < 32 && ch != '\n' && ch != '\t') || ch == 127 { odd = true } }
+    for i in 0..b.len() { if (b[i] < 32 && b[i] != '\n' && b[i] != '\t') || b[i] == 127 || (b[i] < 0xa0 && i > 0 && b[i - 1] == 0xc2) { odd = true } }
     if odd || !control(b, true) { quote_if(mut o, b) } else { quote_single(mut o, b) }
 }
 
@@ -432,9 +464,9 @@ priv fn trace_start(mut sh: Sh) -> std.bytes.Bytes needs { Sys } {
     let p = bytes_of(sh.heap.view(v))
     let status = sh.status
     let subst = sh.subst_status
-    if std.bytes.find_byte(p, 0, p.len(), '$') < p.len() || std.bytes.find_byte(p, 0, p.len(), '`') < p.len() {
+    if std.bytes.find_byte(p, 0, p.len(), '$') < p.len() || std.bytes.find_byte(p, 0, p.len(), '`') < p.len() || std.bytes.find_byte(p, 0, p.len(), '\\') < p.len() {
         sh.ps4_deep = true
-        prompt_words(mut sh, p, mut o)
+        o = prompt_expand(mut sh, p)
         sh.ps4_deep = false
     } else { o.push_bytes(p) }
     sh.status = status

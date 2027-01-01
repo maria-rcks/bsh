@@ -9,9 +9,12 @@ Whoever can set an environment variable, or the key of an array, must not be abl
 | What | Versions | Fixed on |
 |---|---|---|
 | A function in the environment, `BASH_FUNC_g%%=() { ..; }; command`. The command ran when the shell started, also with `-p`, and also when it stood in the name | all from `9b4ea1c` (December 23, 2026) to `9a2a82f` | January 1, 2027 |
+| The name of a folder in the prompt, through `\w` or `\W` in `PS1` or `${x@P}`. After `cd` into a folder called `$(command)`, the command ran when the next prompt was drawn. Not with `PS1='$PWD> '` | the same | January 1, 2027 |
 | The key of an array in `[[ -v a[$k] ]]` and `[[ a[$k] -eq 1 ]]`, where bash takes it as it is. With `k='$(command)'` the command ran | the same | January 1, 2027 |
 
 Since then such a variable can only define one function with exactly its own name. If anything else stands in it, on the same line or a later one, bsh runs nothing, drops it and says so. bash 5.2 takes the function when the rest stands on a new line, and ignores the rest. A shell started with `-p`, or with more rights than its caller, takes no functions, as in bash. 282 variables and names were compared with bash 5.2.37.
+
+What `\w`, `\W`, `\u`, `\h`, `\H`, `\s` and `\D{}` put into a prompt stays text, and control characters in the first six are written out (`^[`), also those of 8 bits that bash passes on. `PROMPT_DIRTRIM`, `shopt -u promptvars` and backslashes in `PS4` count now. "command not found", `cd`, `pushd`, `set -x` and `declare -p` no longer send control characters from a name to the terminal. `select`, `pwd`, `dirs`, file names in completion lists with 8-bit control characters and some messages still do, as in bash. 1,760 prompts and names were compared with bash 5.2.37, and 22 sessions at a pseudo-terminal.
 
 In `unset "a[$k]"`, `printf -v`, `read`, `declare` and the like the text is read twice in bash too, and a command in the key runs in both. Write `'a[$k]'` there. Until January 1, 2027 bsh also ended these with 0 and put the value under an empty key. Now it refuses, as bash does.
 
