@@ -14,7 +14,7 @@ Whoever can set an environment variable, or the key of an array, must not be abl
 
 Since then such a variable can only define one function with exactly its own name. If anything else stands in it, on the same line or a later one, bsh runs nothing, drops it and says so. bash 5.2 takes the function when the rest stands on a new line, and ignores the rest. A shell started with `-p`, or with more rights than its caller, takes no functions, as in bash. 282 variables and names were compared with bash 5.2.37.
 
-What `\w`, `\W`, `\u`, `\h`, `\H`, `\s` and `\D{}` put into a prompt stays text, and control characters in the first six are written out (`^[`), also those of 8 bits that bash passes on. `PROMPT_DIRTRIM`, `shopt -u promptvars` and backslashes in `PS4` count now. "command not found", `cd`, `pushd`, `set -x` and `declare -p` no longer send control characters from a name to the terminal. `select`, `pwd`, `dirs`, file names in completion lists with 8-bit control characters and some messages still do, as in bash. 1,760 prompts and names were compared with bash 5.2.37, and 22 sessions at a pseudo-terminal.
+What `\w`, `\W`, `\u`, `\h`, `\H`, `\s` and `\D{}` put into a prompt stays text, and control characters in the first six are written out (`^[`), also those of 8 bits that bash passes on. `PROMPT_DIRTRIM`, `shopt -u promptvars` and backslashes in `PS4` count now. "command not found", `cd`, `pushd`, `set -x` and `declare -p` no longer send control characters from a name to the terminal. Nor do `select`, `pwd`, `dirs` and completion lists. Some messages still send those of 8 bits, as in bash. 1,760 prompts and names were compared with bash 5.2.37, and 22 sessions at a pseudo-terminal.
 
 ### Keys of arrays in builtins
 
