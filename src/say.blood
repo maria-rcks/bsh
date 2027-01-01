@@ -317,6 +317,11 @@ pub fn attribute_letters(mut o: std.bytes.Bytes, f: u32) {
     if (f & F_UPPER) != 0 { o.push_byte('u') }
 }
 
+/// A key so that it can be read back. `[@]` would be all of the array.
+priv fn push_key(mut o: std.bytes.Bytes, b: [u8]) {
+    if control(b, true) { quote_ansi(mut o, b) } else if b.len() == 0 || needs_quotes(b) || std.bytes.eq(b, b"@") { quote_double(mut o, b) } else { o.push_bytes(b) }
+}
+
 /// ( .. ) with the elements of an array, as `declare -p` and `set` write it.
 pub fn push_elements(mut sh: Sh, id: u32) needs { Sys } {
     let l = list_of(mut sh, id, false)
@@ -330,7 +335,7 @@ pub fn push_elements(mut sh: Sh, id: u32) needs { Sys } {
             let k = place_key(sh, l.arr, l.places[i])
             let b = std.bytes.Bytes.new()
             push_val(mut b, sh.heap, k)
-            if assoc && (needs_quotes(b) || b.len() == 0) { quote_double(mut sh.tmp, b) } else { sh.tmp.push_bytes(b) }
+            if assoc { push_key(mut sh.tmp, b) } else { sh.tmp.push_bytes(b) }
             v = sh.arrs[l.arr.to_u64()].vals[l.places[i].to_u64()]
         } else { sh.tmp.push_u64(i) }
         sh.tmp.push_str("]=")
@@ -383,7 +388,7 @@ pub fn pairs_text(mut sh: Sh, id: u32) needs { Sys } {
         if l.kind != L_VALS { continue }
         let b = std.bytes.Bytes.new()
         push_val(mut b, sh.heap, place_key(sh, l.arr, l.places[i]))
-        if l.kind == L_VALS && sh.arrs[l.arr.to_u64()].heads.len() > 0 && (needs_quotes(b) || b.len() == 0) { quote_double(mut sh.tmp, b) } else { sh.tmp.push_bytes(b) }
+        if l.kind == L_VALS && sh.arrs[l.arr.to_u64()].heads.len() > 0 { push_key(mut sh.tmp, b) } else { sh.tmp.push_bytes(b) }
         sh.tmp.push_byte(' ')
         b.clear()
         push_val(mut b, sh.heap, sh.arrs[l.arr.to_u64()].vals[l.places[i].to_u64()])

@@ -29,6 +29,17 @@ An empty key is an error, and nothing lands under it. Until January 1, 2027 bsh 
 
 Checked with 13,600 combinations of a key, a kind of array and a command, and with random keys, beside bash 5.2.37. In one form bsh still runs what bash doesn't: `let "a[0]+b[$(command)]=1"`, where bash stops at the mistake before it looks at the last part.
 
+### What else is read a second time
+
+Looked for on January 1, 2027, beside bash 5.2.37: 65 variables of the environment with commands in them, in 14 kinds of shells and at a prompt with the Tab key; every way to read a number from a variable; and 3,801 values that one of the two shells prints and the other reads back (`declare -p`, `set`, `export -p`, `alias`, `${x@Q}`, `${x@A}`, `${x@K}`, `printf %q`). Found and fixed:
+
+- with `-p`, `BASH_ENV` and `ENV` were still read, and `CDPATH` and `GLOBIGNORE` counted. The same for a shell with more rights than its caller;
+- with `POSIXLY_CORRECT` in the environment bsh didn't switch to POSIX mode, and read `BASH_ENV`;
+- `SECONDS=$x` worked `$x` out as a formula;
+- keys with a control character, and the key `@`, couldn't be read back from what `declare -p` prints.
+
+`SHELLOPTS` and `BASHOPTS` from the environment have no effect in bsh. In bash they do.
+
 ## Known faults
 
 The shell now stops a command list when `set -n` takes effect. A subshell restores the working directory before its caller continues, and a script that takes a descriptor the shell was using no longer takes over its output. Functions can hide a caller's read-only variable and restore shell options with `local -`.

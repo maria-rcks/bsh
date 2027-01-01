@@ -869,6 +869,7 @@ pub fn main() -> u8 needs { std.os.Libc } {
             sh.o.posix = true
             sh.o.inherit = true
         }
+        if sh.vars[V_POSIXLY.to_u64()].val.tag != TAG_UNSET { sh.o.posix = true }
         let k: u64 = 1
         let text = false
         let input = false
@@ -937,10 +938,10 @@ pub fn main() -> u8 needs { std.os.Libc } {
         }
         if sh.o.posix {
             sh.o.aliases = true
-            put(mut sh, V_POSIXLY, b"y", 0)
+            if sh.vars[V_POSIXLY.to_u64()].val.tag == TAG_UNSET { put(mut sh, V_POSIXLY, b"y", 0) }
         }
         // A shell with more rights than its caller, or with -p, takes none.
-        if !sh.o.privileged && !sh.o.noexec && Sys.sc0(SYS_GETUID) == Sys.sc0(SYS_GETEUID) && Sys.sc0(SYS_GETGID) == Sys.sc0(SYS_GETEGID) { import_functions(mut sh, funcs) }
+        if !sh.o.noexec && !wary(sh) { import_functions(mut sh, funcs) }
         if !text && (k >= words.len() || input) && is_tty(0) && is_tty(2) { sh.interactive = true }
         if sh.interactive { sh.o.aliases = true }
         if sh.interactive || sh.o.monitor { control_on(mut sh) }
@@ -1070,8 +1071,12 @@ priv fn read_file(mut sh: Sh, path: [u8]) -> bool needs { Sys } {
     true
 }
 
+/// With -p, or with more rights than its caller has, the shell takes nothing from the environment that runs.
+priv fn wary(sh: Sh) -> bool needs { Sys } { sh.o.privileged || Sys.sc0(SYS_GETUID) != Sys.sc0(SYS_GETEUID) || Sys.sc0(SYS_GETGID) != Sys.sc0(SYS_GETEGID) }
+
 /// Reads the file that a variable of the environment names.
 priv fn start_with(mut sh: Sh, name: [u8]) needs { Sys } {
+    if wary(sh) { return }
     let id = sh.c.find(name)
     if id == NONE || sh.vars[id.to_u64()].val.tag < TAG_BIG { return }
     let o = std.bytes.Bytes.new()

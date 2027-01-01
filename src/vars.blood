@@ -377,6 +377,12 @@ pub fn set_bytes(mut sh: Sh, id: u32, b: [u8]) -> bool needs { Sys } {
 }
 
 priv fn set_slow(mut sh: Sh, name: u32, v: Val) -> bool needs { Sys } {
+    if name == V_SECONDS && v.tag != TAG_INT && v.tag != TAG_UNSET {
+        // It counts as an integer, but what it gets is no formula.
+        let b = bytes_of(sh.heap.view(v))
+        sh.heap.drop(v)
+        return set_slow(mut sh, name, Val { tag: TAG_INT, len: 0, x: plain_int(b.view_of().trim_ascii()) ?? 0 })
+    }
     if (sh.vars[name.to_u64()].flags & F_REF) != 0 && sh.vars[name.to_u64()].val.tag < TAG_BIG {
         // A reference without a target takes the name, if it is one.
         let t = std.bytes.Bytes.new()

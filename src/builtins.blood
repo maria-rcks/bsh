@@ -303,7 +303,7 @@ priv fn cd(mut sh: Sh, am: u64) -> i32 needs { Sys } {
         push_val(mut dir, sh.heap, v)
         show = true
     } else { dir.push_bytes(arg(sh, i)) }
-    let paths = sh.vars[V_CDPATH.to_u64()].val
+    let paths = if sh.o.privileged { UNSET } else { sh.vars[V_CDPATH.to_u64()].val }
     // HOME and OLDPWD already name the destination. Only search for a directory argument.
     if i < sh.args.len() && !show && paths.tag >= TAG_BIG && dir.len() > 0 && dir.byte(0) != '/' && !dir.view_of().starts_with(b"./") && !dir.view_of().starts_with(b"../") && !std.bytes.eq(dir, b".") && !std.bytes.eq(dir, b"..") {
         let list = bytes_of(sh.heap.view(paths))
