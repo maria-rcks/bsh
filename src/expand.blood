@@ -714,12 +714,13 @@ priv fn indirect(mut sh: Sh, n: u32) -> u32 needs { Sys } {
         fail_line(mut sh)
         return NONE
     }
+    let sound = std.bytes.find_byte(t, 0, t.len(), '[') == t.len() || name_parts(t) is .Some(_)
     let w = std.bytes.Bytes.new()
     w.push_str("$${")
     w.push_bytes(t)
     w.push_str("}")
     let p = Parse.new(0, w.len(), 0)
-    let node = text_word(mut sh.c, mut p, w, M_ALL)
+    let node = if sound { text_word(mut sh.c, mut p, w, M_ALL) } else { NONE }
     grow_vars(mut sh)
     if node != NONE && sh.c.at(node) & 0xff == W_PARTS && sh.c.at(node + 1) == 1 {
         let q = sh.c.at(node + 2)
@@ -845,7 +846,9 @@ priv fn param_value(mut sh: Sh, at: u32, f: Fx) needs { Sys } {
             let c = if k == K_VAR { list_of(mut sh, which, false).n } else { sh.pos_n }
             sh.tmp.push_u64(c)
         } else {
-            let have = push_param(mut sh, n)
+            // Of nothing at all not even the subscript is looked at.
+            let none = k == K_VAR && sub != NONE && sh.vars[which.to_u64()].flags == 0 && sh.vars[which.to_u64()].arr == NONE && sh.vars[which.to_u64()].val.tag == TAG_UNSET
+            let have = if none { false } else { push_param(mut sh, n) }
             if sh.jump != 0 { return }
             if sh.aerr {
                 fail_line(mut sh)
